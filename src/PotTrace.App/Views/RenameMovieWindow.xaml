@@ -1,0 +1,17 @@
+<Window x:Class="PotTrace.App.Views.RenameMovieWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="重命名影片" Width="460" SizeToContent="Height" ResizeMode="NoResize"
+        Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}" FontFamily="Microsoft YaHei UI"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+ <StackPanel Margin="18">
+  <TextBlock Text="原始文件名" Foreground="{DynamicResource MutedBrush}"/>
+  <TextBlock x:Name="Original" Margin="0,4,0,14" TextWrapping="Wrap"/>
+  <Label Content="影片显示名称" Target="{Binding ElementName=NameField}" Foreground="{DynamicResource TextBrush}" Padding="0"/>
+  <TextBox x:Name="NameField" MaxLength="200" Margin="0,4,0,10" AutomationProperties.Name="影片显示名称"/>
+  <TextBlock Text="名称仅用于 PotTrace 中的展示、搜索和导出。" Foreground="{DynamicResource MutedBrush}"/>
+  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+   <Button Content="取消" IsCancel="True"/><Button x:Name="Save" Content="保存" IsDefault="True" Click="SaveClick"/>
+  </StackPanel>
+ </StackPanel>
+</Window>

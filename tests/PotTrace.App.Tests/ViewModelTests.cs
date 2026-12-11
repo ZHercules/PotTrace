@@ -4,6 +4,19 @@ using PotTrace.Core;
 namespace PotTrace.App.Tests;
 public class ViewModelTests
 {
+    [Fact] public void TimelineDrilldownIncludesAnOlderSessionExactlyOnceWithinTheSelectedSource()
+    {
+        Guid source=Guid.NewGuid();
+        var sessions=Enumerable.Range(0,1002).Select(i=>new SessionRecord
+            {SessionId=Guid.NewGuid(),SourceId=source,StartedUtc=DateTimeOffset.UnixEpoch.AddDays(-i)}).ToArray();
+        var snapshot=new HistorySnapshot([],sessions,[],[]);
+        var id=sessions[^1].SessionId;
+        Assert.Equal(1000,MainViewModel.VisibleSessions(snapshot,source,sessions[0].SessionId).Count);
+        var selected=MainViewModel.VisibleSessions(snapshot,null,id);
+        Assert.Equal(1001,selected.Count);
+        Assert.Equal(id,selected[^1].SessionId);
+        Assert.Empty(MainViewModel.VisibleSessions(snapshot,Guid.NewGuid(),id));
+    }
     [Fact] public void ViewingDetailedDoesNotChangeCaptureMode()
     {
         var vm=new MainViewModel((_,_)=>Task.FromResult<IReadOnlyList<MovieSummary>>([]),CaptureMode.Simple);

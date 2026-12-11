@@ -103,10 +103,13 @@ Describe 'PotTrace owned installation' {
         & (Join-Path $repo 'packaging\Install.ps1') -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data
         $recovery=Join-Path $data ('pottrace.db.before-restore-'+[Guid]::NewGuid().ToString('N'))
         Set-Content $recovery 'owned recovery'
+        $migration=Join-Path $data ('pottrace.db.before-v2-'+[Guid]::NewGuid().ToString('N'))
+        Set-Content $migration 'owned migration backup'
         $unrelated=Join-Path $data 'pottrace.db.before-restore-my-notes.txt'
         Set-Content $unrelated 'keep'
         & (Join-Path $repo 'packaging\Uninstall.ps1') -PotPlayerPath $player -RemoveHistory
         Test-Path $recovery | Should Be $false
+        Test-Path $migration | Should Be $false
         Get-Content $unrelated | Should Be 'keep'
     }
     It 'rolls back an upgrade when a plugin file is read-only' {

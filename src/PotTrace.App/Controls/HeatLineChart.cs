@@ -16,6 +16,8 @@ public sealed class HeatLineChart:FrameworkElement
     private HeatSeries series=new([]);
     private StreamGeometry? line;
     private long? selected;
+    public long? SelectedSecond => selected;
+    public event Action<long?>? PositionChanged;
     private Rect Plot=>new(12,16,Math.Max(1,ActualWidth-24),Math.Max(1,ActualHeight-42));
 
     public HeatLineChart()
@@ -40,18 +42,24 @@ public sealed class HeatLineChart:FrameworkElement
     }
 
     public void SetHeat(IReadOnlyList<HeatInterval> intervals)
+        => SetSeries(new HeatSeries(intervals));
+
+    public void SetSeries(HeatSeries value)
     {
-        series=new(intervals);
+        series=value;
         line=null;
         if(selected>series.EndSecond||series.Points.Count==0)selected=null;
         InvalidateVisual();
     }
 
-    private void SetSelection(long? second)
+    public void HighlightSecond(long? second) => SetSelection(second, false);
+
+    private void SetSelection(long? second, bool notify=true)
     {
         if(selected==second)return;
         selected=second;
         InvalidateVisual();
+        if(notify)PositionChanged?.Invoke(second);
     }
 
     private Point Position(Rect plot,long second,int count)=>new(
