@@ -9,9 +9,11 @@ public sealed class HeatSeries
     public IReadOnlyList<Sample> Points=>points;
     public long EndSecond {get;}
     public int Peak {get;}
+    public IReadOnlyList<HeatInterval> Intervals {get;}
 
     public HeatSeries(IReadOnlyList<HeatInterval> intervals)
     {
+        Intervals=intervals;
         if(intervals.Count==0)return;
         long next=0;
         foreach(var interval in intervals)

@@ -25,7 +25,7 @@ public sealed record ViewingSummaryModel(int OpenCount, long PlayedMs, int Sourc
 
     public static ViewingSummaryModel Build(IEnumerable<LibrarySource> sources, IEnumerable<SessionRecord> sessions,
         IEnumerable<SegmentRecord> segments, IEnumerable<TimelineEventRecord> timeline, Guid? sourceId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, bool combineByPosition = false)
     {
         var valid = sessions.Where(s => s.IsValid && (sourceId == null || sourceId == s.SourceId))
             .DistinctBy(s => s.SessionId).ToDictionary(s => s.SessionId);
@@ -59,9 +59,9 @@ public sealed record ViewingSummaryModel(int OpenCount, long PlayedMs, int Sourc
 
         var groups = new List<SummaryHeatGroup>();
         // The group representative also determines the default heat source in the UI.
-        var grouped = sources.Where(s => sourceIds.Contains(s.SourceId)).OrderByDescending(s => s.IsPrimary)
+        var grouped = sources.Where(s => sourceIds.Contains(s.SourceId)).DistinctBy(s => s.SourceId).OrderByDescending(s => s.IsPrimary)
             .ThenBy(s => s.Path, StringComparer.OrdinalIgnoreCase)
-            .GroupBy(s => string.IsNullOrWhiteSpace(s.Fingerprint) ? $"source/{s.SourceId}" : $"sha/{s.Fingerprint}",
+            .GroupBy(s => combineByPosition ? "all" : string.IsNullOrWhiteSpace(s.Fingerprint) ? $"source/{s.SourceId}" : $"sha/{s.Fingerprint}",
                 StringComparer.OrdinalIgnoreCase);
         foreach (var group in grouped)
         {
@@ -73,7 +73,8 @@ public sealed record ViewingSummaryModel(int OpenCount, long PlayedMs, int Sourc
                 .Select(s => s with { SourceId = representative.SourceId }));
             var scope = members.Length > 1 ? $"已验证 · {members.Length} 个来源" :
                 string.IsNullOrEmpty(representative.Fingerprint) ? "未经验证" : "已验证";
-            groups.Add(new(representative.SourceId, $"{representative.Path}（{scope}）", heat));
+            var label = combineByPosition && members.Length > 1 ? $"按影片位置合计 · {members.Length} 个来源" : $"{representative.Path}（{scope}）";
+            groups.Add(new(representative.SourceId, label, heat));
             foreach (var segment in groupedSegments)
             {
                 ct.ThrowIfCancellationRequested();

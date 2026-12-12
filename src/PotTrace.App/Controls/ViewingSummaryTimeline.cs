@@ -9,104 +9,113 @@ using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using Pen = System.Windows.Media.Pen;
 using Point = System.Windows.Point;
+using ContextMenu = System.Windows.Controls.ContextMenu;
+using MenuItem = System.Windows.Controls.MenuItem;
 
 namespace PotTrace.App.Controls;
 
 public sealed class ViewingSummaryTimeline : FrameworkElement
 {
-    private const double AxisHeight = 26, RowHeight = 38, DayMs = 86400000;
-    private static readonly Typeface Font = new("Microsoft YaHei UI");
-    private IReadOnlyList<SummaryDateRow> rows = [];
-    private int focusRow, focusSpan = -1;
-    private double focusFraction;
+    private const double Left = 12, TrackTop = 30, TrackHeight = 20;
+    private ClockOverlay overlay = new([]);
+    private int focus = -1;
+    private double clockMs, zoom = 1;
     private Guid? linkedGroup;
     private long? linkedMedia;
-    private double zoom = 1;
-    private string? tip;
-    private double PlotLeft => Math.Min(112, Math.Floor(ActualWidth * .3));
-    private double PlotWidth => Math.Max(1, ActualWidth - PlotLeft - 8);
-    public int VisibleRows => Math.Max(1, (int)Math.Floor((ActualHeight - AxisHeight) / RowHeight));
-    public int MaxRow => Math.Max(0, rows.Count - VisibleRows);
-    public int FirstRow { get; private set; }
-    public double StartMs { get; private set; }
-    public double WindowMs => DayMs / zoom;
-    public double MaxStart => DayMs - WindowMs;
+    private string? keyboardTip;
+    private double PlotWidth => Math.Max(1, ActualWidth - 2 * Left);
+    private CompactAxis axis = CompactAxis.Create(86400, 1, [], 900);
+    private bool compact;
+    public double Offset { get; private set; }
+    public double ViewportWidth => PlotWidth;
+    public double MaxStart => Math.Max(0, axis.Width - PlotWidth);
+    public event Action? FullRequested;
+    public void SetCompact(bool value)
+    {
+        compact = value;
+        zoom = 1;
+        ClearFocus();
+        RebuildAxis(0);
+    }
+
+    private void RebuildAxis(double fraction)
+    {
+        axis = CompactAxis.Create(86400, PlotWidth,
+            overlay.Bands.Select(b => (b.Start.TotalSeconds, b.End.TotalSeconds)), 900, compact, zoom);
+        SetViewport(fraction * axis.Width);
+    }
     public event Action? ViewportChanged;
     public event Action<Guid?, long?>? PositionChanged;
     public event Action<Guid, Guid>? SegmentSelected;
+
     protected override AutomationPeer OnCreateAutomationPeer() => new FrameworkElementAutomationPeer(this);
 
     public ViewingSummaryTimeline()
     {
         Focusable = true;
         ClipToBounds = true;
-        SizeChanged += (_, _) => SetViewport(FirstRow, StartMs);
         MouseMove += (_, e) => Hit(e.GetPosition(this));
-        MouseLeave += (_, _) => ClearHover();
-        LostKeyboardFocus += (_, _) => { if (!IsMouseOver) ClearHover(); };
+        MouseLeave += (_, _) => ClearFocus();
+        LostKeyboardFocus += (_, _) => { if (!IsMouseOver) ClearFocus(); };
         MouseLeftButtonDown += (_, e) => {
             Focus();
-            if (Hit(e.GetPosition(this))) OpenSelection();
+            var p = e.GetPosition(this);
+            if (GapAt(p) != null) FullRequested?.Invoke();
+            else if (Hit(p)) OpenAtClock();
         };
         MouseWheel += (_, e) => {
-            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
-                SetViewport(FirstRow, StartMs - Math.Sign(e.Delta) * WindowMs / 6);
-            else SetViewport(FirstRow - Math.Sign(e.Delta) * 3, StartMs);
+            if (MaxStart <= 0) return;
+            SetViewport(Offset - Math.Sign(e.Delta) * PlotWidth / 6);
             e.Handled = true;
         };
         KeyDown += Navigate;
     }
 
-    public void SetRows(IReadOnlyList<SummaryDateRow> value)
+    protected override void OnRenderSizeChanged(SizeChangedInfo info)
     {
-        var oldRow = rows.Count > FirstRow ? rows[FirstRow] : null;
-        int lane = oldRow == null ? 0 : FirstRow - ViewingSummaryModel.First(rows.Count, i => rows[i].Date <= oldRow.Date);
-        var oldFocus = Current();
-        DateOnly? focusDate = focusRow >= 0 && focusRow < rows.Count ? rows[focusRow].Date : null;
-        rows = value;
-        int first = oldRow is null ? 0 : ViewingSummaryModel.First(rows.Count, i => rows[i].Date <= oldRow.Date);
-        if (oldRow != null && first + lane < rows.Count && rows[first + lane].Date == oldRow.Date) first += lane;
-        focusSpan = -1;
-        focusRow = -1;
-        if (oldFocus != null && focusDate.HasValue)
+        base.OnRenderSizeChanged(info);
+        if (info.WidthChanged) RebuildAxis(Offset / axis.Width);
+    }
+
+    public void SetOverlay(ClockOverlay value)
+    {
+        var old = focus >= 0 ? overlay.Visits[focus] : null;
+        overlay = value;
+        focus = -1;
+        if (old != null)
         {
-            int i = ViewingSummaryModel.First(rows.Count, i => rows[i].Date <= focusDate.Value);
-            for (; i < rows.Count && rows[i].Date == focusDate.Value; i++)
+            foreach (int i in overlay.VisitsAt(TimeSpan.FromMilliseconds(clockMs)))
             {
-                var spans = rows[i].Spans;
-                int j = ViewingSummaryModel.First(spans.Count, j => spans[j].End > oldFocus.Start);
-                if (j < spans.Count && spans[j].Segment.SegmentId == oldFocus.Segment.SegmentId)
-                { focusRow = i; focusSpan = j; break; }
+                var visit = overlay.Visits[i];
+                if (visit.First.Segment.SegmentId != old.First.Segment.SegmentId ||
+                    visit.Date != old.Date || visit.First.Offset != old.First.Offset) continue;
+                SelectVisit(i, clockMs, keyboardTip != null);
+                break;
             }
         }
-        if (focusSpan >= 0) SelectSpan(focusRow, focusSpan, focusFraction, keyboardTip);
-        else if (oldFocus != null) ClearHover();
-        SetViewport(first, StartMs);
+        if (focus < 0) ClearFocus();
+        RebuildAxis(Offset / axis.Width);
     }
 
     public void SetZoom(double value)
     {
-        var center = StartMs + WindowMs / 2;
+        double center = Offset + PlotWidth / 2;
+        double anchor = axis.Time(center) ?? axis.BreakAt(center)?.EmptyStart ?? axis.Sections[0].Start;
         zoom = Math.Max(1, value);
-        SetViewport(FirstRow, center - WindowMs / 2);
+        RebuildAxis(0);
+        SetViewport((axis.Pixel(anchor) ?? 0) - PlotWidth / 2);
     }
 
-    public void SetViewport(int row, double start)
+    public void SetViewport(double start)
     {
-        FirstRow = Math.Clamp(row, 0, MaxRow);
-        StartMs = Math.Clamp(start, 0, MaxStart);
+        Offset = Math.Clamp(start, 0, MaxStart);
         InvalidateVisual();
         ViewportChanged?.Invoke();
     }
 
     public void Locate()
     {
-        for (int i = FirstRow; i < rows.Count; i++)
-        {
-            if (rows[i].Spans.Count == 0) continue;
-            FocusSpan(i, 0);
-            return;
-        }
+        if (overlay.Visits.Count > 0) FocusVisit(focus < 0 ? 0 : focus);
     }
 
     public void Highlight(Guid? group, long? media)
@@ -116,50 +125,111 @@ public sealed class ViewingSummaryTimeline : FrameworkElement
         InvalidateVisual();
     }
 
-    private SummarySpan? Current() => focusRow >= 0 && focusRow < rows.Count &&
-        focusSpan >= 0 && focusSpan < rows[focusRow].Spans.Count ? rows[focusRow].Spans[focusSpan] : null;
-
-    private void OpenSelection()
+    private void ClearFocus()
     {
-        if (Current() is {} span) SegmentSelected?.Invoke(span.Segment.SessionId, span.Segment.SegmentId);
-    }
-
-    private void ClearHover()
-    {
-        focusSpan = -1;
-        tip = null;
-        ToolTip = null;
+        focus = -1;
+        ToolTip = keyboardTip = null;
+        InvalidateMeasure();
         AutomationProperties.SetItemStatus(this, "");
         PositionChanged?.Invoke(null, null);
         InvalidateVisual();
     }
 
-    private void SelectSpan(int row, int index, double fraction, bool keyboard)
+    private static string VisitTime(ClockVisit visit) =>
+        $"{visit.Date:yyyy-MM-dd}  {Clock(visit.Start.TotalMilliseconds)}–{Clock(visit.End.TotalMilliseconds)}";
+
+    private void SelectVisit(int index, double ms, bool keyboard)
     {
-        (focusRow, focusSpan) = (row, index);
-        focusFraction = fraction;
-        var span = rows[row].Spans[index];
-        string content = Describe(rows[row].Date, span);
-        if (content != tip)
-        {
-            tip = content;
-            ToolTip = content;
-            AutomationProperties.SetItemStatus(this, content);
-        }
-        keyboardTip = keyboard;
-        PositionChanged?.Invoke(span.GroupId, span.MediaAt(fraction));
+        var visit = overlay.Visits[index];
+        focus = index;
+        clockMs = Math.Clamp(ms, visit.Start.TotalMilliseconds, Math.BitDecrement(visit.End.TotalMilliseconds));
+        var time = TimeSpan.FromTicks(Math.Clamp((long)(clockMs * TimeSpan.TicksPerMillisecond), visit.Start.Ticks, visit.End.Ticks - 1));
+        int count = overlay.CountAt(time);
+        var media = visit.PositionAt(clockMs);
+        var offset = visit.First.Offset;
+        string zone = $"UTC{(offset < TimeSpan.Zero ? "−" : "+")}{offset.Duration():hh\\:mm}";
+        string position = media.HasValue ? $"影片位置约 {Clock(media.Value)}" : "影片位置未知";
+        string tip = $"{VisitTime(visit)}  {zone}{(visit.First.UtcFallback ? "（时区缺失）" : "")}\n此钟点观看 {count} 次 · {position}\n{visit.First.Path}";
+        ToolTip = tip;
+        keyboardTip = keyboard ? tip : null;
+        InvalidateMeasure();
+        AutomationProperties.SetItemStatus(this, tip);
+        PositionChanged?.Invoke(visit.First.GroupId, media);
         InvalidateVisual();
     }
-    private bool keyboardTip;
 
-    private static string Describe(DateOnly date, SummarySpan s)
+    private CompactAxis.Break? GapAt(Point p) => p.Y >= TrackTop - 3 && p.Y <= TrackTop + TrackHeight + 6
+        ? axis.BreakAt(p.X - Left + Offset) : null;
+
+    protected override System.Windows.Size MeasureOverride(System.Windows.Size availableSize) =>
+        new(0, keyboardTip == null ? 62 : 114);
+
+    private bool Hit(Point p)
     {
-        var offset = $"UTC{(s.Offset < TimeSpan.Zero ? "−" : "+")}{s.Offset.Duration():hh\\:mm}";
-        string position = s.MediaStart is {} from && s.MediaEnd is {} to
-            ? $"影片 {Clock(from)} — {Clock(to)}（区间位置为估算）" : "影片区间未知";
-        return $"{date:yyyy-MM-dd}   {Clock(s.Start.TotalMilliseconds)} — {Clock(s.End.TotalMilliseconds)}   {offset}"
-            + (s.UtcFallback ? "（时区缺失）" : "") + $"\n{position}   {s.Count?.ToString() ?? "未知"} 次"
-            + $"\n原片段实际播放 {s.Segment.PlayedMs/1000d:0.###} 秒\n{s.Path}";
+        if (GapAt(p) is {} gap)
+        {
+            ClearFocus();
+            ToolTip = TimeAxisDrawing.Describe(gap);
+            return false;
+        }
+        if (p.X >= Left && p.X <= Left + PlotWidth && p.Y >= TrackTop - 3 && p.Y <= TrackTop + TrackHeight + 6 &&
+            axis.Time(p.X - Left + Offset) is double seconds)
+        {
+            double ms = seconds * 1000;
+            var time = TimeSpan.FromMilliseconds(ms);
+            int i = ViewingSummaryModel.First(overlay.Bands.Count, n => overlay.Bands[n].End > time);
+            if (i >= overlay.Bands.Count || overlay.Bands[i].Start > time)
+            {
+                double next = i < overlay.Bands.Count ? overlay.Bands[i].Start.TotalMilliseconds - ms : double.PositiveInfinity;
+                double prev = i > 0 ? ms - overlay.Bands[i-1].End.TotalMilliseconds : double.PositiveInfinity;
+                if (Math.Min(next, prev) <= 3000 / axis.Scale)
+                    time = prev < next ? overlay.Bands[i-1].End - TimeSpan.FromTicks(1) : overlay.Bands[i].Start;
+            }
+            var matches = overlay.VisitsAt(time);
+            if (matches.Count > 0)
+            {
+                SelectVisit(matches.Contains(focus) ? focus : matches[0], time.TotalMilliseconds, false);
+                return true;
+            }
+        }
+        if (focus >= 0 || ToolTip != null) ClearFocus();
+        return false;
+    }
+
+    private void Open(ClockVisit v) => SegmentSelected?.Invoke(v.First.Segment.SessionId, v.First.Segment.SegmentId);
+
+    private void OpenAtClock()
+    {
+        var time = TimeSpan.FromTicks((long)(clockMs * TimeSpan.TicksPerMillisecond));
+        var matches = overlay.VisitsAt(time);
+        if (matches.Count <= 1) { Open(overlay.Visits[focus]); return; }
+        var menu = new ContextMenu { PlacementTarget = this };
+        foreach (int i in matches)
+        {
+            var v = overlay.Visits[i];
+            var item = new MenuItem { Header = VisitTime(v), ToolTip = v.First.Path };
+            item.Click += (_, _) => Open(v);
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
+    }
+
+    private void FocusVisit(int index)
+    {
+        var visit = overlay.Visits[index];
+        double start = axis.Pixel(visit.Start.TotalSeconds) ?? 0;
+        if (start < Offset || start >= Offset + PlotWidth) SetViewport(start - PlotWidth / 4);
+        SelectVisit(index, visit.Start.TotalMilliseconds, true);
+    }
+
+    private void Navigate(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (overlay.Visits.Count == 0) return;
+        if (e.Key == Key.Enter && focus >= 0) Open(overlay.Visits[focus]);
+        else if (e.Key is Key.Right or Key.Down) FocusVisit(Math.Min(focus + 1, overlay.Visits.Count - 1));
+        else if (e.Key is Key.Left or Key.Up) FocusVisit(Math.Max(0, focus - 1));
+        else return;
+        e.Handled = true;
     }
 
     public static string Clock(double ms)
@@ -168,141 +238,65 @@ public sealed class ViewingSummaryTimeline : FrameworkElement
         return $"{t/3600000:00}:{t/60000%60:00}:{t/1000%60:00}.{t%1000:000}";
     }
 
-    private bool Hit(Point p)
-    {
-        int row = FirstRow + (int)Math.Floor((p.Y - AxisHeight) / RowHeight);
-        double within = (p.Y - AxisHeight) % RowHeight;
-        if (p.X < PlotLeft || p.X > PlotLeft + PlotWidth || p.Y < AxisHeight || within < 6 || within > 32 ||
-            row < 0 || row >= rows.Count) { if (focusSpan >= 0) ClearHover(); return false; }
-        var spans = rows[row].Spans;
-        double ms = StartMs + WindowMs * (p.X - PlotLeft) / PlotWidth;
-        double tolerance = 3 * WindowMs / PlotWidth;
-        int i = ViewingSummaryModel.First(spans.Count, j => spans[j].End.TotalMilliseconds > ms);
-        if (i >= spans.Count || spans[i].Start.TotalMilliseconds > ms)
-        {
-            double ahead = i < spans.Count ? spans[i].Start.TotalMilliseconds - ms : double.PositiveInfinity;
-            double behind = i > 0 ? ms - spans[i-1].End.TotalMilliseconds : double.PositiveInfinity;
-            if (Math.Min(ahead, behind) > tolerance) { if (focusSpan >= 0) ClearHover(); return false; }
-            if (behind < ahead) i--;
-        }
-        var span = spans[i];
-        SelectSpan(row, i, (ms - span.Start.TotalMilliseconds) / (span.End - span.Start).TotalMilliseconds, false);
-        return true;
-    }
-
-    private void FocusSpan(int row, int index)
-    {
-        var span = rows[row].Spans[index];
-        double ms = span.Start.TotalMilliseconds;
-        SetViewport(Math.Clamp(FirstRow, Math.Max(0, row - VisibleRows + 1), row),
-            ms < StartMs || ms >= StartMs + WindowMs ? ms - WindowMs / 4 : StartMs);
-        SelectSpan(row, index, 0, true);
-    }
-
-    private void Navigate(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (e.Key == Key.Enter) { OpenSelection(); e.Handled = true; return; }
-        if (e.Key is not (Key.Up or Key.Down or Key.Left or Key.Right) || rows.Count == 0) return;
-        bool forward = e.Key is Key.Down or Key.Right;
-        int step = forward ? 1 : -1;
-        int row = Current() == null ? FirstRow : focusRow;
-        int index = Current() == null ? 0 : focusSpan + step;
-        if (Current() != null && (e.Key is Key.Up or Key.Down || index < 0 || index >= rows[row].Spans.Count))
-        { row += step; index = forward ? 0 : int.MaxValue; }
-        while (row >= 0 && row < rows.Count && rows[row].Spans.Count == 0) row += step;
-        if (row >= 0 && row < rows.Count) FocusSpan(row, Math.Min(index, rows[row].Spans.Count - 1));
-        e.Handled = true;
-    }
-
     private Brush Theme(string key) => TryFindResource(key) as Brush ?? Brushes.Gray;
-    private FormattedText Text(string value, Brush brush, double size = 11) => new(value, CultureInfo.CurrentCulture,
-        System.Windows.FlowDirection.LeftToRight, Font, size, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
-    private double X(double ms) => PlotLeft + (ms - StartMs) / WindowMs * PlotWidth;
+    private FormattedText Text(string value, Brush brush) => new(value, CultureInfo.CurrentCulture,
+        System.Windows.FlowDirection.LeftToRight, new Typeface("Microsoft YaHei UI"), 11, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+    private double X(TimeSpan time) => Left - Offset + (axis.Pixel(time.TotalSeconds) ?? 0);
 
     protected override void OnRender(DrawingContext dc)
     {
+        var panel = Theme("PanelBrush");
+        dc.DrawRectangle(panel, null, new Rect(RenderSize));
+        if (ActualWidth < 32 || overlay.Visits.Count == 0) return;
         var accent = Theme("AccentBrush");
         var muted = Theme("MutedBrush");
-        var panel = Theme("PanelBrush");
-        var edge = new Pen(Theme("BorderBrush"), 1);
-        var outline = new Pen(Theme("TextBrush"), 1);
-        dc.DrawRectangle(panel, null, new Rect(RenderSize));
-        if (rows.Count == 0 || ActualWidth < 12 || ActualHeight <= AxisHeight) return;
-        double[] steps = [1,2,5,10,15,30,60,120,180,240,360,720,1440];
-        double tickMs = 60000 * steps.First(s => s * 60000 >= WindowMs / Math.Max(1, PlotWidth / 56));
-        for (double t = Math.Ceiling(StartMs / tickMs) * tickMs; t <= StartMs + WindowMs; t += tickMs)
-        {
-            var label = Text($"{(long)t/3600000:00}:{(long)t/60000%60:00}", muted);
-            dc.DrawText(label, new Point(Math.Clamp(X(t) - label.Width/2, PlotLeft,
-                Math.Max(PlotLeft, ActualWidth - label.Width)), 3));
-        }
-        for (int r = FirstRow; r < Math.Min(rows.Count, FirstRow + VisibleRows + 1); r++)
-        {
-            var row = rows[r];
-            double y = AxisHeight + (r - FirstRow) * RowHeight;
-            dc.DrawLine(edge, new(0,y), new(ActualWidth,y));
-            dc.DrawText(Text(row.Date.ToString("yyyy-MM-dd"), Theme("TextBrush")), new(0, y + 3));
-            string note = row.Continuation ? "前日会话延续" : row.Note.Contains("UTC") ? "UTC（时区缺失）" : "";
-            if (note.Length > 0) dc.DrawText(Text(note, muted, 10), new(0, y + 19));
-            if (row.Spans.Count == 0)
-            { dc.DrawText(Text(row.Note, muted), new(PlotLeft, y + 9)); continue; }
-            var track = new Rect(PlotLeft, y + 9, PlotWidth, 18);
-            DrawTrack(dc, r, track, accent, outline);
-        }
-        if (keyboardTip && tip != null && IsKeyboardFocusWithin)
-        {
-            var text = Text(tip, Theme("TextBrush"));
-            text.MaxTextWidth = Math.Max(1, ActualWidth - 18);
-            text.Trimming = TextTrimming.CharacterEllipsis;
-            var bounds = new Rect(3, Math.Max(0, ActualHeight - text.Height - 10),
-                Math.Min(ActualWidth, text.Width + 14), text.Height + 8);
-            dc.DrawRoundedRectangle(panel, edge, bounds, 3, 3);
-            dc.DrawText(text, new(bounds.Left + 5, bounds.Top + 3));
-        }
-    }
-
-    private void DrawTrack(DrawingContext dc, int row, Rect track, Brush accent, Pen outline)
-    {
-        void Fill(double from, double to, int? count)
+        TimeAxisDrawing.Draw(dc, axis, Left - Offset, Left, Left + PlotWidth, 3, TrackTop + TrackHeight / 2,
+            muted, VisualTreeHelper.GetDpi(this).PixelsPerDip, clock:true);
+        double right = Left + PlotWidth;
+        void Fill(double from, double to, int count)
         {
             if (to <= from) return;
-            var bounds = new Rect(from, track.Top, to-from, track.Height);
-            if (count.HasValue)
-            {
-                dc.PushOpacity(ViewingSummaryModel.Opacity(count.Value));
-                dc.DrawRectangle(accent, null, bounds);
-                dc.Pop();
-            }
-            else
-            {
-                dc.PushClip(new RectangleGeometry(bounds));
-                var pen = new Pen(accent, 1.5);
-                for (double x = from - track.Height; x < to; x += 5)
-                    dc.DrawLine(pen, new(x,track.Bottom), new(x + track.Height,track.Top));
-                dc.Pop();
-            }
+            dc.PushOpacity(ViewingSummaryModel.Opacity(count));
+            dc.DrawRectangle(accent, null, new Rect(from, TrackTop, to - from, TrackHeight));
+            dc.Pop();
         }
-        double cursor = track.Left;
-        var spans = rows[row].Spans;
-        int start = ViewingSummaryModel.First(spans.Count, i => spans[i].End.TotalMilliseconds > StartMs);
-        for (int i = start; i < spans.Count; i++)
+        foreach (var section in axis.Sections)
         {
-            var span = spans[i];
-            double left = Math.Max(track.Left, X(span.Start.TotalMilliseconds));
-            if (left >= track.Right) break;
-            double right = Math.Min(track.Right, X(span.End.TotalMilliseconds));
-            Fill(cursor, left, 0);
-            Fill(left, right, span.Count);
-            if (right - left < 2)
+            double cursor = Math.Max(Left, Left + section.Left - Offset);
+            double end = Math.Min(right, Left + section.Right - Offset);
+            if (end <= cursor) continue;
+            double from = section.Start + (cursor - Left - section.Left + Offset) / axis.Scale;
+            int first = ViewingSummaryModel.First(overlay.Bands.Count, i => overlay.Bands[i].End.TotalSeconds > from);
+            for (int i = first; i < overlay.Bands.Count; i++)
             {
-                // A separate tick supplies a visible target at full-day scale without extending the fill.
-                dc.DrawLine(new Pen(accent, 2), new(left,track.Bottom+1), new(left,track.Bottom+4));
+                var band = overlay.Bands[i];
+                double a = Math.Max(cursor, X(band.Start));
+                if (a >= end) break;
+                double b = Math.Min(end, X(band.End));
+                Fill(cursor, a, 0);
+                Fill(a, b, band.Count);
+                if (b - a < 2) dc.DrawLine(new Pen(accent, 2), new(a, TrackTop + TrackHeight + 1), new(a, TrackTop + TrackHeight + 4));
+                cursor = b;
             }
-            if (row == focusRow && focusSpan == i || linkedGroup == span.GroupId &&
-                linkedMedia >= span.MediaStart && linkedMedia < span.MediaEnd)
-                dc.DrawRectangle(null, outline, new Rect(left, track.Top, Math.Max(1, right-left), track.Height));
-            cursor = right;
+            Fill(cursor, end, 0);
         }
-        Fill(cursor, track.Right, 0);
+        var outline = new Pen(Theme("TextBrush"), 1);
+        void Mark(TimeSpan start, TimeSpan end)
+        {
+            double a = Math.Max(Left, X(start)), b = Math.Min(right, X(end));
+            if (b > a) dc.DrawRectangle(null, outline, new Rect(a, TrackTop, Math.Max(1,b-a), TrackHeight));
+        }
+        if (focus >= 0) Mark(overlay.Visits[focus].Start, overlay.Visits[focus].End);
+        if (linkedMedia.HasValue && linkedGroup.HasValue)
+            foreach (var visit in overlay.Visits.Where(v => v.First.GroupId == linkedGroup))
+                foreach (var part in visit.Parts)
+                    if (linkedMedia >= part.MediaStart && linkedMedia < part.MediaEnd) Mark(part.Start, part.End);
+        if (keyboardTip != null && IsKeyboardFocusWithin)
+        {
+            var text = Text(keyboardTip, Theme("TextBrush"));
+            text.MaxTextWidth = Math.Max(1, ActualWidth - 8);
+            text.Trimming = TextTrimming.CharacterEllipsis;
+            dc.DrawText(text, new(3, TrackTop + TrackHeight + 8));
+        }
     }
 }

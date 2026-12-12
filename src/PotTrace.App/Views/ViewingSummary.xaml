@@ -4,33 +4,54 @@
  xmlns:local="clr-namespace:PotTrace.App.Views"
  xmlns:controls="clr-namespace:PotTrace.App.Controls"
  Foreground="{DynamicResource TextBrush}">
- <Grid Margin="8,5,8,4">
+ <UserControl.Resources>
+  <Style x:Key="RangeChoice" TargetType="RadioButton">
+   <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="RadioButton">
+      <Border x:Name="Chip" Padding="8,4" Background="{DynamicResource WindowBrush}" BorderThickness="1" BorderBrush="Transparent">
+       <ContentPresenter/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chip" Property="Background" Value="{DynamicResource SelectionBrush}"/></Trigger>
+       <Trigger Property="IsChecked" Value="True"><Setter TargetName="Chip" Property="Background" Value="{DynamicResource SelectionBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chip" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+ </UserControl.Resources>
+ <ScrollViewer Margin="8,5,8,4" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+ <Grid>
   <Grid.RowDefinitions>
    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-   <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-   <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+   <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+   <RowDefinition Height="*" MinHeight="76"/><RowDefinition Height="Auto"/>
   </Grid.RowDefinitions>
   <StackPanel>
    <TextBlock x:Name="MovieTitle" Style="{DynamicResource SectionTitle}" TextTrimming="CharacterEllipsis"/>
    <TextBlock x:Name="Totals" Margin="0,3,0,0" TextWrapping="Wrap"/>
   </StackPanel>
   <TextBlock Grid.Row="1" x:Name="Notice" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,3"/>
-  <DockPanel Grid.Row="2" Margin="0,6,0,3" LastChildFill="True">
-   <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+  <WrapPanel Grid.Row="2" Margin="0,6,0,3">
+   <TextBlock x:Name="ClockTitle" Text="现实时间轴" FontWeight="SemiBold" FontSize="14" Margin="0,0,12,0"/>
+   <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+    <RadioButton x:Name="ClockCompact" Content="紧凑" Style="{StaticResource RangeChoice}" AutomationProperties.Name="时间轴紧凑" ToolTip="折叠超过 15 分钟的空白"/>
+    <RadioButton x:Name="ClockFull" Content="全天" Style="{StaticResource RangeChoice}" AutomationProperties.Name="时间轴全天"/>
+   </StackPanel>
+   <StackPanel Orientation="Horizontal">
     <TextBlock Text="缩放" Foreground="{DynamicResource MutedBrush}"/>
     <Slider x:Name="Zoom" Minimum="1" Maximum="96" Value="1" Width="65" Margin="5,0" VerticalAlignment="Center"
       AutomationProperties.Name="现实时间轴缩放" ValueChanged="ZoomChanged"/>
     <Button x:Name="LocateButton" Content="定位观看" Click="LocateClicked" ToolTip="定位到观看时段"/>
    </StackPanel>
-   <TextBlock Text="现实时间轴" FontWeight="SemiBold" FontSize="14"/>
-  </DockPanel>
-  <Grid Grid.Row="3" MinHeight="75" Background="{DynamicResource PanelBrush}">
-   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+  </WrapPanel>
+  <Grid Grid.Row="3" Background="{DynamicResource PanelBrush}">
    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-   <controls:ViewingSummaryTimeline x:Name="Timeline" AutomationProperties.Name="按现实日期查看播放片段"
-    AutomationProperties.HelpText="方向键查看现实时间与覆盖次数，回车定位到观看会话。"/>
-   <ScrollBar x:Name="Dates" Grid.Column="1" Orientation="Vertical" SmallChange="1"
-    AutomationProperties.Name="滚动观看日期" ValueChanged="ScrollChanged"/>
+   <controls:ViewingSummaryTimeline x:Name="Timeline" AutomationProperties.Name="按钟点叠加各日观看记录"
+    AutomationProperties.HelpText="方向键查看每次观看的日期和钟点，回车定位原会话。"/>
    <ScrollBar x:Name="Clocks" Grid.Row="1" Orientation="Horizontal" AutomationProperties.Name="滚动钟表时间" ValueChanged="ScrollChanged"/>
   </Grid>
   <WrapPanel x:Name="Legend" Grid.Row="4" Margin="0,5,0,7">
@@ -40,20 +61,28 @@
    <Rectangle Width="16" Height="10" Fill="{DynamicResource AccentBrush}"/><TextBlock Text="10+ 次" Margin="4,0,0,0"/>
   </WrapPanel>
   <StackPanel Grid.Row="5">
-   <DockPanel Margin="0,2"><TextBlock Text="片段热度" FontWeight="SemiBold" FontSize="14"/>
-    <TextBlock Text="覆盖次数 · 每秒采样" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Right"/></DockPanel>
+   <WrapPanel Margin="0,2">
+    <TextBlock x:Name="HeatTitle" Text="片段热度" FontWeight="SemiBold" FontSize="14" Margin="0,0,12,0"/>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+     <RadioButton x:Name="HeatCompact" Content="紧凑" Style="{StaticResource RangeChoice}" AutomationProperties.Name="热度紧凑" ToolTip="折叠超过 60 秒的空白"/>
+     <RadioButton x:Name="HeatFull" Content="完整" Style="{StaticResource RangeChoice}" AutomationProperties.Name="热度完整"/>
+    </StackPanel>
+    <TextBlock Text="覆盖次数 · 每秒采样" Foreground="{DynamicResource MutedBrush}" Margin="12,0,0,0"/>
+   </WrapPanel>
    <Grid x:Name="ScopePanel" Margin="0,1">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
     <TextBlock Text="热度来源" Margin="0,0,6,0"/>
     <ComboBox Grid.Column="1" x:Name="HeatSources" SelectionChanged="HeatSourceChanged" AutomationProperties.Name="热度来源">
      <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Label}" ToolTip="{Binding Label}" TextTrimming="CharacterEllipsis"/></DataTemplate></ComboBox.ItemTemplate>
     </ComboBox>
     <TextBlock Grid.Column="1" x:Name="SingleScope" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis"/>
-    <TextBlock Grid.Column="1" x:Name="HoverScope" Visibility="Collapsed" IsHitTestVisible="False"
-     Background="{DynamicResource PanelBrush}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}"/>
+    <CheckBox Grid.Row="1" Grid.ColumnSpan="2" x:Name="CombinePositions" Content="手动按影片位置合计全部来源"
+      ToolTip="对齐各来源的影片时间码并累计片段。不同剪辑可能对应不同画面。"
+      Checked="CombineChanged" Unchecked="CombineChanged"/>
    </Grid>
   </StackPanel>
-  <controls:HeatLineChart Grid.Row="6" x:Name="Chart" Height="92" AutomationProperties.Name="影片位置覆盖次数"
+  <controls:HeatLineChart Grid.Row="6" x:Name="Chart" AutomationProperties.Name="影片位置覆盖次数"
     AutomationProperties.HelpText="左右方向键逐秒查看，并在现实时间轴标示对应片段。"/>
   <Expander Grid.Row="7" x:Name="HotspotSection" Header="高频区间" Foreground="{DynamicResource TextBrush}" Margin="0,3,0,0">
    <ListBox x:Name="Hotspots" MaxHeight="90" Background="{DynamicResource PanelBrush}" Foreground="{DynamicResource TextBrush}"
@@ -65,4 +94,5 @@
    </ListBox>
   </Expander>
  </Grid>
+ </ScrollViewer>
 </UserControl>

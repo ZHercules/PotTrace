@@ -37,6 +37,8 @@ public partial class MainWindow:Window
     {
         this.host=host;repository=new(host.Database);library=new(host.Database);vm=new((scope,ct)=>Task.Run(()=>repository.GetMoviesAsync(scope,ct),ct),host.Settings.Mode);InitializeComponent();
         Overview.SegmentSelected += ShowSegment;
+        Overview.SetModes(host.Settings.CompactClock, host.Settings.CompactHeat);
+        Overview.ModesChanged += async (clock,heat) => await Run(() => host.SaveChartModesAsync(clock,heat));
         Loaded+=async (_,_)=>await Run(RefreshAsync);
         var statusTimer=new DispatcherTimer(TimeSpan.FromSeconds(1),DispatcherPriority.Background,(_,_)=>UpdateStatus(),Dispatcher);statusTimer.Start();
         bool hadPlayer=false;

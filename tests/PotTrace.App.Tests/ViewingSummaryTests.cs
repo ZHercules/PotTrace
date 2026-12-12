@@ -62,6 +62,34 @@ public class ViewingSummaryTests
     }
 
     [Fact]
+    public void ClockCountsOverlappingVisitsAcrossDaysIndependentlyOfFilmPosition()
+    {
+        var first = Watch(SourceA, Night, 30000);
+        var second = Watch(SourceB, Night.AddDays(1).AddSeconds(15), 30000);
+        var a = Segment(first, 0, 30000);
+        var b = Segment(second, 15000, 45000);
+        var c = Watch(SourceB, Night.AddDays(2).AddMinutes(5), 30000);
+        var third = Segment(c, 15000,45000);
+        var model = ViewingSummaryModel.Build([Source(SourceA),Source(SourceB)], [first,second,c], [a,b,a,third], [],
+            combineByPosition:true);
+        var heat = Assert.Single(model.Groups);
+        Assert.Equal(3,heat.Series.CountAt(20));
+        Assert.Equal(3,heat.Hotspots[0].Count);
+        var clock = new ClockOverlay(model.Rows);
+        var start = Night.TimeOfDay;
+        Assert.Equal(3,clock.Visits.Count);
+        Assert.Equal(3,clock.DateCount);
+        Assert.Equal(2,clock.CountAt(start.Add(TimeSpan.FromSeconds(20))));
+        Assert.Equal(1,clock.CountAt(start.Add(TimeSpan.FromSeconds(30))));
+        Assert.Equal(0,clock.CountAt(start.Add(TimeSpan.FromSeconds(45))));
+        Assert.Equal(2,clock.VisitsAt(start.Add(TimeSpan.FromSeconds(20))).Count);
+        Assert.Equal(1,clock.CountAt(start.Add(TimeSpan.FromMinutes(5))));
+        var filtered = ViewingSummaryModel.Build([Source(SourceA),Source(SourceB)], [first,second,c], [a,b,third], [],
+            SourceA,combineByPosition:true);
+        Assert.Equal(1,Assert.Single(filtered.Groups).Series.CountAt(20));
+    }
+
+    [Fact]
     public void MidnightSplitsDisplayAfterThresholdAndFallbackTimezoneIsVisible()
     {
         var session = Watch(SourceA, new DateTimeOffset(2026, 12, 11, 23, 59, 57, TimeSpan.Zero), 6000)
@@ -153,9 +181,10 @@ public class ViewingSummaryTests
             Source = new Uri($"pack://application:,,,/{assembly};component/Themes/{theme}.xaml") });
         var segment = Segment(Watch(SourceA, Night, 10000), 0, 10000);
         int[] counts = [1, 2, 10, 20];
-        timeline.SetRows([new(new DateOnly(2026,12,11), false, "", counts.Select((c,i) =>
-            new SummarySpan(segment, "clip", SourceA, TimeSpan.FromHours(4*(i+1)), TimeSpan.FromHours(4*(i+2)),
-                TimeSpan.Zero, false, 0, 10000, c)).ToArray())]);
+        timeline.SetOverlay(new(counts.SelectMany((count,i) => Enumerable.Range(0,count).Select(day =>
+            new SummaryDateRow(new DateOnly(2026,12,1).AddDays(day), false, "",
+                [new SummarySpan(segment, "clip", SourceA, TimeSpan.FromHours(4*(i+1)), TimeSpan.FromHours(4*(i+2)),
+                    TimeSpan.Zero, false, 0, 10000, 1)]))).ToArray()));
         timeline.Measure(new System.Windows.Size(600, 100));
         timeline.Arrange(new Rect(0, 0, 600, 100));
         timeline.UpdateLayout();
@@ -167,7 +196,7 @@ public class ViewingSummaryTests
         for (int i = 0; i < expectedCounts.Length; i++)
         {
             byte[] pixel = new byte[4];
-            pixels.CopyPixels(new Int32Rect(152 + i*80, 42, 1, 1), pixel, 4, 0);
+            pixels.CopyPixels(new Int32Rect(60 + i*96, 42, 1, 1), pixel, 4, 0);
             double alpha = ViewingSummaryModel.Opacity(expectedCounts[i]);
             foreach (var (actual, background, foreground) in new[] {
                 (pixel[0], panel.B, accent.B), (pixel[1], panel.G, accent.G), (pixel[2], panel.R, accent.R) })

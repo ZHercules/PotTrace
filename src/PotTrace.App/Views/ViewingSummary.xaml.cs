@@ -23,11 +23,13 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
     private CancellationTokenSource? pending;
     internal bool IsBuilding => pending != null;
     private bool applying, updatingBars;
-    private IReadOnlyDictionary<Guid, SummaryHeatGroup> groups = new Dictionary<Guid, SummaryHeatGroup>();
+    private HistorySnapshot? currentSnapshot;
     private SummaryHeatGroup? shown;
     private static readonly HeatSeries EmptySeries = new([]);
     private (string? Movie, Guid? Source)? scope;
     public event Action<Guid, Guid>? SegmentSelected;
+    public event Action<bool, bool>? ModesChanged;
+    private bool loadingModes;
 
     public ViewingSummary()
     {
@@ -36,7 +38,35 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         Timeline.PositionChanged += TimelinePositionChanged;
         Timeline.SegmentSelected += (session, segment) => SegmentSelected?.Invoke(session, segment);
         Chart.PositionChanged += second => Timeline.Highlight(shown?.Id, second * 1000);
+        Timeline.FullRequested += () => ClockFull.IsChecked = true;
+        Chart.FullRequested += () => HeatFull.IsChecked = true;
+        ClockCompact.Checked += ClockModeChanged;
+        ClockFull.Checked += ClockModeChanged;
+        HeatCompact.Checked += HeatModeChanged;
+        HeatFull.Checked += HeatModeChanged;
+        SetModes(true, true);
         Clear();
+    }
+
+    public void SetModes(bool clock, bool heat)
+    {
+        loadingModes = true;
+        (clock ? ClockCompact : ClockFull).IsChecked = true;
+        (heat ? HeatCompact : HeatFull).IsChecked = true;
+        loadingModes = false;
+    }
+
+    private void ClockModeChanged(object sender, RoutedEventArgs args)
+    {
+        Zoom.Value = 1;
+        Timeline.SetCompact(ClockCompact.IsChecked == true);
+        if (!loadingModes) ModesChanged?.Invoke(ClockCompact.IsChecked == true, HeatCompact.IsChecked == true);
+    }
+
+    private void HeatModeChanged(object sender, RoutedEventArgs args)
+    {
+        Chart.SetCompact(HeatCompact.IsChecked == true);
+        if (!loadingModes) ModesChanged?.Invoke(ClockCompact.IsChecked == true, HeatCompact.IsChecked == true);
     }
 
     public async void SetSnapshot(HistorySnapshot snapshot, string title, Guid? sourceId)
@@ -44,6 +74,8 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         var key = (snapshot.Sources.FirstOrDefault()?.MovieKey, sourceId);
         if (scope != key) Clear();
         scope = key;
+        currentSnapshot = snapshot;
+        bool combine = CombinePositions.IsChecked == true && sourceId is null;
         pending?.Cancel();
         using var request = new CancellationTokenSource();
         pending = request;
@@ -56,9 +88,12 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         }
         try
         {
-            var model = await Task.Run(() => ViewingSummaryModel.Build(snapshot.Sources, snapshot.Sessions,
-                snapshot.Segments, snapshot.Timeline, sourceId, request.Token), request.Token);
-            if (pending == request) Show(model);
+            var result = await Task.Run(() => {
+                var model = ViewingSummaryModel.Build(snapshot.Sources, snapshot.Sessions, snapshot.Segments,
+                    snapshot.Timeline, sourceId, request.Token, combine);
+                return (Model: model, Overlay: new ClockOverlay(model.Rows));
+            }, request.Token);
+            if (pending == request) Show(result.Model, result.Overlay, combine);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception ex)
@@ -82,23 +117,26 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         MovieTitle.ToolTip = null;
         Notice.Text = "没有符合当前筛选的观看记录。";
         Notice.Visibility = Visibility.Visible;
-        groups = new Dictionary<Guid, SummaryHeatGroup>();
+        currentSnapshot = null;
+        CombinePositions.IsChecked = false;
+        ClockTitle.Text = "现实时间轴";
+        HeatTitle.Text = "片段热度";
         HeatSources.ItemsSource = null;
         Zoom.IsEnabled = LocateButton.IsEnabled = false;
         Legend.Visibility = Visibility.Collapsed;
-        ScopePanel.Visibility = HotspotSection.Visibility = HoverScope.Visibility = Visibility.Collapsed;
+        ScopePanel.Visibility = HotspotSection.Visibility = Visibility.Collapsed;
         Hotspots.ItemsSource = null;
         shown = null;
         Chart.SetSeries(EmptySeries);
         Chart.HighlightSecond(null);
         Timeline.Highlight(null, null);
-        Timeline.SetRows([]);
+        Timeline.SetOverlay(new([]));
         Zoom.Value = 1;
-        Timeline.SetViewport(0, 0);
+        Timeline.SetViewport(0);
         applying = false;
     }
 
-    private void Show(ViewingSummaryModel model)
+    private void Show(ViewingSummaryModel model, ClockOverlay overlay, bool combine)
     {
         var previous = (HeatSources.SelectedItem as SummaryHeatGroup)?.Id;
         var chartSecond = Chart.SelectedSecond;
@@ -107,7 +145,8 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         Totals.Text = $"实际播放 {ViewingSummaryTimeline.Clock(model.PlayedMs)[..^4]}    有效打开 {model.OpenCount} 次    来源 {model.SourceCount} 个";
         Notice.Text = model.Notice;
         Notice.Visibility = model.Notice.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        groups = model.Groups.ToDictionary(g => g.Id);
+        ClockTitle.Text = $"现实时间轴 · {overlay.DateCount} 天按钟点叠加";
+        CombinePositions.Visibility = (combine || model.Groups.Count > 1) ? Visibility.Visible : Visibility.Collapsed;
         HeatSources.ItemsSource = model.Groups;
         var active = model.Groups.FirstOrDefault(g => g.Id == previous) ?? model.Groups.FirstOrDefault();
         HeatSources.SelectedItem = active;
@@ -116,7 +155,12 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         SingleScope.Visibility = model.Groups.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
         SingleScope.Text = active?.Label ?? "";
         SingleScope.ToolTip = SingleScope.Text;
-        bool drawable = model.Rows.Any(r => r.Spans.Count > 0);
+        bool drawable = overlay.Visits.Count > 0;
+        if (!drawable && model.Rows.Count > 0 && model.Notice.Length == 0)
+        {
+            Notice.Text = string.Join(" · ", model.Rows.Select(row => row.Note).Where(note => note.Length > 0).Distinct());
+            Notice.Visibility = Visibility.Visible;
+        }
         Zoom.IsEnabled = LocateButton.IsEnabled = drawable;
         Legend.Visibility = drawable ? Visibility.Visible : Visibility.Collapsed;
         applying = false;
@@ -126,27 +170,29 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
             Chart.HighlightSecond(chartSecond);
             Timeline.Highlight(chartId, chartSecond * 1000);
         }
-        Timeline.SetRows(model.Rows);
+        Timeline.SetOverlay(overlay);
+    }
+
+    private void CombineChanged(object sender, RoutedEventArgs e)
+    {
+        if (!applying && currentSnapshot is {} snapshot)
+            SetSnapshot(snapshot, MovieTitle.Text, scope?.Source);
     }
 
     private void UpdateBars()
     {
         updatingBars = true;
-        Dates.Maximum = Timeline.MaxRow;
-        Dates.ViewportSize = Dates.LargeChange = Timeline.VisibleRows;
-        Dates.Value = Timeline.FirstRow;
-        Dates.Visibility = Timeline.MaxRow > 0 ? Visibility.Visible : Visibility.Collapsed;
         Clocks.Maximum = Timeline.MaxStart;
-        Clocks.ViewportSize = Clocks.LargeChange = Timeline.WindowMs;
-        Clocks.SmallChange = Timeline.WindowMs / 12;
-        Clocks.Value = Timeline.StartMs;
+        Clocks.ViewportSize = Clocks.LargeChange = Timeline.ViewportWidth;
+        Clocks.SmallChange = Timeline.ViewportWidth / 12;
+        Clocks.Value = Timeline.Offset;
         Clocks.Visibility = Timeline.MaxStart > 0 ? Visibility.Visible : Visibility.Collapsed;
         updatingBars = false;
     }
 
     private void ScrollChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (!updatingBars && IsInitialized) Timeline.SetViewport((int)Math.Round(Dates.Value), Clocks.Value);
+        if (!updatingBars && IsInitialized) Timeline.SetViewport(Clocks.Value);
     }
 
     private void ZoomChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -167,7 +213,9 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         Timeline.Highlight(null, null);
         Hotspots.ItemsSource = group?.Hotspots;
         HotspotSection.Visibility = group?.Hotspots.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        HoverScope.Visibility = Visibility.Collapsed;
+        var peak = group?.Heat.MaxBy(interval => interval.Count)?.Count ?? 0;
+        var range = CombinePositions.IsChecked == true ? "手动合计" : HeatSources.Items.Count > 1 ? "当前内容组" : "";
+        HeatTitle.Text = $"片段热度 · {range}最高覆盖 {peak} 次";
     }
 
     private void ShowChart(SummaryHeatGroup? group)
@@ -186,13 +234,7 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
     private void TimelinePositionChanged(Guid? groupId, long? media)
     {
         if (applying) return;
-        var selected = HeatSources.SelectedItem as SummaryHeatGroup;
-        var group = groupId is {} id ? groups.GetValueOrDefault(id) : selected;
-        ShowChart(group);
-        bool preview = groupId.HasValue && group != selected;
-        if (preview) HoverScope.Text = $"当前片段 · {group?.Label}";
-        HoverScope.Visibility = preview ? Visibility.Visible : Visibility.Collapsed;
-        Chart.HighlightSecond(media / 1000);
+        Chart.HighlightSecond(groupId == shown?.Id ? media / 1000 : null);
     }
 
     private void HotspotChanged(object sender, SelectionChangedEventArgs e)
