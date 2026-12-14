@@ -2,7 +2,8 @@ param(
  [Parameter(Mandatory=$true)][string]$Archive,
  [Parameter(Mandatory=$true)][string]$PlayerDirectory,
  [switch]$Portable,
- [string]$ExpectedVersion='0.2.0'
+ [string]$ExpectedVersion='0.2.1',
+ [string]$UpgradeArchive
 )
 $ErrorActionPreference='Stop'
 function Check($condition,[string]$message){if(-not $condition){throw $message}}
@@ -15,8 +16,11 @@ $env:LOCALAPPDATA=Join-Path $case 'local'
 $null=New-Item -ItemType Directory -Path $player,$menu -Force
 Expand-Archive -LiteralPath $Archive -DestinationPath (Join-Path $case 'zip')
 $package=Join-Path "$case\zip" ([IO.Path]::GetFileNameWithoutExtension($Archive))
-$manifest=Get-Content "$package\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-Check ($manifest.Version -eq $ExpectedVersion) 'Wrong packaged version'
+$upgrade=$package
+if($UpgradeArchive){
+ Expand-Archive -LiteralPath $UpgradeArchive -DestinationPath (Join-Path $case 'upgrade')
+ $upgrade=Join-Path "$case\upgrade" ([IO.Path]::GetFileNameWithoutExtension($UpgradeArchive))
+}
 foreach($name in 'PotPlayerMini64.exe','PotPlayer64.dll'){Copy-Item -LiteralPath (Join-Path $PlayerDirectory $name) -Destination $player}
 $ini=Join-Path $player 'PotPlayerMini64.ini'
 if($Portable){[IO.File]::WriteAllText($ini,"[Settings]`r`nVideoRen2=1`r`n",[Text.Encoding]::Unicode);$iniHash=(Get-FileHash $ini).Hash}
@@ -54,15 +58,43 @@ try{
  $hash=(Get-FileHash $history).Hash
  $settingsHash=(Get-FileHash $sentinel).Hash
  foreach($step in 'install','upgrade'){
+  if($step -eq 'upgrade'){$package=$upgrade}
+  $manifest=Get-Content "$package\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+  Check ($manifest.Version -eq $ExpectedVersion) 'Wrong packaged version'
+  if($manifest.Edition -eq 'Lite'){
+   # An existing .NET root with no shared frameworks isolates the missing-runtime case.
+   $emptyRoot=Join-Path $case 'no-desktop-runtime'
+   $null=New-Item -ItemType Directory -Path $emptyRoot -Force
+   $originalRoot=$env:DOTNET_ROOT_X64
+   $before=if(Test-Path $recordPath){(Get-FileHash $recordPath).Hash}
+   $failure=$null
+   try{
+    $env:DOTNET_ROOT_X64=$emptyRoot
+    & "$package\Install.ps1" -PotPlayerPath $player
+   }catch{$failure=$_.Exception.Message}
+   finally{$env:DOTNET_ROOT_X64=$originalRoot}
+   Check ($failure -match 'Desktop Runtime x64' -and $failure -match 'Full') 'Lite must explain missing runtime'
+   $after=if(Test-Path $recordPath){(Get-FileHash $recordPath).Hash}
+   Check ($before -eq $after) 'Failed Lite check changed the installation'
+   Check ((Get-FileHash $history).Hash -eq $hash -and (Get-FileHash $sentinel).Hash -eq $settingsHash) 'Lite probe modified history or settings'
+  }
   if($isolatedMenu){& "$package\QuickSetup.ps1" -Action Install -PotPlayerPath $player}
   else{& "$package\Install.ps1" -PotPlayerPath $player}
   $record=Get-Content $recordPath -Raw -Encoding UTF8 | ConvertFrom-Json
   Check ($record.Collector -and ([bool]$record.RegistryBackend -eq (-not $Portable))) 'Wrong filter backend'
   Check ($record.Version -eq $manifest.Version) 'Wrong installed version'
+  Check ($record.Edition -eq $manifest.Edition) 'Wrong installed edition'
   if($isolatedMenu){Check ((Split-Path $record.MenuShortcut -Parent) -eq $menu -and (Test-Path -LiteralPath $record.MenuShortcut)) 'Wrong shortcut location'}
   Check (Test-Path -LiteralPath $record.Shortcut) 'Missing app shortcut'
   $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($record.Shortcut)
   Check (Test-Path -LiteralPath $shortcut.TargetPath) 'Missing shortcut target'
+  if($manifest.Edition){
+   Check ((Test-Path (Join-Path (Split-Path $shortcut.TargetPath) 'coreclr.dll')) -eq ($manifest.Edition -eq 'Full')) 'Wrong runtime deployment'
+   $probe=Start-Process -FilePath $shortcut.TargetPath -ArgumentList '--check-runtime' -WindowStyle Hidden -PassThru
+   if(-not $probe.WaitForExit(15000)){$probe.Kill();throw 'Runtime probe timed out'}
+   Check ($probe.ExitCode -eq 0) 'Installed app could not load WPF'
+   Write-Output "PASS $step $($manifest.Edition) runtime"
+  }
   foreach($file in $manifest.Files){
    $path=if($file.Path.StartsWith('app/')){Join-Path (Split-Path $shortcut.TargetPath) $file.Path.Substring(4)}else{Join-Path (Split-Path $recordPath) $file.Path.Substring(7)}
    Check ((Get-FileHash -LiteralPath $path).Hash -eq $file.Sha256) "Installed hash mismatch: $($file.Path)"

@@ -2,9 +2,9 @@
 
 PotTrace 是 **64 位 PotPlayer** 的本地播放统计扩展。它记录每部影片打开过几次、实际看了多久，还能查看每次观看的片段和反复播放的区间。首次启用后随播放器自动运行，观看记录保存在本机 SQLite 数据库中。
 
-**v0.2.0 开发版 · Windows 11 x64**　[下载安装包](https://github.com/ZHercules/PotTrace/releases/download/v0.2.0/v0.2.0-win11-x64-potplayer-dev.zip) · [发布说明](https://github.com/ZHercules/PotTrace/releases/tag/v0.2.0) · [从 v0.1.0 升级](#升级与回退)
+**v0.2.1 开发版 · Windows 11 x64**　[下载 Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.2.1/v0.2.1-win11-x64-potplayer-dev-lite.zip) · [下载 Full](https://github.com/ZHercules/PotTrace/releases/download/v0.2.1/v0.2.1-win11-x64-potplayer-dev-full.zip) · [发布说明](https://github.com/ZHercules/PotTrace/releases/tag/v0.2.1) · [升级与回退](#升级与回退)
 
-**本版新增**　按 **F2** 修改影片显示名称，合并不同路径的观看记录，在一条时间轴上对照多天的观看时段。时间轴和片段热度图默认折叠长空白，点击 `//` 即可展开。
+**本版新增**　轻量版 Lite 只需下载约 1.71 MiB，安装前自动检测桌面运行时。离线安装或不确定电脑是否已有运行时，请选择 Full。
 
 [兼容性](#兼容性) · [快速开始](#快速开始) · [统计规则](#统计规则) · [观看汇总](#观看汇总) · [影片管理](#影片管理) · [数据管理](#数据管理) · [常见问题](#常见问题) · [开发与验证](#开发与验证)
 
@@ -19,16 +19,24 @@ PotTrace 是 **64 位 PotPlayer** 的本地播放统计扩展。它记录每部�
 
 ## 快速开始
 
-下载 `v0.2.0-win11-x64-potplayer-dev.zip`。包内含统计程序、DirectShow 采集器和 .NET 运行时。GitHub 自动生成的 **Source code** 压缩包仅供源码构建使用。
+从 v0.2.1 起提供 **Lite** 和 **Full** 两个安装包。两者使用相同的统计功能、采集器及数据格式，任选其一。GitHub 自动生成的 **Source code** 压缩包仅供源码构建使用。
+
+| 安装包 | ZIP 大小 | 如何选择 |
+| --- | ---: | --- |
+| `-dev-lite.zip` | 约 1.71 MiB | 已有 [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 时优先选择。安装器在写入前检测，缺少环境时可改用 Full。 |
+| `-dev-full.zip` | 约 66.60 MiB | 适合离线安装或不确定运行环境的电脑。自带运行时及简体中文框架语言资源。 |
+
+两个版本可覆盖安装到同一个播放器。旧程序文件保留至卸载，切换为 Lite 主要节省下载量。详见[安装与切换说明](docs/installation.md#选择安装包)。
 
 <details>
 <summary>校验安装包的 SHA-256</summary>
 
-在下载目录打开 PowerShell，执行以下命令。输出 `True` 表示文件与本次发布的安装包一致。
+在[发布页](https://github.com/ZHercules/PotTrace/releases/tag/v0.2.1)下载 ZIP 和同名的 `.zip.sha256` 文件。将两者保存在同一目录，打开 PowerShell 执行以下命令。使用 Full 时将 `lite` 改为 `full`。输出 `True` 表示校验通过。
 
 ```powershell
-$expected = '1a5df2dbe266060f69673cb5bc70105accaada6b0f017f616cd6322b0fc725ea'
-(Get-FileHash -Algorithm SHA256 -LiteralPath '.\v0.2.0-win11-x64-potplayer-dev.zip').Hash -eq $expected
+$zip = '.\v0.2.1-win11-x64-potplayer-dev-lite.zip'
+$expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
+(Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -eq $expected
 ```
 
 </details>
@@ -52,7 +60,7 @@ $expected = '1a5df2dbe266060f69673cb5bc70105accaada6b0f017f616cd6322b0fc725ea'
 ## 升级与回退
 
 1. **升级前**，先用 **文件 → 备份数据库** 保存一份历史备份，再退出播放器和托盘中的 PotTrace。
-2. **升级时**，运行新包的 **快速安装.cmd**，选择原播放器。安装程序保留历史和设置。首次打开旧版数据库时，PotTrace 会先保存 `pottrace.db.before-v2-<唯一编号>`，再升级数据库。
+2. **升级时**，运行新包的 **快速安装.cmd**，选择原播放器。安装程序保留历史和设置。v0.2.0 和 v0.2.1 使用相同的数据库格式。从 v0.1.0 升级时，首次打开旧库会先保存 `pottrace.db.before-v2-<唯一编号>`，再升级数据库。
 3. **需要回退时**，退出两个程序，先另存当前完整数据目录，再将旧版程序与升级前的数据库副本配套使用。旧副本只包含升级前的历史，请保留新库以便找回后续记录。
 
 ## 统计规则
@@ -131,18 +139,24 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Con
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 python -m unittest discover -s tests/probes
 
-# 生成 artifacts/v0.2.0-win11-x64-potplayer-dev.zip
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -Version '0.2.0'
+# 同时生成 Lite 和 Full
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -Version '0.2.1'
 ```
 
-### v0.2.0 发布验证
+### 双版本发布
+
+每次发布使用同一提交和版本号，上传 `artifacts` 下的两份 ZIP 及各自的 `.zip.sha256`，在发布说明中注明 Lite 的运行环境要求。打包脚本只生成本地文件。单独调试某一版时可加 `-Edition Lite` 或 `-Edition Full`。
+
+默认构建会检查两个包的运行时类型、文件清单、SHA-256 和采集器一致性。复查已生成的文件可运行 `python tests/packaging/verify_editions.py 0.2.1`。使用[安装包复验脚本](tests/packaging/Verify-Release.ps1)时，指定 `-ExpectedVersion`、`-Archive` 和 `-UpgradeArchive`，交换两个 ZIP 的顺序可验证双向切换。涉及 Lite 时测试环境需要可用的 .NET 10 桌面运行时。
+
+### v0.2.1 发布验证
 
 | 范围 | 结果 |
 | --- | --- |
-| 自动化回归 | 164 项通过，含 124 项 .NET 测试、9 项原生测试、13 项安装测试和 18 项 Python 测试。 |
-| 安装包 | 在 1.7.23172.0 注册表和 1.7.22859.0 INI 隔离副本中复验安装、覆盖安装、快捷方式、文件哈希、卸载及历史和设置保留。 |
+| 自动化回归 | 166 项通过，含 124 项 .NET 测试、9 项原生测试、15 项安装测试和 18 项 Python 测试。 |
+| 安装包 | 在 1.7.23172.0 注册表和 1.7.22859.0 INI 隔离副本中复验双向切换、Lite 缺少运行时的拦截、快捷方式、文件哈希、卸载及历史和设置保留。 |
 | 统计窗口 | 用模拟历史验证深浅主题、折叠区间展开、重启后保留两张图的显示偏好及片段定位。 |
-| 发布文件 | 公开下载的 ZIP 与本地发行包 SHA-256 一致，GitHub 生成的源码包与发布标签逐文件一致。 |
+| 发布文件 | Lite 和 Full 分别提供 SHA-256 校验文件。两个包的采集器、桥接器和播放统计脚本逐文件一致。 |
 
 本轮发行包验证未重新进行播放器实播。此前的实播数据和待验收场景见[分版本验收记录](docs/stable-validation.md)。另见[安装包复验脚本](tests/packaging/Verify-Release.ps1)。
 
