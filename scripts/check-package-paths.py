@@ -1,6 +1,14 @@
-"""Reject machine-specific paths in staged release files, including binary debug records."""
+"""Reject local data and machine-specific paths, including binary debug records."""
 import argparse
 from pathlib import Path
+
+
+def private_file(file):
+    return (file.suffix.lower() in {".pdb", ".db", ".sqlite", ".sqlite3", ".log", ".dmp",
+                                   ".key", ".pem", ".pfx", ".p12", ".bak", ".lnk"}
+            or file.name.lower().startswith(("pottrace.db.", "pottrace.db-", ".env."))
+            or file.name.lower() in {".env", "settings.json", "capture-policy.json",
+                                     "pottrace-install.json", "pottrace-collector.ini", "pottrace-bridge.ini"})
 
 
 def path_patterns(roots):
@@ -30,11 +38,14 @@ def main():
     leaks = []
     for file in args.package.rglob("*"):
         if file.is_file():
+            if private_file(file):
+                leaks.append(str(file.relative_to(args.package)))
+                continue
             content = file.read_bytes().lower()
-            if any(pattern in content for pattern in patterns):
+            if content.startswith(b"sqlite format 3\x00") or any(pattern in content for pattern in patterns):
                 leaks.append(str(file.relative_to(args.package)))
     if leaks:
-        raise SystemExit("Local path in release files: " + ", ".join(leaks))
+        raise SystemExit("Private data or local path in release files: " + ", ".join(leaks))
 
 
 if __name__ == "__main__":

@@ -2,15 +2,15 @@
 
 PotTrace 是为 **64 位 PotPlayer** 开发的本地播放统计扩展。精简模式回答“这部影片打开过几次、实际看了多久”，详细模式还能按观看顺序查看每次播放的片段，以及哪些区间被反复观看。首次启用后，PotTrace 随播放器自动运行，记录保存在本机 SQLite 数据库中。
 
-**v0.1.0 开发版 · Windows 11 x64**。在发布页的 **Assets** 中下载 `v0.1.0-win11-x64-potplayer-dev.zip`。ZIP 内含统计程序、DirectShow 采集器和 .NET 运行时，使用者只需备好匹配的 PotPlayer。[下载 v0.1.0](https://github.com/ZHercules/PotTrace/releases/tag/v0.1.0)
+**v0.2.0 开发版 · Windows 11 x64**　[下载 v0.2.0-win11-x64-potplayer-dev.zip](https://github.com/ZHercules/PotTrace/releases/download/v0.2.0/v0.2.0-win11-x64-potplayer-dev.zip)。ZIP 内含统计程序、DirectShow 采集器和 .NET 运行时，使用者只需备好匹配的 PotPlayer。
 
-含新版统计窗口的 ZIP 的 SHA-256 为 `db2d11194394fe0df60be0b61fd28fb45b0d1089db0d8a9cdc99606b5af67e88`。下载后可用 PowerShell 的 `Get-FileHash` 核对。
+下载后可用 PowerShell 的 `Get-FileHash` 与[发布页](https://github.com/ZHercules/PotTrace/releases/tag/v0.2.0)上的 SHA-256 核对。升级前请退出播放器和托盘中的 PotTrace，保留原数据目录。
 
 [兼容性](#兼容性) · [快速开始](#快速开始) · [统计规则](#统计规则) · [数据管理](#数据管理) · [常见问题](#常见问题) · [开发与验证](#开发与验证)
 
 ## 兼容性
 
-下表列出 v0.1.0 在 Windows 11 x64 上验证过的播放器组合。版本号取自播放器目录中的 `PotPlayer64.dll` 文件版本。
+下表列出 Windows 11 x64 上支持的播放器组合。版本号取自播放器目录中的 `PotPlayer64.dll` 文件版本。
 
 | PotPlayer x64 | 渲染器 | 配置与安装条件 |
 | --- | --- | --- |
@@ -47,9 +47,7 @@ PotTrace 是为 **64 位 PotPlayer** 开发的本地播放统计扩展。精简�
 
 例如，同一次打开中，播放 7 秒、暂停 6 秒、回到片头再播放 7 秒，详细模式会得到 **1 次有效打开、约 14 秒实际播放、2 条独立片段**。两次都看过的片头区间覆盖 2 次。
 
-### 当前开发版的影片管理与观看汇总
-
-以下功能在本仓库的开发版本中提供，已发布的 v0.1.0 ZIP 不包含这些变更。
+### v0.2.0 新增的影片管理与观看汇总
 
 - **命名与搜索**　在影片列表中选中一行，按 **F2** 修改 PotTrace 显示名称。右键可恢复原始名称。新名称和各来源的原始文件名都能搜到这部影片。磁盘上的文件和播放器使用的路径保持原样。
 - **合并与拆分**　多选影片，右键选择 **合并影片**。在预览中核对全部日期的次数、时长和所选来源，再确认合并。通过 **管理文件来源** 可以指定主来源、校验或解除关联。每次真实观看独立保留。
@@ -96,8 +94,8 @@ python probes/DirectShowProbe/fetch_baseclasses.py
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Configuration Release
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
-# 生成 artifacts/v0.1.0-win11-x64-potplayer-dev.zip
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -Version '0.1.0'
+# 生成 artifacts/v0.2.0-win11-x64-potplayer-dev.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -Version '0.2.0'
 ```
 
 **v0.1.0 验收范围**覆盖上述两个版本的安装、升级、卸载及数据保留。1.7.22859.0 的发行包隔离实播验证了滤镜自动加载、冷热启动快捷键和详细记录，一次样本记录实播 7.015 秒，另有 11.250 秒暂停只增加停留时间。1.7.23172.0 的内置 D3D11 路径另有同名影片预加载、自动下一集和重复观看的实播记录。[安装包复验脚本](tests/packaging/Verify-Release.ps1) · [分版本验收记录](docs/stable-validation.md)

@@ -1,7 +1,8 @@
 param(
  [Parameter(Mandatory=$true)][string]$Archive,
  [Parameter(Mandatory=$true)][string]$PlayerDirectory,
- [switch]$Portable
+ [switch]$Portable,
+ [string]$ExpectedVersion='0.2.0'
 )
 $ErrorActionPreference='Stop'
 function Check($condition,[string]$message){if(-not $condition){throw $message}}
@@ -15,7 +16,7 @@ $null=New-Item -ItemType Directory -Path $player,$menu -Force
 Expand-Archive -LiteralPath $Archive -DestinationPath (Join-Path $case 'zip')
 $package=Join-Path "$case\zip" ([IO.Path]::GetFileNameWithoutExtension($Archive))
 $manifest=Get-Content "$package\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-Check ($manifest.Version -eq '0.1.0') 'Wrong packaged version'
+Check ($manifest.Version -eq $ExpectedVersion) 'Wrong packaged version'
 foreach($name in 'PotPlayerMini64.exe','PotPlayer64.dll'){Copy-Item -LiteralPath (Join-Path $PlayerDirectory $name) -Destination $player}
 $ini=Join-Path $player 'PotPlayerMini64.ini'
 if($Portable){[IO.File]::WriteAllText($ini,"[Settings]`r`nVideoRen2=1`r`n",[Text.Encoding]::Unicode);$iniHash=(Get-FileHash $ini).Hash}
