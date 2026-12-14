@@ -48,6 +48,36 @@ Describe 'PotTrace owned installation' {
         $files = Get-ChildItem $package -File -Recurse | ForEach-Object { @{ Path=$_.FullName.Substring($package.Length+1).Replace('\','/'); Sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } }
         @{Version='0.1.0';Files=@($files)} | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $package 'manifest.json')
     }
+    It 'rejects an unknown edition without creating an installation' {
+        $path=Join-Path $package 'manifest.json'
+        $manifest=Get-Content $path -Raw | ConvertFrom-Json
+        $manifest | Add-Member NoteProperty Edition 'Unexpected'
+        $manifest | ConvertTo-Json -Depth 4 | Set-Content $path
+        { & (Join-Path $repo 'packaging\Install.ps1') -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data } | Should Throw
+        Test-Path $install | Should Be $false
+    }
+    It 'keeps a working installation intact if Lite cannot start its desktop runtime' {
+        $installer=Join-Path $repo 'packaging\Install.ps1'
+        & $installer -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data
+        $record=Join-Path $player 'Extension\Playback\Statistics\pottrace-install.json'
+        $before=(Get-FileHash $record).Hash
+        $path=Join-Path $package 'manifest.json'
+        $manifest=Get-Content $path -Raw | ConvertFrom-Json
+        $manifest | Add-Member NoteProperty Edition 'Lite'
+        foreach($name in 'PotTrace.dll','PotTrace.runtimeconfig.json','PotTrace.deps.json'){
+            $file=Join-Path $package "app\$name"
+            Set-Content $file '{}'
+            $manifest.Files+=@{Path="app/$name";Sha256=(Get-FileHash $file).Hash}
+        }
+        # The fixture is not an executable. Starting the runtime probe must fail closed.
+        $manifest | ConvertTo-Json -Depth 4 | Set-Content $path
+        $failure=$null
+        try{& $installer -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data}catch{$failure=$_.Exception.Message}
+        $failure | Should Match 'Lite'
+        $failure | Should Match 'Full'
+        (Get-FileHash $record).Hash | Should Be $before
+        Get-Content (Join-Path $data 'pottrace.db') | Should Be 'user history'
+    }
     It 'installs owned files and preserves unrelated files and history' {
         & (Join-Path $repo 'packaging\Install.ps1') -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data
         Test-Path (Join-Path $player 'Extension\Playback\Statistics\PotTrace.Bridge.dll') | Should Be $true

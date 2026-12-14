@@ -17,6 +17,8 @@ $running=Get-Process PotPlayerMini64,PotTrace -ErrorAction SilentlyContinue | Wh
 if($running){throw '请先退出此目录的 PotPlayer 和 PotTrace，再运行安装程序。'}
 $manifest=Get-Content -LiteralPath (Join-Path $PackagePath 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if($manifest.Version -notmatch '^\d+\.\d+\.\d+([-a-z0-9.]*)?$'){throw '包版本无效。'}
+$edition=if($null -eq $manifest.Edition){'Legacy'}else{[string]$manifest.Edition}
+if($null -ne $manifest.Edition -and $edition -notin @('Lite','Full')){throw '无法识别安装包类型，请重新下载 Lite 或 Full。'}
 $pluginNames=@('PotTrace.Bridge.dll','PlaybackStatistics - PotTrace.as')
 $collector=$manifest.CaptureBackend -eq 'DirectShow'
 if($collector){
@@ -28,8 +30,6 @@ if($collector){
  if($registryBackend){
   $metadata=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\DAUM\PotPlayer64')
   try{if(-not $metadata -or $metadata.GetValue('ProgramPath') -ne (Join-Path $PotPlayerPath 'PotPlayerMini64.exe')){throw '目标目录与当前用户注册表安装位置不符。'}}finally{if($metadata){$metadata.Dispose()}}
-  $playerProfileKey=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\DAUM\PotPlayerMini64',$true)
-  if(-not $playerProfileKey){throw '无法访问播放器当前用户配置。'}
  }else{$iniBefore=Read-PlayerIni $playerIni}
  if($Validate23172 -or $registryBackend){
   if($dll.VersionInfo.FileVersion -ne '1, 7, 23172, 0' -or
@@ -50,6 +50,34 @@ foreach($file in $files){
  if((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $file.Sha256){throw "包文件校验失败：$relative"}
 }
 foreach($required in @('app/PotTrace.exe','plugin/PotTrace.Bridge.dll','plugin/PlaybackStatistics - PotTrace.as')){if($files.Path -notcontains $required){throw "包中缺少 $required"}}
+if($edition -ne 'Legacy'){
+ foreach($required in 'app/PotTrace.dll','app/PotTrace.runtimeconfig.json','app/PotTrace.deps.json'){
+  if($files.Path -notcontains $required){throw "包中缺少 $required"}
+ }
+ foreach($runtimeFile in 'app/coreclr.dll','app/hostfxr.dll','app/PresentationFramework.dll'){
+  if(($files.Path -contains $runtimeFile) -ne ($edition -eq 'Full')){throw '运行时文件与安装包类型不一致。'}
+ }
+}
+if($edition -eq 'Lite'){
+ # Use the same Windows apphost as the player. PATH may point to a different SDK or architecture.
+ $probe=New-Object System.Diagnostics.Process
+ try{
+  $probe.StartInfo.FileName=Join-Path $PackagePath 'app\PotTrace.exe'
+  $probe.StartInfo.WorkingDirectory=Join-Path $PackagePath 'app'
+  $probe.StartInfo.Arguments='--check-runtime'
+  $probe.StartInfo.UseShellExecute=$false
+  $probe.StartInfo.CreateNoWindow=$true
+  $probe.StartInfo.EnvironmentVariables['DOTNET_DISABLE_GUI_ERRORS']='1'
+  if(-not $probe.Start()){throw '无法启动检测程序'}
+  if(-not $probe.WaitForExit(15000)){
+   $probe.Kill()
+   throw '运行环境检测超时'
+  }
+  if($probe.ExitCode -ne 0){throw "检测退出码 $($probe.ExitCode)"}
+ }catch{
+  throw "PotTrace Lite 未能启动（$($_.Exception.Message)）。请安装或修复 .NET 10 Desktop Runtime x64 后重试，或直接使用自带运行时的 Full 完整版。微软下载页 https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0"
+ }finally{$probe.Dispose()}
+}
 $pluginDir=Join-Path $PotPlayerPath 'Extension\Playback\Statistics'
 $ownership=Join-Path $pluginDir 'pottrace-install.json'
 $previous=if(Test-Path -LiteralPath $ownership){Get-Content -LiteralPath $ownership -Raw -Encoding UTF8 | ConvertFrom-Json}else{$null}
@@ -60,6 +88,8 @@ if($collector){
  $ax=Join-Path $pluginDir 'PotTrace.Collector.ax'
  if([bool]$previous.RegistryBackend -ne [bool]$registryBackend -and $previous.Collector){throw '播放器配置方式已改变，请先检查原有安装。'}
  if($registryBackend){
+  $playerProfileKey=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\DAUM\PotPlayerMini64',$true)
+  if(-not $playerProfileKey){throw '无法访问播放器当前用户配置。'}
   if($previous.Collector){Assert-RegistryCollectorList $playerProfileKey $ax}
   elseif($playerProfileKey.GetSubKeyNames() -contains 'Override'){throw '已有外部滤镜配置，无法以空列表方式安装。'}
  }elseif($previous.Collector){
@@ -119,7 +149,7 @@ try{
   $menu.Save()
  }
  $allApps=@($ownedApps);if($previous){$allApps+=@($previous.AppFiles)}
- $record=@{Version=$manifest.Version;InstallRoot=$InstallRoot;DataRoot=$DataRoot;AppFiles=@($allApps|Select-Object -Unique);PluginFiles=$managedNames;Shortcut=$shortcutPath}
+ $record=@{Version=$manifest.Version;Edition=$edition;InstallRoot=$InstallRoot;DataRoot=$DataRoot;AppFiles=@($allApps|Select-Object -Unique);PluginFiles=$managedNames;Shortcut=$shortcutPath}
  if($collector){
   $record.Collector=$true
   $record.HadTerminator=$hadTerminator
@@ -130,7 +160,7 @@ try{
  }
  if($withMenu){$record.MenuShortcut=$menuLink}
  [IO.File]::WriteAllText($ownership,($record|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
- Write-Output "已部署 PotTrace $($manifest.Version)。首次使用请在 PotPlayer → 选项 → 扩展功能 → 播放统计中勾选 PotTrace。"
+ Write-Output "已部署 PotTrace $($manifest.Version) $edition。首次使用请在 PotPlayer → 选项 → 扩展功能 → 播放统计中勾选 PotTrace。"
  if($collector){Write-Output '打开统计设置，勾选“启用播放统计”；选择“详细”保存播放片段。'}
  Write-Output "统计窗口入口：$shortcutPath"
  Write-Output '是否正在统计以窗口中的连接状态为准；复制成功不代表扩展已启用。'

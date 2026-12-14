@@ -32,6 +32,9 @@ public partial class App
     public int PlayerCount=>lifetime.PlayerCount;
     protected override async void OnStartup(StartupEventArgs e)
     {
+        // The installer only needs to prove that the x64 apphost can load WPF.
+        // Never open the database or contact an existing statistics process here.
+        if (e.Args is ["--check-runtime"]) { Shutdown(0); return; }
         base.OnStartup(e);
         string Arg(string key,string fallback){int index=Array.IndexOf(e.Args,key);return index>=0&&index+1<e.Args.Length?e.Args[index+1]:fallback;}
         dataDirectory=Path.GetFullPath(Arg("--data-dir",Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PotTrace")));
