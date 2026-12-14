@@ -1,0 +1,80 @@
+<Window x:Class="PotTrace.App.Views.MovieManagerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="PotTrace · 管理影片来源" Width="1060" Height="680" MinWidth="800" MinHeight="590"
+        Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}" FontFamily="Microsoft YaHei UI"
+        WindowStartupLocation="CenterOwner" Closing="WindowClosing" PreviewKeyDown="WindowKeyDown">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,8">
+            <TextBlock Text="管理影片来源" FontSize="21" FontWeight="SemiBold"/>
+            <TextBlock Margin="0,4" Foreground="{DynamicResource MutedBrush}"
+                       Text="勾选要合并或校验的来源。可从影片库添加其他影片，操作范围为全部日期。"/>
+        </StackPanel>
+        <DockPanel x:Name="SourcePanel" Grid.Row="1">
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                <TextBlock Text="查找来源" Margin="0,0,6,0"/>
+                <TextBox x:Name="Search" AutomationProperties.Name="按影片名、文件名或路径查找来源" TextChanged="SearchChanged"/>
+            </DockPanel>
+            <WrapPanel DockPanel.Dock="Bottom" Margin="0,4">
+                <Button Content="勾选高亮行" Click="IncludeClick"/>
+                <Button Content="取消勾选高亮行" Click="ExcludeClick"/>
+                <Button Content="勾选同部影片" Click="IncludeMovieClick"/>
+                <Button x:Name="ShowFile" Content="定位文件" Click="ShowFileClick"/>
+                <Button x:Name="ShowFolder" Content="打开文件夹" Click="ShowFolderClick"/>
+                <Button x:Name="SetPrimary" Content="设为当前影片主来源" Click="SetPrimaryClick"/>
+                <Button x:Name="Detach" Content="解除关联" Click="DetachClick"/>
+            </WrapPanel>
+            <DataGrid x:Name="SourceTable" SelectionMode="Extended" SelectionUnit="FullRow"
+                      AutomationProperties.Name="影片库来源" SelectionChanged="RowSelected">
+                <DataGrid.Columns>
+                    <DataGridTemplateColumn Header="选择" Width="50">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <CheckBox HorizontalAlignment="Center" AutomationProperties.Name="{Binding Label}"
+                                          IsChecked="{Binding Included, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="所属影片" Binding="{Binding Source.DisplayName}" Width="125" ElementStyle="{StaticResource TableText}"/>
+                    <DataGridTextColumn Header="原始文件名" Binding="{Binding FileName}" Width="135" ElementStyle="{StaticResource TableText}"/>
+                    <DataGridTextColumn Header="来源路径" Binding="{Binding Source.Path}" Width="190" ElementStyle="{StaticResource TableText}"/>
+                    <DataGridTextColumn Header="主来源" Binding="{Binding PrimaryMark}" Width="60" ElementStyle="{StaticResource TableText}"/>
+                    <DataGridTextColumn Header="历史版本" Binding="{Binding VersionText}" Width="160" ElementStyle="{StaticResource TableText}"/>
+                    <DataGridTextColumn Header="可用状态" Binding="{Binding Availability}" Width="126" ElementStyle="{StaticResource TableText}"/>
+                    <DataGridTextColumn Header="内容校验" Binding="{Binding VerificationText}" Width="150" ElementStyle="{StaticResource TableText}"/>
+                    <DataGridTextColumn Header="有效打开" Binding="{Binding Source.OpenCount}" Width="75" ElementStyle="{StaticResource TableText}"/>
+                    <DataGridTextColumn Header="实际播放" Binding="{Binding Played}" Width="90" ElementStyle="{StaticResource TableText}"/>
+                </DataGrid.Columns>
+            </DataGrid>
+        </DockPanel>
+        <Border Grid.Row="2" Style="{StaticResource Surface}" Margin="0,4">
+            <StackPanel>
+                <DockPanel x:Name="EditPanel" Margin="0,0,0,6">
+                    <TextBlock Text="合并后显示名称"/>
+                    <TextBox x:Name="NameInput" AutomationProperties.Name="合并后显示名称" Width="215" MaxLength="200" TextChanged="NameChanged"/>
+                    <TextBlock Text="主来源" Margin="12,0,4,0"/>
+                    <ComboBox x:Name="PrimaryChoice" AutomationProperties.Name="合并后的主来源" DisplayMemberPath="Label" SelectionChanged="PrimaryChanged"/>
+                </DockPanel>
+                <TextBlock x:Name="Before" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/>
+                <TextBlock x:Name="After" TextWrapping="Wrap" Margin="0,3" FontWeight="SemiBold"/>
+                <TextBlock x:Name="Heat" TextWrapping="Wrap"/>
+                <TextBlock Text="合并影响勾选来源的全部历史和后续播放。" Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,0"/>
+            </StackPanel>
+        </Border>
+        <DockPanel Grid.Row="3" LastChildFill="True" Margin="0,6,0,0">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="Verify" Content="校验所选来源" Click="VerifyClick"/>
+                <Button x:Name="SaveVerification" Content="仅保存校验" Click="SaveVerificationClick"/>
+                <Button x:Name="Merge" Content="确认合并" Click="MergeClick"/>
+                <Button x:Name="CloseButton" Content="关闭" Click="CloseClick"/>
+            </StackPanel>
+            <TextBlock x:Name="Status" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,0,8,0"/>
+        </DockPanel>
+    </Grid>
+</Window>

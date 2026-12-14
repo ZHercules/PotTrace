@@ -41,8 +41,8 @@ if($RemoveHistory){
  # Delete only known data files; never recurse into a user-supplied directory.
  foreach($name in @('pottrace.db','pottrace.db-wal','pottrace.db-shm','pottrace.db.before-restore','settings.json','settings.json.tmp','diagnostics.log')){$targets+=Join-Path $data $name}
  if(Test-Path -LiteralPath $data -PathType Container){
-  foreach($copy in Get-ChildItem -LiteralPath $data -File -Filter 'pottrace.db.before-restore-*'){
-   if($copy.Name -match '^pottrace\.db\.before-restore-[0-9a-f]{32}$' -and [IO.Path]::GetDirectoryName($copy.FullName).Equals($data,[StringComparison]::OrdinalIgnoreCase)){$targets+=$copy.FullName}
+  foreach($copy in Get-ChildItem -LiteralPath $data -File -Filter 'pottrace.db.before-*'){
+   if($copy.Name -match '^pottrace\.db\.before-(restore|v2)-[0-9a-f]{32}$' -and [IO.Path]::GetDirectoryName($copy.FullName).Equals($data,[StringComparison]::OrdinalIgnoreCase)){$targets+=$copy.FullName}
   }
  }
 }

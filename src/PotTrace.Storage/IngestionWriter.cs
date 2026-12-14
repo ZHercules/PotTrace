@@ -64,7 +64,21 @@ public sealed class IngestionWriter
             if(!s.IsValid && s.EndedUtc is not null)
             {using var remove=Database.Command(c,tx,"DELETE FROM Session WHERE Id=$id",("$id",s.SessionId.ToString()));remove.ExecuteNonQuery();continue;}
             using var movie=Database.Command(c,tx,"INSERT OR IGNORE INTO Movie VALUES($key,$name)",("$key",s.MovieKey),("$name",System.IO.Path.GetFileName(s.SourcePath)));movie.ExecuteNonQuery();
-            using var source=Database.Command(c,tx,"INSERT OR IGNORE INTO MediaSource VALUES($id,$key,$path)",("$id",s.SourceId.ToString()),("$key",s.MovieKey),("$path",s.SourcePath));source.ExecuteNonQuery();
+            using var source=Database.Command(c,tx,"INSERT OR IGNORE INTO MediaSource VALUES($id,$key,$path)",("$id",s.SourceId.ToString()),("$key",s.MovieKey),("$path",s.SourcePath));
+            if(source.ExecuteNonQuery()==1)
+            {
+                using var group=Database.Command(c,tx,"INSERT OR IGNORE INTO LibraryGroup(GroupId,PrimaryId) VALUES($key,$id)",("$key",s.MovieKey),("$id",s.SourceId.ToString()));
+                group.ExecuteNonQuery();
+                using var rule=Database.Command(c,tx,"SELECT GroupId FROM SourcePathRule WHERE PathKey=$path",("$path",s.SourcePath.ToUpperInvariant()));
+                string membershipKey=rule.ExecuteScalar() as string ?? s.MovieKey;
+                using var membership=Database.Command(c,tx,"INSERT INTO SourceGroup(SourceId,GroupId,OriginalName) VALUES($id,$key,$name)",("$id",s.SourceId.ToString()),("$key",membershipKey),("$name",System.IO.Path.GetFileName(s.SourcePath)));
+                membership.ExecuteNonQuery();
+                if(membershipKey!=s.MovieKey)
+                {
+                    using var undo=Database.Command(c,tx,"INSERT INTO SourceHistory(SourceId,PreviousGroup) VALUES($id,$default)",("$id",s.SourceId.ToString()),("$default",s.MovieKey));
+                    undo.ExecuteNonQuery();
+                }
+            }
             var local=TimeZoneInfo.ConvertTime(s.StartedUtc,TimeZoneInfo.FindSystemTimeZoneById(s.TimeZoneId));
             using var cmd=Database.Command(c,tx,"INSERT INTO Session VALUES($id,$source,$key,$date,$utc,$valid,$played,$json) ON CONFLICT(Id) DO UPDATE SET Valid=$valid,PlayedMs=$played,Payload=$json",
                 ("$id",s.SessionId.ToString()),("$source",s.SourceId.ToString()),("$key",s.MovieKey),("$date",local.ToString("yyyy-MM-dd")),("$utc",s.StartedUtc.ToString("O")),("$valid",s.IsValid?1:0),("$played",s.PlayedMs),("$json",JsonSerializer.Serialize(s)));cmd.ExecuteNonQuery();

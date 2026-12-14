@@ -12,7 +12,7 @@ public sealed class HistoryMaintenance
         try
         {
             using var c=database.Open();using var tx=c.BeginTransaction();
-            using var select=Database.Command(c,tx,$"SELECT s.Payload FROM Session s WHERE {HistoryRepository.Where}");HistoryRepository.Filter(select,filter);
+            using var select=Database.Command(c,tx,$"SELECT s.Payload FROM Session s {HistoryRepository.Membership} WHERE {HistoryRepository.Where(filter)}");HistoryRepository.Filter(select,filter);
             var sessions=await HistoryRepository.ReadJson<SessionRecord>(select,ct);
             foreach(var s in sessions)
             {

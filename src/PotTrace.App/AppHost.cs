@@ -93,11 +93,23 @@ public partial class App
         catch(Exception ex)
         {Log(ex);if(!e.Args.Contains("--background"))System.Windows.MessageBox.Show("PotTrace 启动失败。数据已保留。\n"+ex.Message,"PotTrace");Shutdown(1);}
     }
+    public async Task SaveChartModesAsync(bool clock, bool heat)
+    {
+        await settingsGate.WaitAsync();
+        try
+        {
+            var updated = Settings with { CompactClock = clock, CompactHeat = heat };
+            await SettingsStore.SaveAsync(updated, default);
+            Settings = updated;
+        }
+        finally { settingsGate.Release(); }
+    }
     public async Task SaveSettingsAsync(CaptureSettings settings)
     {
         await settingsGate.WaitAsync();
         try
         {
+        settings = settings with { CompactClock = Settings.CompactClock, CompactHeat = Settings.CompactHeat };
         if(capturePolicy is not null)
         {
             await capturePolicy.UpdateAsync(settings.Enabled,settings.RecordingPaused,default);

@@ -2,15 +2,15 @@
 
 PotTrace 是为 **64 位 PotPlayer** 开发的本地播放统计扩展。精简模式回答“这部影片打开过几次、实际看了多久”，详细模式还能按观看顺序查看每次播放的片段，以及哪些区间被反复观看。首次启用后，PotTrace 随播放器自动运行，记录保存在本机 SQLite 数据库中。
 
-**v0.1.0 开发版 · Windows 11 x64**。在发布页的 **Assets** 中下载 `v0.1.0-win11-x64-potplayer-dev.zip`。ZIP 内含统计程序、DirectShow 采集器和 .NET 运行时，使用者只需备好匹配的 PotPlayer。[下载 v0.1.0](https://github.com/ZHercules/PotTrace/releases/tag/v0.1.0)
+**v0.2.0 开发版 · Windows 11 x64**　[下载 v0.2.0-win11-x64-potplayer-dev.zip](https://github.com/ZHercules/PotTrace/releases/download/v0.2.0/v0.2.0-win11-x64-potplayer-dev.zip)。ZIP 内含统计程序、DirectShow 采集器和 .NET 运行时，使用者只需备好匹配的 PotPlayer。
 
-含新版统计窗口的 ZIP 的 SHA-256 为 `db2d11194394fe0df60be0b61fd28fb45b0d1089db0d8a9cdc99606b5af67e88`。下载后可用 PowerShell 的 `Get-FileHash` 核对。
+下载后可用 PowerShell 的 `Get-FileHash` 与[发布页](https://github.com/ZHercules/PotTrace/releases/tag/v0.2.0)上的 SHA-256 核对。升级前请退出播放器和托盘中的 PotTrace，保留原数据目录。
 
 [兼容性](#兼容性) · [快速开始](#快速开始) · [统计规则](#统计规则) · [数据管理](#数据管理) · [常见问题](#常见问题) · [开发与验证](#开发与验证)
 
 ## 兼容性
 
-下表列出 v0.1.0 在 Windows 11 x64 上验证过的播放器组合。版本号取自播放器目录中的 `PotPlayer64.dll` 文件版本。
+下表列出 Windows 11 x64 上支持的播放器组合。版本号取自播放器目录中的 `PotPlayer64.dll` 文件版本。
 
 | PotPlayer x64 | 渲染器 | 配置与安装条件 |
 | --- | --- | --- |
@@ -46,6 +46,17 @@ PotTrace 是为 **64 位 PotPlayer** 开发的本地播放统计扩展。精简�
 | 高频区间 | 详细视图以每秒采样的曲线展示观看热度。回看同一区间两次，两条合格片段重叠处的覆盖次数为 2。将鼠标移到曲线上可查看对应秒的次数。不同来源或文件版本分别计算热区。 |
 
 例如，同一次打开中，播放 7 秒、暂停 6 秒、回到片头再播放 7 秒，详细模式会得到 **1 次有效打开、约 14 秒实际播放、2 条独立片段**。两次都看过的片头区间覆盖 2 次。
+
+### v0.2.0 新增的影片管理与观看汇总
+
+- **命名与搜索**　在影片列表中选中一行，按 **F2** 修改 PotTrace 显示名称。右键可恢复原始名称。新名称和各来源的原始文件名都能搜到这部影片。磁盘上的文件和播放器使用的路径保持原样。
+- **合并与拆分**　多选影片，右键选择 **合并影片**。在预览中核对全部日期的次数、时长和所选来源，再确认合并。通过 **管理文件来源** 可以指定主来源、校验或解除关联。每次真实观看独立保留。
+- **现实时间轴**　在 **详细 → 观看汇总** 中，所有选中日期共用一条 00:00–24:00 钟点轴。未观看的钟点为 15% 不透明度。同一钟点观看的次数越多，颜色越深。点击重叠处可按日期选择原会话和片段。
+- **片段热度**　按影片位置统计可绘制片段的覆盖次数。默认只跨来源叠加已验证 SHA-256 相同的文件。如果确认不同来源使用相同的影片时间码，可勾选 **手动按影片位置合计全部来源**。折线和高频区间一起更新。此选项仅作用于当前视图，文件校验状态独立保存。
+- **紧凑显示**　观看汇总中的两张图默认使用紧凑模式。空白占比达到 30% 时，图表裁剪首尾空白，按窗口宽度优先折叠较长的空白。现实时间轴的折叠门槛为超过 15 分钟，片段热度为超过 60 秒。悬停在 `//` 上可查看未观看区间，点击可切回 **全天** 或 **完整**。两张图分别记住显示偏好。
+- **升级与回退**　首次打开旧版数据库时，PotTrace 会先保存独立的 `pottrace.db.before-v2-<唯一编号>`，再升级数据库。旧精简记录继续计入次数和时长，无法还原的片段不会补画。若要退回旧程序，先退出 PotTrace 并保留完整的新库，再配套使用升级前的旧库副本。该副本只包含升级前的历史。
+
+完整统计口径与交互示例见[影片管理与观看汇总设计](docs/superpowers/specs/2026-12-12-movie-management-viewing-summary-design.md)。
 
 ## 数据管理
 
@@ -83,8 +94,8 @@ python probes/DirectShowProbe/fetch_baseclasses.py
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Configuration Release
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
-# 生成 artifacts/v0.1.0-win11-x64-potplayer-dev.zip
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -Version '0.1.0'
+# 生成 artifacts/v0.2.0-win11-x64-potplayer-dev.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -Version '0.2.0'
 ```
 
 **v0.1.0 验收范围**覆盖上述两个版本的安装、升级、卸载及数据保留。1.7.22859.0 的发行包隔离实播验证了滤镜自动加载、冷热启动快捷键和详细记录，一次样本记录实播 7.015 秒，另有 11.250 秒暂停只增加停留时间。1.7.23172.0 的内置 D3D11 路径另有同名影片预加载、自动下一集和重复观看的实播记录。[安装包复验脚本](tests/packaging/Verify-Release.ps1) · [分版本验收记录](docs/stable-validation.md)
