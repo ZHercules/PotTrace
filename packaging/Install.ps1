@@ -3,6 +3,9 @@
  [string]$PackagePath=$PSScriptRoot,
  [string]$InstallRoot=(Join-Path $env:LOCALAPPDATA 'Programs\PotTrace'),
  [string]$DataRoot=(Join-Path $env:LOCALAPPDATA 'PotTrace'),
+ [string[]]$Components,
+ [string]$AssetDirectory,
+ [switch]$DownloadModels,
  [switch]$QuickShortcut,
  [switch]$Validate23172
 )
@@ -13,14 +16,23 @@ $PackagePath=[IO.Path]::GetFullPath($PackagePath).TrimEnd('\')
 $InstallRoot=[IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
 $DataRoot=[IO.Path]::GetFullPath($DataRoot).TrimEnd('\')
 if(-not (Test-Path -LiteralPath (Join-Path $PotPlayerPath 'PotPlayerMini64.exe'))){throw '请选择包含 PotPlayerMini64.exe 的 64 位 PotPlayer 文件夹。'}
-$running=Get-Process PotPlayerMini64,PotTrace -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($_.Path.StartsWith($PotPlayerPath+'\',[StringComparison]::OrdinalIgnoreCase) -or $_.Path.StartsWith($InstallRoot+'\',[StringComparison]::OrdinalIgnoreCase)) }
-if($running){throw '请先退出此目录的 PotPlayer 和 PotTrace，再运行安装程序。'}
+. "$PSScriptRoot\Components.ps1"
+Assert-Closed $PotPlayerPath $InstallRoot
+Assert-NoRedirect $InstallRoot
+Assert-NoRedirect "$PotPlayerPath\Extension\Playback\Statistics"
 $manifest=Get-Content -LiteralPath (Join-Path $PackagePath 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if($manifest.Version -notmatch '^\d+\.\d+\.\d+([-a-z0-9.]*)?$'){throw '包版本无效。'}
 $edition=if($null -eq $manifest.Edition){'Legacy'}else{[string]$manifest.Edition}
 if($null -ne $manifest.Edition -and $edition -notin @('Lite','Full')){throw '无法识别安装包类型，请重新下载 Lite 或 Full。'}
+$product=if($null -eq $manifest.Product){'Standard'}else{[string]$manifest.Product}
+if(!$Components -and $product -eq 'Studio'){$Components=@('Beauty')}
+$selection=@(Get-Selection $product $Components)
+$beauty=$selection -contains 'Beauty'
+$activeProduct=if($beauty){'Studio'}else{'Standard'}
+if($AssetDirectory){$AssetDirectory=[IO.Path]::GetFullPath($AssetDirectory)}
 $pluginNames=@('PotTrace.Bridge.dll','PlaybackStatistics - PotTrace.as')
 $collector=$manifest.CaptureBackend -eq 'DirectShow'
+if($beauty -and (!$collector -or $edition -eq 'Legacy')){throw 'Studio 需要正式采集器。'}
 if($collector){
  . "$PSScriptRoot\CollectorConfig.ps1"
  $pluginNames+='PotTrace.Collector.ax'
@@ -39,11 +51,20 @@ if($collector){
   if($dll.VersionInfo.FileVersion -notmatch '^1, 7, 22859, 0$'){throw '当前包已验证 PotPlayer 1.7.22859.0 / EVR，请使用匹配版本。'}
  }
 }
+if($beauty){Assert-StudioPlayer $PotPlayerPath $iniBefore}
 $files=@($manifest.Files)
+$expectedStudio=@()
+if($product -eq 'Studio'){
+ $expectedStudio=@($studioPayload | ForEach-Object {"studio/$_"})
+ if($edition -eq 'Full'){$expectedStudio+=@(($modelFiles+@('ReShade64.dll')) | ForEach-Object {"studio/offline/$_"})}
+ foreach($part in $expectedStudio){if($files.Path -cnotcontains $part){throw "缺少组件文件 $part"}}
+}
+$seen=@{}
 if(($files.Path -contains 'plugin/PotTrace.Collector.ax') -ne $collector){throw '采集器清单与文件不匹配。'}
 foreach($file in $files){
  $relative=[string]$file.Path
- if($relative -notmatch '^(app|plugin)/' -or $relative.Contains('..') -or $relative.Contains(':')){throw '包清单包含不允许的路径。'}
+ if($seen[$relative] -or ($relative -cnotmatch '^(app|plugin)/[^\\:]+$' -and $relative -cnotin $expectedStudio) -or $relative.Contains('..') -or $relative -match '(^|/)\.?/|[ .](/|$)'){throw '包清单包含不允许的路径。'}
+ $seen[$relative]=$true
  if($relative.StartsWith('plugin/') -and $pluginNames -notcontains $relative.Substring(7)){throw '包清单包含未知插件文件。'}
  $source=[IO.Path]::GetFullPath((Join-Path $PackagePath $relative))
  if(-not $source.StartsWith($PackagePath+'\',[StringComparison]::OrdinalIgnoreCase)){throw '包文件超出安装包目录。'}
@@ -82,6 +103,11 @@ $pluginDir=Join-Path $PotPlayerPath 'Extension\Playback\Statistics'
 $ownership=Join-Path $pluginDir 'pottrace-install.json'
 $previous=if(Test-Path -LiteralPath $ownership){Get-Content -LiteralPath $ownership -Raw -Encoding UTF8 | ConvertFrom-Json}else{$null}
 if($previous -and $previous.InstallRoot -ne $InstallRoot){throw '升级必须使用原程序目录；迁移前请先卸载。'}
+if($previous -and $previous.DataRoot -ne $DataRoot){throw '升级必须沿用原数据目录。'}
+if($previous){Assert-OwnedApps $previous $InstallRoot}
+$wasBeauty=$previous.Components -contains 'Beauty'
+Assert-StudioOwnership $PotPlayerPath $previous $beauty
+if($beauty -and !$wasBeauty -and (Test-Path -LiteralPath "$PotPlayerPath\ReShade.log")){throw '发现已有 ReShade.log，请先检查原图形组件。'}
 $managedNames=$pluginNames+@('pottrace-bridge.ini')
 if($collector){
  $managedNames+='pottrace-collector.ini'
@@ -112,26 +138,66 @@ if($withMenu -and (Test-Path -LiteralPath $menuLink)){
 }
 $versionDir=[IO.Path]::GetFullPath((Join-Path $InstallRoot ('versions\'+$manifest.Version+'-'+[Guid]::NewGuid().ToString('N'))))
 if(-not $versionDir.StartsWith($InstallRoot+'\versions\',[StringComparison]::OrdinalIgnoreCase)){throw '程序目录校验失败。'}
-$backups=@{};$created=@();$ownedApps=@()
+$paths=Get-ActivationPaths $PotPlayerPath $InstallRoot ($beauty -or $wasBeauty) $withMenu
+if(!$collector){$paths.Remove('PotTrace.Collector.ax');$paths.Remove('pottrace-collector.ini')}
+if($wasBeauty -and (Get-StudioLog $PotPlayerPath)){$paths['ReShade.log']="$PotPlayerPath\ReShade.log"}
+$before=Read-Activation $paths
+$shortcutPath=$paths['app.lnk']
+if(!$previous -and $before['app.lnk']){throw '已有同名统计快捷方式，已保留。'}
+$changed=$false
+$iniChanged=$false
+$registryChanged=$false
 try{
- New-Item -ItemType Directory -Path $pluginDir,$versionDir,$DataRoot -Force | Out-Null
- foreach($name in $managedNames+@('pottrace-install.json')){
-  $target=Join-Path $pluginDir $name
-  $backups[$target]=if(Test-Path -LiteralPath $target){[IO.File]::ReadAllBytes($target)}else{$null}
+ [void][IO.Directory]::CreateDirectory($versionDir)
+ $studio="$PackagePath\studio"
+ if($beauty){
+  Install-Resources $studio $AssetDirectory $versionDir $selection $DownloadModels.IsPresent ($edition -eq 'Full')
+  foreach($name in $studioPayload){
+   if($name -like 'PotTrace.BeautyPreview.*' -or $name -eq 'ReShade-LICENSE.md' -or ($name -eq 'PotTrace.FaceHost.exe' -and $selection -contains 'Face')){
+    [IO.File]::Copy("$studio\$name","$versionDir\$name")
+   }
+  }
  }
- $shortcutPath=Join-Path $InstallRoot '播放统计.lnk'
- $backups[$shortcutPath]=if(Test-Path -LiteralPath $shortcutPath){[IO.File]::ReadAllBytes($shortcutPath)}else{$null}
  foreach($file in $files | Where-Object { $_.Path.StartsWith('app/') }){
   $target=Join-Path $versionDir $file.Path.Substring(4)
   New-Item -ItemType Directory -Path (Split-Path $target -Parent) -Force | Out-Null
   Copy-Item -LiteralPath (Join-Path $PackagePath $file.Path) -Destination $target
-  $ownedApps+=$target;$created+=$target
+  Assert-Digest $target $file.Sha256
+ }
+ $rollback=$null
+ if($previous.Collector -and $collector -and $previous.Version -notmatch '^0\.[01]\.'){
+  $rollback=Save-Activation "$versionDir\rollback" $before
+ }
+ $instance=@{Product=$activeProduct;Edition=$edition;Version=$manifest.Version;Components=$selection;Package=$PackagePath}
+ [IO.File]::WriteAllText("$versionDir\installation.json",($instance | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+ $ownedApps=@(Get-ChildItem -LiteralPath $versionDir -Recurse -File | ForEach-Object {$_.FullName})
+ Assert-Closed $PotPlayerPath $InstallRoot
+ $current=Read-Activation $paths
+ foreach($key in $paths.Keys){
+  if(($null -eq $current[$key]) -ne ($null -eq $before[$key]) -or ($null -ne $before[$key] -and [Convert]::ToBase64String($current[$key]) -cne [Convert]::ToBase64String($before[$key]))){throw '安装期间文件已变化，请重新检查。'}
+ }
+ [void][IO.Directory]::CreateDirectory($pluginDir)
+ [void][IO.Directory]::CreateDirectory($DataRoot)
+ $changed=$true
+ $studioHashes=@{}
+ if($beauty){
+  foreach($name in $studioNames){
+   if($wasBeauty -and $name -eq 'ReShade.ini' -and $before[$name]){$studioHashes[$name]=$previous.StudioHashes.$name;continue}
+   $from=if($name -eq 'ReShade64.dll'){"$versionDir\$name"}else{"$studio\$name"}
+   [IO.File]::Copy($from,$paths[$name],$true)
+   $studioHashes[$name]=(Get-FileHash -LiteralPath $paths[$name]).Hash
+  }
+ }elseif($wasBeauty){
+  foreach($name in $studioNames){[IO.File]::Delete($paths[$name])}
+  if($paths['ReShade.log']){[IO.File]::Delete($paths['ReShade.log'])}
  }
  foreach($name in $pluginNames){Copy-Item -LiteralPath (Join-Path $PackagePath ('plugin/'+$name)) -Destination (Join-Path $pluginDir $name)}
+ if($beauty){[IO.File]::Copy("$studio\PlaybackStatistics - PotTrace.as","$pluginDir\PlaybackStatistics - PotTrace.as",$true)}
  $exe=Join-Path $versionDir 'PotTrace.exe'
  $backendLines=''
  if($collector){
   $backendLines="SourceMode=DirectShow`r`nCaptureBackend=Collector`r`n"
+  if($beauty){$backendLines+="Studio=1`r`n"}
   $policyPath=Join-Path $DataRoot 'capture-policy.json'
   $diagnosticLine=if($Validate23172){"Diagnostics=1`r`n"}else{''}
   if($registryBackend){$diagnosticLine+="ProfileBackend=Registry`r`n"}
@@ -140,7 +206,6 @@ try{
  [IO.File]::WriteAllText((Join-Path $pluginDir 'pottrace-bridge.ini'),"[PotTrace]`r`n${backendLines}HostPath=$exe`r`nDataDirectory=$DataRoot`r`nChannel=main`r`n",[Text.Encoding]::Unicode)
  $shell=New-Object -ComObject WScript.Shell;$link=$shell.CreateShortcut($shortcutPath);$link.TargetPath=$exe;$link.Arguments='--show --data-dir "'+$DataRoot+'"';if($collector){$link.Arguments+=' --collector'};$link.WorkingDirectory=$versionDir;$link.Save()
  if($withMenu){
-  $backups[$menuLink]=if(Test-Path -LiteralPath $menuLink){[IO.File]::ReadAllBytes($menuLink)}else{$null}
   $menu=$shell.CreateShortcut($menuLink)
   $menu.TargetPath=$exe
   $menu.Arguments=$link.Arguments
@@ -149,7 +214,7 @@ try{
   $menu.Save()
  }
  $allApps=@($ownedApps);if($previous){$allApps+=@($previous.AppFiles)}
- $record=@{Version=$manifest.Version;Edition=$edition;InstallRoot=$InstallRoot;DataRoot=$DataRoot;AppFiles=@($allApps|Select-Object -Unique);PluginFiles=$managedNames;Shortcut=$shortcutPath}
+ $record=@{Product=$activeProduct;Components=$selection;Player=$PotPlayerPath;ActiveDirectory=$versionDir;StudioHashes=$studioHashes;Rollback=$rollback;Version=$manifest.Version;Edition=$edition;InstallRoot=$InstallRoot;DataRoot=$DataRoot;AppFiles=@($allApps|Select-Object -Unique);PluginFiles=$managedNames;Shortcut=$shortcutPath}
  if($collector){
   $record.Collector=$true
   $record.HadTerminator=$hadTerminator
@@ -160,7 +225,7 @@ try{
  }
  if($withMenu){$record.MenuShortcut=$menuLink}
  [IO.File]::WriteAllText($ownership,($record|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
- Write-Output "已部署 PotTrace $($manifest.Version) $edition。首次使用请在 PotPlayer → 选项 → 扩展功能 → 播放统计中勾选 PotTrace。"
+ Write-Output "已部署 PotTrace $activeProduct $($manifest.Version) $edition。首次使用请在 PotPlayer → 选项 → 扩展功能 → 播放统计中勾选 PotTrace。"
  if($collector){Write-Output '打开统计设置，勾选“启用播放统计”；选择“详细”保存播放片段。'}
  Write-Output "统计窗口入口：$shortcutPath"
  Write-Output '是否正在统计以窗口中的连接状态为准；复制成功不代表扩展已启用。'
@@ -168,14 +233,13 @@ try{
  $originalError=$_
  if($registryChanged){try{Remove-RegistryCollectorList $playerProfileKey $ax}catch{Write-Warning "注册表滤镜回退失败：$_"}}
  if($iniChanged){try{Save-PlayerIni $playerIni $iniAfter $iniBefore}catch{Write-Warning "滤镜配置回退失败：$_"}}
- foreach($target in $backups.Keys){
-  try{
-   if($null -ne $backups[$target]){
-    $unchanged=(Test-Path -LiteralPath $target) -and ([Convert]::ToBase64String([IO.File]::ReadAllBytes($target)) -ceq [Convert]::ToBase64String($backups[$target]))
-    if(-not $unchanged){[IO.File]::WriteAllBytes($target,$backups[$target])}
-   }elseif(Test-Path -LiteralPath $target){Remove-Item -LiteralPath $target -Force}
-  }catch{Write-Warning "回滚此文件失败，请检查权限：$target"}
+ if($changed){
+  try{Restore-Activation $paths $before}catch{throw "安装失败，无法自动恢复，请保留 $versionDir 下的回退文件。$originalError / $_"}
  }
- foreach($target in $created){if($target.StartsWith($versionDir+'\',[StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $target)){Remove-Item -LiteralPath $target -Force}}
+ if([IO.Directory]::Exists($versionDir)){
+  foreach($file in Get-ChildItem -LiteralPath $versionDir -File -Recurse){
+   if($file.FullName.StartsWith($versionDir+'\',[StringComparison]::OrdinalIgnoreCase)){[IO.File]::Delete($file.FullName)}
+  }
+ }
  throw $originalError
 }finally{if($playerProfileKey){$playerProfileKey.Dispose()}}

@@ -36,6 +36,9 @@ set_target_properties(FaceHost PROPERTIES OUTPUT_NAME "PotTrace.FaceHost")
 target_link_libraries(FaceHost PRIVATE PotTraceBeauty)
 add_library(PreviewStart MODULE PreviewStart.cpp)
 set_target_properties(PreviewStart PROPERTIES OUTPUT_NAME "PotTrace.PreviewStart")
+add_library(StudioStart MODULE PreviewStart.cpp)
+target_compile_definitions(StudioStart PRIVATE POTTRACE_STUDIO)
+set_target_properties(StudioStart PROPERTIES OUTPUT_NAME "PotTrace.StudioStart")
 if(RESHADE_SDK)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(PROBE "${CMAKE_CURRENT_SOURCE_DIR}/../../probes/BeautyProbe")
@@ -46,7 +49,10 @@ if(RESHADE_SDK)
     add_custom_command(OUTPUT FaceShader.h
         COMMAND "${FXC}" /nologo /WX /T ps_3_0 /E main /D POTTRACE_EVR_PREVIEW=1 /D POTTRACE_FACE_ADDON=1
         /Fh FaceShader.h /Vn FaceShader "${CMAKE_CURRENT_SOURCE_DIR}/Beauty.hlsl" DEPENDS Beauty.hlsl)
-    add_library(PotTraceFace MODULE FaceAddon.cpp FaceShader.h FaceTopology.h)
+    add_custom_command(OUTPUT BasicShader.h
+        COMMAND "${FXC}" /nologo /WX /T ps_3_0 /E main /D POTTRACE_EVR_PREVIEW=1 /D POTTRACE_BASIC_ADDON=1
+        /Fh BasicShader.h /Vn BasicShader "${CMAKE_CURRENT_SOURCE_DIR}/Beauty.hlsl" DEPENDS Beauty.hlsl)
+    add_library(PotTraceFace MODULE FaceAddon.cpp BasicShader.h FaceShader.h FaceTopology.h)
     target_include_directories(PotTraceFace PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" .)
     target_include_directories(PotTraceFace SYSTEM PRIVATE "${RESHADE_SDK}")
     target_link_libraries(PotTraceFace PRIVATE d3d9)

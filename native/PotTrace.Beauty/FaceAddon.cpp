@@ -1,9 +1,10 @@
-// Optional ReShade add-on for the dedicated 1.7.22859 EVR test fixture.
+// Optional ReShade add-on for the 1.7.22859 EVR pipeline.
 // Only work on the player's own D3D9 video swap chain, inside Present.
 #include "FaceMesh.h"
 #include <d3d9.h>
 #include <reshade.hpp>
 #include "FaceShader.h"
+#include "BasicShader.h"
 #include "FaceTopology.h"
 
 using namespace pottrace::beauty;
@@ -103,7 +104,7 @@ struct __declspec(uuid("7A12733B-36F1-47F8-A066-5846FA64D2D7")) Surfaces {
     unsigned w{},h{},tw{},th{};
     ComPtr<IDirect3DTexture9> source, regions;
     ComPtr<IDirect3DSurface9> original, tiny, read;
-    ComPtr<IDirect3DPixelShader9> effect;
+    ComPtr<IDirect3DPixelShader9> effect, basic;
 
     bool init(IDirect3DDevice9* d,unsigned width,unsigned height,D3DFORMAT fmt) {
         if (effect && width==w && height==h) return true;
@@ -112,6 +113,7 @@ struct __declspec(uuid("7A12733B-36F1-47F8-A066-5846FA64D2D7")) Surfaces {
         unsigned large=std::max(w,h);
         tw=w*edge/large; th=h*edge/large;
         return validSize(tw,th) &&
+            SUCCEEDED(d->CreatePixelShader(reinterpret_cast<const DWORD*>(BasicShader),&basic)) &&
             SUCCEEDED(d->CreateTexture(w,h,1,D3DUSAGE_RENDERTARGET,fmt,D3DPOOL_DEFAULT,&source,nullptr)) &&
             SUCCEEDED(source->GetSurfaceLevel(0,&original)) &&
             SUCCEEDED(d->CreateRenderTarget(tw,th,fmt,D3DMULTISAMPLE_NONE,0,FALSE,&tiny,nullptr)) &&
@@ -134,11 +136,12 @@ struct __declspec(uuid("7A12733B-36F1-47F8-A066-5846FA64D2D7")) Surfaces {
         return SUCCEEDED(read->UnlockRect());
     }
     bool draw(IDirect3DDevice9* d,IDirect3DSurface9* back,const RECT& r,Channel& c,Settings s) {
+        const bool skinOnly=(c.job.flags&8)!=0;
         D3DLOCKED_RECT map{};
-        if (FAILED(regions->LockRect(0,&map,nullptr,D3DLOCK_DISCARD))) return false;
-        for (unsigned y=0;y<th;++y)
+        if (!skinOnly && FAILED(regions->LockRect(0,&map,nullptr,D3DLOCK_DISCARD))) return false;
+        if (!skinOnly) for (unsigned y=0;y<th;++y)
             memcpy(static_cast<char*>(map.pBits)+y*map.Pitch,&c.regions[y*tw],tw*4);
-        if (FAILED(regions->UnlockRect(0)) || FAILED(d->StretchRect(back,&r,original.Get(),nullptr,D3DTEXF_NONE))) return false;
+        if ((!skinOnly && FAILED(regions->UnlockRect(0))) || FAILED(d->StretchRect(back,&r,original.Get(),nullptr,D3DTEXF_NONE))) return false;
         ComPtr<IDirect3DStateBlock9> saved;
         ComPtr<IDirect3DSurface9> old,depth;
         if (FAILED(d->CreateStateBlock(D3DSBT_ALL,&saved)) || FAILED(d->GetRenderTarget(0,&old))) return false;
@@ -154,7 +157,7 @@ struct __declspec(uuid("7A12733B-36F1-47F8-A066-5846FA64D2D7")) Surfaces {
                               s.slim*.01f,s.eyes*.01f,c.jobShape.smooth*.01f,c.jobShape.white*.01f};
         if (FAILED(d->SetDepthStencilSurface(nullptr)) || FAILED(d->SetRenderTarget(0,back)) ||
             FAILED(d->SetViewport(&view)) || FAILED(d->SetVertexShader(nullptr)) ||
-            FAILED(d->SetFVF(D3DFVF_XYZRHW|D3DFVF_TEX1)) || FAILED(d->SetPixelShader(effect.Get())) ||
+            FAILED(d->SetFVF(D3DFVF_XYZRHW|D3DFVF_TEX1)) || FAILED(d->SetPixelShader(skinOnly?basic.Get():effect.Get())) ||
             FAILED(d->SetPixelShaderConstantF(0,values,3)) ||
             FAILED(d->SetTexture(0,source.Get())) || FAILED(d->SetTexture(1,regions.Get()))) return false;
         for (auto option:{D3DRS_ZENABLE,D3DRS_FOGENABLE,D3DRS_ALPHABLENDENABLE,D3DRS_ALPHATESTENABLE,
@@ -200,8 +203,12 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
     if (src) rect={src->left,src->top,src->right,src->bottom};
     if (rect.left<0 || rect.top<0 || rect.right>LONG(desc.Width) || rect.bottom>LONG(desc.Height) ||
         rect.right-rect.left<160 || rect.bottom-rect.top<90) return Unsupported;
-    if (!gpu.init(device,rect.right-rect.left,rect.bottom-rect.top,desc.Format) ||
-        !gpu.shrink(device,back,rect,c)) return DeviceError;
+    if (!gpu.init(device,rect.right-rect.left,rect.bottom-rect.top,desc.Format)) return DeviceError;
+    if (c.job.flags==8) {
+        if (c.command!=cmd || c.online!=1 || c.jobShape.active() || settings.slim || settings.eyes) return Late;
+        return gpu.draw(device,back,rect,c,settings)?Rendered:DeviceError;
+    }
+    if (!gpu.shrink(device,back,rect,c)) return DeviceError;
     c.width=gpu.tw; c.height=gpu.th;
     c.meshRequested=(cmd&meshFlag)!=0;
     LONG frame=c.frame==LONG_MAX?1:c.frame+1;

@@ -6,7 +6,7 @@
 #include <optional>
 #include <string>
 
-// Test fixture only. Exactly one outstanding thumbnail. No file-backed
+// Exactly one outstanding thumbnail. No file-backed
 // pixels and no frame queue. Panel access ends before the RGB thumbnail.
 namespace pottrace::beauty::preview {
 constexpr unsigned edge=384, capacity=edge*edge;

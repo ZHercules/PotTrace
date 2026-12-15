@@ -118,7 +118,11 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
     case=case.resolve(strict=True)
     plugin=folder/"Extension/Playback/Statistics"
     exe=folder/"PotPlayerMini64.exe"
-    pane=case/"face-preview/PotTrace.BeautyPreview.exe"
+    record=json.loads((plugin/"pottrace-install.json").read_text(encoding="utf-8-sig"))
+    studio=record.get("Product")=="Studio"
+    panel_dir=Path(record["ActiveDirectory"]) if studio else case/"face-preview"
+    require(panel_dir.resolve(strict=True).is_relative_to(case), "panel outside isolated test case")
+    pane=panel_dir/"PotTrace.BeautyPreview.exe"
     db=case/"Data/pottrace.db"
     require(folder.parent.parent==OUT and case.parent==OUT and case.name.startswith("beauty-")
             and folder.parent.name.startswith("installed-collector-")
@@ -126,7 +130,7 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
             "a8db6c0503449a5e83c3f053aa1e1671a23c06c33a1f36a5ec4e92cde6d23d12"
             and "[PotTraceFixture]" in exe.with_suffix(".ini").read_text(encoding="utf-16")
             and digest((plugin/"ReShade64.dll").read_bytes()) == RUNTIME
-            and Path(json.loads((plugin/"pottrace-install.json").read_text(encoding="utf-8-sig"))["DataRoot"])
+            and Path(record["DataRoot"])
             == case/"Data", "test fixture required")
     require(not any((p.info["name"] or "").lower() in ("potplayermini64.exe","potplayer64.exe",
                 "pottrace.beautypreview.exe","pottrace.facehost.exe","pottrace.exe")
@@ -180,8 +184,16 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
             require(all(s[0]==1 for s in samples) and len(set(samples[-5:]))==1,
                     "pause clock did not settle before opening the panel")
             print("Pause transition before panel launch",samples[0],paused_at,flush=True)
-        os.startfile(str(folder/"PotTrace 美颜验证.lnk"))
-        panel=until(lambda:gui.FindWindow(None,"PotTrace · 美颜验证"))
+        if studio:
+            # The listener must have started through the actual packaged extension.
+            import win32event
+            event=win32event.OpenEvent(2,False,"Local\\PotTrace.Studio."+panel_dir.name)
+            win32event.SetEvent(event)
+            event.Close()
+        else:
+            os.startfile(str(folder/"PotTrace 美颜验证.lnk"))
+        title="PotTrace Studio · 美颜与美体" if studio else "PotTrace · 美颜验证"
+        panel=until(lambda:gui.FindWindow(None,title))
         require(Path(psutil.Process(win32process.GetWindowThreadProcessId(panel)[1]).exe())==pane,
                 "wrong panel")
         window=Application(backend="uia").connect(handle=panel).window(handle=panel)
@@ -661,14 +673,15 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
         until(lambda:difference(base,image())>.05,1)
         mem.close()
         mem=None
-        start=time.perf_counter()
-        button.invoke()
-        measure("disable",False,start)
-        until(lambda:button.window_text()=="开启美颜")
-        start=time.perf_counter()
-        button.invoke()
-        measure("pausedStart",True,start)
-        require(state()==before and stamp==marker(),"paused restart changed frame")
+        for attempt in range(3 if studio else 1):
+            start=time.perf_counter()
+            button.invoke()
+            measure("disable",False,start)
+            until(lambda:button.window_text()=="开启美颜")
+            start=time.perf_counter()
+            button.invoke()
+            measure("pausedStart",True,start)
+            require(state()==before and stamp==marker(),"paused restart changed frame")
         start=time.perf_counter()
         gui.PostMessage(panel,0x10,0,0)
         measure("panelClose",False,start)

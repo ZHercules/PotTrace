@@ -15,25 +15,42 @@ internal sealed class FacePreview : IDisposable
     private int revision;
     private const int Controls = 15800; // FaceChannel.h, up to (but excluding) rgb
 
-    public static long Pack(Look look, int id)
+    public bool Basic { get; }
+
+    public static long Pack(Look look, int id, bool basic = false)
     {
-        if (!look.Precise || id is <= 0 or >= (1 << 27) ||
+        if (look.Precise == basic || (basic && (look.Mesh || look.Edit != null || look.Shape != default ||
+            look.Slim != 0 || look.Eyes != 0)) || id is <= 0 or >= (1 << 27) ||
             look.Smooth is < 0 or > 100 || look.Lift is < 0 or > 100 ||
             look.Tone is < -50 or > 50 || look.Slim is < 0 or > 100 || look.Eyes is < 0 or > 100 ||
             look.Shape.Values.Any(value => value is < 0 or > 100))
             throw new ArgumentOutOfRangeException(nameof(look));
         long version = (long)id << 36;
-        if (look == new Look(0, 0, 0, true)) return version;
+        if (look == new Look(0, 0, 0, !basic)) return version;
         return version | (look.Mesh || look.Edit?.Target > 0 || look.Edit?.Sync == true ? 1L << 35 : 0L) |
             (long)(uint)look.Smooth | ((long)look.Lift << 7) |
             ((long)(look.Tone + 50) << 14) | ((long)look.Slim << 21) | ((long)look.Eyes << 28);
     }
 
-    public FacePreview(Process player, nint main, string models)
+    public FacePreview(Process player, nint main, string models, bool basic = false)
     {
         var created = player.StartTime.ToFileTimeUtc();
         var name = FormattableString.Invariant($@"Local\PotTrace.Face5.{player.Id}.{created}");
-        memory = MemoryMappedFile.CreateNew(name, Controls + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32);
+        // The previous worker or the last Present can retain a handle briefly.
+        // Never attach to that stale mapping, even for the same player.
+        var deadline = Environment.TickCount64 + 400;
+        while (true)
+        {
+            try
+            {
+                memory = MemoryMappedFile.CreateNew(name, Controls + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32);
+                break;
+            }
+            catch (IOException ex) when ((ex.HResult & 0xffff) == 183 && Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(8);
+            }
+        }
         view = memory.CreateViewAccessor(0, Controls);
         request = new(false, EventResetMode.AutoReset, name + ".in", out var newRequest);
         reply = new(false, EventResetMode.AutoReset, name + ".out", out var newReply);
@@ -43,6 +60,13 @@ internal sealed class FacePreview : IDisposable
             view.Write(0, created);
             view.Write(16, main.ToInt64());
             view.Write(88, Environment.ProcessId);
+            Basic = basic;
+            if (basic)
+            {
+                // Direct shader path. No worker, thumbnail or model for basic controls.
+                view.Write(44, 1);
+                return;
+            }
             worker = Process.Start(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "PotTrace.FaceHost.exe"))
             {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppContext.BaseDirectory,
@@ -74,7 +98,7 @@ internal sealed class FacePreview : IDisposable
 
     public void Pulse(bool paused)
     {
-        if (worker == null || worker.HasExited || view.ReadInt32(44) != 1)
+        if ((!Basic && (worker == null || worker.HasExited)) || view.ReadInt32(44) != 1)
             throw new InvalidOperationException("面部处理进程已断开");
         view.Write(92, paused ? 1 : 0);
         view.Write(8, Environment.TickCount64);
@@ -82,7 +106,7 @@ internal sealed class FacePreview : IDisposable
 
     public void Set(Look look)
     {
-        long command = Pack(look, ++revision);
+        long command = Pack(look, ++revision, Basic);
         var edit = look.Edit;
         if (edit != null && (edit.Strokes.Length > RetouchHistory.Limit || edit.Strokes.Any(s => !s.Valid) ||
             edit.Target < 0 || (edit.Strokes.Length > 0 && edit.Target == 0)))
@@ -92,7 +116,7 @@ internal sealed class FacePreview : IDisposable
         view.Write(128, -revision);
         Thread.MemoryBarrier();
         view.WriteArray(15768, look.Shape.Values, 0, 7);
-        int flags = look.Mesh ? (edit?.Interactive == true ? 3 : 1) : 0;
+        int flags = Basic ? 8 : look.Mesh ? (edit?.Interactive == true ? 3 : 1) : 0;
         if (edit?.Sync == true) flags |= 4;
         view.Write(132, flags);
         view.Write(136, edit?.Opacity ?? 0);
@@ -152,6 +176,7 @@ internal sealed class FacePreview : IDisposable
         2 when view.ReadInt32(15796) == 1 => "美体 · 当前画面没有可调节的区域",
         1 when view.ReadInt32(15796) == 1 => "美体 · 已处理当前画面",
         1 when view.ReadInt32(120) is > 0 and var count => $"精准面部 · 网格已显示 · {count} 张人脸",
+        1 when Basic => "基础美颜 · 已处理当前画面",
         1 => "精准面部 · 已处理当前画面",
         2 => "未检测到可用人脸 · 保留原画",
         3 => "本帧处理超时 · 保留原画",

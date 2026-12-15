@@ -3,6 +3,12 @@
 // The test player's ps_3_0 pass supplies the input size in c0.
 sampler s0 : register(s0);
 float4 p0 : register(c0);
+#ifdef POTTRACE_BASIC_ADDON
+float4 basicControls : register(c1);
+#define smoothing basicControls.x
+#define lift basicControls.y
+#define warmth basicControls.z
+#endif
 #ifdef POTTRACE_FACE_ADDON
 sampler area : register(s1);
 float4 controls : register(c1);

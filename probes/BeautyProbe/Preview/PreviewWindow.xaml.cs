@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -17,18 +18,20 @@ public partial class PreviewWindow : Window
     [STAThread]
     public static void Main(string[] args)
     {
-        bool listen = args is ["--test-copy", _, "--listen", _];
+        bool installed = args is ["--studio", _, ..];
+        bool listen = args is ["--test-copy" or "--studio", _, "--listen", _];
         try
         {
-            if (!listen && args is not ["--test-copy", _]) throw new ArgumentException("未指定测试副本");
+            if (!listen && args is not ["--test-copy" or "--studio", _]) throw new ArgumentException("未指定播放器");
             using var show = new EventWaitHandle(false, EventResetMode.AutoReset,
-                @"Local\PotTrace.BeautyPreview.Show.22859", out var created);
+                installed ? @"Local\PotTrace.Studio." + new DirectoryInfo(AppContext.BaseDirectory).Name :
+                    @"Local\PotTrace.BeautyPreview.Show.22859", out var created);
             if (!created)
             {
                 if (!listen) show.Set();
                 return;
             }
-            var player = new TestPlayer(args[1], listen ? int.Parse(args[3]) : null);
+            var player = new TestPlayer(args[1], listen ? int.Parse(args[3]) : null, installed);
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             using var session = new PreviewSession(player, show);
             if (!listen) session.ShowPanel();
@@ -36,7 +39,7 @@ public partial class PreviewWindow : Window
         }
         catch (Exception ex)
         {
-            if (!listen) MessageBox.Show(ex.Message, "PotTrace · 无法连接测试副本");
+            if (!listen) MessageBox.Show(ex.Message, "PotTrace · 无法连接播放器");
         }
     }
 
@@ -47,9 +50,16 @@ public partial class PreviewWindow : Window
         Left = Math.Max(0, SystemParameters.WorkArea.Right - Width - 16);
         Top = SystemParameters.WorkArea.Top + 85;
         MaxHeight = Math.Max(320, SystemParameters.WorkArea.Bottom - Top - 12);
+        if (player.Installed)
+        {
+            Title = "PotTrace Studio · 美颜与美体";
+            ProductCaption.Text = "PotTrace Studio   /   EVR";
+        }
+        BodyGroup.IsEnabled = player.SupportsBody;
+        if (!player.SupportsBody) BodyGroup.Header = "美体 · 未安装模型";
         Original.IsEnabled = false;
         Precise.IsEnabled = player.SupportsFace;
-        if (!player.SupportsFace) Precise.Content = "精准面部 · 未安装测试组件";
+        if (!player.SupportsFace) Precise.Content = "精准面部 · 未安装组件";
         Precise.Checked += OnModeChanged;
         Precise.Unchecked += OnModeChanged;
         SetupEditing();
@@ -90,7 +100,7 @@ public partial class PreviewWindow : Window
         Statistics.Click += (_, _) =>
         {
             try { Process.Start(new ProcessStartInfo(player.Statistics) { UseShellExecute = true }); }
-            catch (Exception) { Feedback.Text = "无法打开测试统计窗口"; }
+            catch (Exception) { Feedback.Text = "无法打开播放统计窗口"; }
         };
         Closing += OnClosing;
         timer.Tick += (_, _) => { if (!busy && !closing) UpdateEditing(); Pump(); };
@@ -175,12 +185,12 @@ public partial class PreviewWindow : Window
                 if (update) await Task.Run(() => player.Apply(null));
                 if (precise) await Task.Run(player.PrepareFace);
                 else await Task.Run(player.Reset);
-                Feedback.Text = precise ? "本地模型已就绪 · 点击开启美颜" : "已连接测试播放器 · 效果关闭";
+                Feedback.Text = precise ? "本地模型已就绪 · 点击开启美颜" : "已连接播放器 · 效果关闭";
             }
             else if (update)
             {
                 await Task.Run(() => player.Apply(next));
-                Feedback.Text = next == null ? "已连接测试播放器 · 效果关闭" :
+                Feedback.Text = next == null ? "已连接播放器 · 效果关闭" :
                     next == default(Look) ? "原画对比" : "实时预览 · 已发送最新参数";
             }
             else await Task.Run(() => player.Check());
@@ -193,7 +203,7 @@ public partial class PreviewWindow : Window
             queue.Take(now, out _, true);
             Feedback.Text = "已停止调节 · " + error.Message;
             try { await Task.Run(player.Reset); }
-            catch (Exception) { Feedback.Text = "恢复失败，请检查测试着色器和播放器"; }
+            catch (Exception) { Feedback.Text = "恢复失败，请检查播放器和组件"; }
             if (!IsVisible && !player.Exited && !closing) Show();
         }
         finally

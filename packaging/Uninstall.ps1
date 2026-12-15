@@ -6,8 +6,11 @@ $recordPath=Join-Path $pluginDir 'pottrace-install.json'
 if(-not (Test-Path -LiteralPath $recordPath)){throw '此目录没有 PotTrace 安装登记；未删除任何文件。'}
 $record=Get-Content -LiteralPath $recordPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $root=[IO.Path]::GetFullPath($record.InstallRoot).TrimEnd('\')
-$running=Get-Process PotPlayerMini64,PotTrace -ErrorAction SilentlyContinue | Where-Object {$_.Path -and ($_.Path.StartsWith($PotPlayerPath+'\',[StringComparison]::OrdinalIgnoreCase) -or $_.Path.StartsWith($root+'\',[StringComparison]::OrdinalIgnoreCase))}
-if($running){throw '请先退出此目录的 PotPlayer 和 PotTrace，再卸载。'}
+. "$PSScriptRoot\Components.ps1"
+Assert-Closed $PotPlayerPath $root
+Assert-NoRedirect $pluginDir
+Assert-OwnedApps $record $root
+Assert-StudioOwnership $PotPlayerPath $record $false
 $allowed=@('PotTrace.Bridge.dll','PlaybackStatistics - PotTrace.as','pottrace-bridge.ini')
 if($record.Collector){
  . "$PSScriptRoot\CollectorConfig.ps1"
@@ -24,6 +27,11 @@ if($record.Collector){
  }
 }
 $targets=@()
+if($record.Components -contains 'Beauty'){
+ $targets+=@((Get-StudioPaths $PotPlayerPath).Values)
+ $log=Get-StudioLog $PotPlayerPath
+ if($log){$targets+=$log}
+}
 foreach($name in $record.PluginFiles){if($allowed -notcontains $name){throw '安装登记中的插件路径不合法。'};$targets+=Join-Path $pluginDir $name}
 foreach($path in $record.AppFiles){$resolved=[IO.Path]::GetFullPath($path);if(-not $resolved.StartsWith($root+'\versions\',[StringComparison]::OrdinalIgnoreCase)){throw '安装登记中的程序路径超出自有目录。'};$targets+=$resolved}
 $shortcut=Join-Path $root '播放统计.lnk';if($record.Shortcut -ne $shortcut){throw '快捷方式路径校验失败。'};$targets+=$shortcut
@@ -46,15 +54,26 @@ if($RemoveHistory){
   }
  }
 }
-# Keep the ownership record and filter registration until all owned files
-# have been released. A sharing violation can then be retried normally.
-foreach($target in $targets){if(Test-Path -LiteralPath $target -PathType Leaf){Remove-Item -LiteralPath $target -Force}}
-if($record.RegistryBackend){Remove-RegistryCollectorList $playerProfileKey $ax}
-elseif($record.Collector){Save-PlayerIni $playerIni $before $after}
-try {Remove-Item -LiteralPath $recordPath -Force}
-catch {
- if($record.RegistryBackend){New-RegistryCollectorList $playerProfileKey $ax}
- elseif($record.Collector){Save-PlayerIni $playerIni $after $before}
- throw
+# Stage using sibling names. A locked file must not leave a partial uninstall.
+$suffix='.uninstall-'+[guid]::NewGuid().ToString('N')
+$staged=@{}
+try{
+ foreach($target in @($targets)+@($recordPath)){
+  if(![IO.File]::Exists($target)){continue}
+  if([IO.File]::GetAttributes($target) -band [IO.FileAttributes]::ReparsePoint){throw "拒绝移除重定向文件 $target"}
+  [IO.File]::Move($target,$target+$suffix)
+  $staged[$target]=$target+$suffix
+ }
+ if($record.RegistryBackend){Remove-RegistryCollectorList $playerProfileKey $ax}
+ elseif($record.Collector){Save-PlayerIni $playerIni $before $after}
+}catch{
+ $reason=$_
+ foreach($target in $staged.Keys){
+  try{[IO.File]::Move($staged[$target],$target)}catch{Write-Warning "请检查残留的恢复文件 $($staged[$target])"}
+ }
+ throw $reason
 }finally{if($playerProfileKey){$playerProfileKey.Dispose()}}
+foreach($temp in $staged.Values){
+ try{Remove-Item -LiteralPath $temp -Force}catch{Write-Warning "卸载已完成，清理残留文件失败 $temp"}
+}
 Write-Output $(if($RemoveHistory){'PotTrace 已卸载，并移除指定数据文件。'}else{'PotTrace 已卸载；播放历史和设置已保留。'})

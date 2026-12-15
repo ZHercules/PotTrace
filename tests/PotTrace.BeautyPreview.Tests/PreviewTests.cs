@@ -5,6 +5,36 @@ using PotTrace.BeautyPreview;
 public class PreviewTests
 {
     [Fact]
+    public void QuickRestartWaitsForOldMappingAndNeverReusesItsContents()
+    {
+        using var player = System.Diagnostics.Process.GetCurrentProcess();
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face5.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        using var old = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(name, 256);
+        var release = new Thread(() => { Thread.Sleep(70); old.Dispose(); });
+        release.Start();
+        try
+        {
+            using var preview = new FacePreview(player, 1, "", basic: true);
+            preview.Pulse(true);
+            preview.Set(new Look(20, 40, 0));
+            Assert.False(preview.Acknowledged);
+        }
+        finally { release.Join(); }
+    }
+
+    [Fact]
+    public void BasicStudioPathAcceptsOnlySkinControlsAndOriginal()
+    {
+        Assert.Equal(2L << 36, FacePreview.Pack(default, 2, basic: true));
+        Assert.Equal((2L << 36) | (45L << 14) | (10L << 7) | 20L,
+            FacePreview.Pack(new Look(20, 10, -5), 2, basic: true));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            FacePreview.Pack(new Look(0, 0, 0, Mesh: true), 2, basic: true));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            FacePreview.Pack(new Look(0, 0, 0, true), 2, basic: true));
+    }
+
+    [Fact]
     public void ShapeSlidersAreIndependentAndRespectOriginalComparison()
     {
         var original = new Look(0, 0, 0, true);

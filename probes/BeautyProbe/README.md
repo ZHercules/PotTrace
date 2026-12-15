@@ -2,7 +2,7 @@
 
 [设计与准入条件](../../docs/superpowers/specs/2026-12-15-playback-beauty-design.md) · [离线执行计划](../../docs/superpowers/plans/2026-12-15-beauty-offline.md)
 
-当前分支提供离线 D3D11 处理库、主画面校准工具和独立的 [WPF 实时预览面板](Preview)。在 1.7.22859.0 x64 测试副本的 EVR Custom Present 上已验证暂停同帧和播放中调节。日用 1.7.23172.0 与 D3D11 的同帧更新仍待验证。美颜工具未加入统计程序和发布包。
+当前分支提供离线 D3D11 处理库、主画面校准工具和独立的 [WPF 实时预览面板](Preview)。在 1.7.22859.0 x64 测试副本的 EVR Custom Present 上已验证暂停同帧和播放中调节。日用 1.7.23172.0 与 D3D11 的同帧更新仍待验证。Studio 开发包通过统一安装器启用美颜和美体，使用方法见[组件管理](../../docs/installation.md)。以下步骤用于实验和回归验证。
 
 ## 第二阶段人脸与皮肤处理
 
@@ -181,7 +181,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-beauty.ps
 
 ### 构建、安装和回退
 
-只在已经配置第一阶段面板的专用副本使用。准备 [ReShade 6.8 SDK 源码](https://github.com/crosire/reshade/tree/18deaa52de0c425a78b329e9cb3c497281cd00ec) 和[官网的 6.9.0 Addon 安装程序](https://reshade.me/)，分别设置 `$include` 为 SDK 的 include 目录、`$setup` 为安装程序路径。`$copy` 指向测试播放器目录，`$case` 指向匹配的 `out/beauty-*` 目录。实验工具校验安装程序与其中的 x64 库哈希。不得将第三方二进制文件加入仓库或发布包。
+只在已经配置第一阶段面板的专用副本使用。准备 [ReShade 6.8 SDK 源码](https://github.com/crosire/reshade/tree/18deaa52de0c425a78b329e9cb3c497281cd00ec) 和[官网的 6.9.0 Addon 安装程序](https://reshade.me/)，分别设置 `$include` 为 SDK 的 include 目录、`$setup` 为安装程序路径。`$copy` 指向测试播放器目录，`$case` 指向匹配的 `out/beauty-*` 目录。实验工具校验安装程序与其中的 x64 库哈希。第三方二进制文件不提交到仓库。Studio Lite 由用户提供图形库安装文件，Studio Full 仅用于本地离线验证。
 
 ```powershell
 .\scripts\test-beauty.ps1 -Hardware -Models -ReShadeInclude $include

@@ -1,4 +1,4 @@
-// Test fixture only. Called once by the optional PotPlayer extension.
+// Called once by the optional PotPlayer extension.
 // The listener owns all registrations and exits with its bound player.
 #include <windows.h>
 #include <algorithm>
@@ -14,6 +14,7 @@ bool regular(const fs::path& path, bool directory = false) {
         && bool(flags & FILE_ATTRIBUTE_DIRECTORY) == directory;
 }
 
+#ifndef POTTRACE_STUDIO
 std::vector<wchar_t> environment(const fs::path& runtime) {
     // Supply the repo SDK to this WPF process only.
     const auto raw = GetEnvironmentStringsW();
@@ -35,6 +36,7 @@ std::vector<wchar_t> environment(const fs::path& runtime) {
     block.push_back(0);
     return block;
 }
+#endif
 }
 
 extern "C" __declspec(dllexport) int WINAPI PotTrace_StartPreview() try {
@@ -43,6 +45,22 @@ extern "C" __declspec(dllexport) int WINAPI PotTrace_StartPreview() try {
     if (!size || size >= ARRAYSIZE(buffer)) return 0;
     const fs::path exe(buffer);
     const auto player = exe.parent_path();
+#ifdef POTTRACE_STUDIO
+    const auto config = player / L"Extension/Playback/Statistics/pottrace-bridge.ini";
+    if (exe.filename()!=L"PotPlayerMini64.exe" || !regular(config) ||
+        !regular(player/L"PotPlayerMini64.ini") || !regular(player/L"PotTraceFace.addon64") ||
+        GetPrivateProfileIntW(L"PotTrace",L"Studio",0,config.c_str())!=1) return 0;
+    const auto length=GetPrivateProfileStringW(L"PotTrace",L"HostPath",L"",buffer,ARRAYSIZE(buffer),config.c_str());
+    if (!length || length>=ARRAYSIZE(buffer)-1) return 0;
+    const fs::path host(buffer);
+    const auto folder=host.parent_path();
+    const auto program=folder/L"PotTrace.BeautyPreview.exe";
+    if (!host.is_absolute() || host.filename()!=L"PotTrace.exe" || folder.parent_path().filename()!=L"versions" ||
+        !regular(folder,true) || !regular(host) || !regular(program) || !regular(folder/L"PotTrace.BeautyPreview.dll")) return 0;
+    std::wstring args=L"\"" + program.wstring() + L"\" --studio \"" + player.wstring()
+        + L"\" --listen " + std::to_wstring(GetCurrentProcessId());
+    wchar_t* environmentBlock=nullptr;
+#else
     const auto out = player.parent_path().parent_path();
     if (exe.filename() != L"PotPlayerMini64.exe" || out.filename() != L"out" ||
         !player.parent_path().filename().wstring().starts_with(L"installed-collector-") ||
@@ -67,11 +85,13 @@ extern "C" __declspec(dllexport) int WINAPI PotTrace_StartPreview() try {
     if (env.empty()) return 0;
     std::wstring args = L"\"" + program.wstring() + L"\" --test-copy \"" + player.wstring()
         + L"\" --listen " + std::to_wstring(GetCurrentProcessId());
+    auto environmentBlock=env.data();
+#endif
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(program.c_str(), args.data(), nullptr, nullptr, FALSE,
-                        CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env.data(), folder.c_str(),
+                        CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, environmentBlock, folder.c_str(),
                         &startup, &process)) return 0;
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);

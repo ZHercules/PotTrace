@@ -14,7 +14,7 @@ Describe 'Windows PowerShell entry points' {
         {& $verifier -SourceDirectory $source -ManifestPath $manifest} | Should Throw
     }
     It 'parses installer and publishing scripts without encoding errors' {
-        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','scripts\publish.ps1')) {
+        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','packaging\Components.ps1','packaging\Manager.ps1','packaging\QuickSetup.ps1','packaging\Rollback.ps1','scripts\publish.ps1')) {
             $tokens=$null;$parseErrors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repo $relative),[ref]$tokens,[ref]$parseErrors)
             @($parseErrors).Count | Should Be 0
@@ -47,6 +47,20 @@ Describe 'PotTrace owned installation' {
         Set-Content (Join-Path $package 'plugin\PlaybackStatistics - PotTrace.as') 'script'
         $files = Get-ChildItem $package -File -Recurse | ForEach-Object { @{ Path=$_.FullName.Substring($package.Length+1).Replace('\','/'); Sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } }
         @{Version='0.1.0';Files=@($files)} | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $package 'manifest.json')
+    }
+    It 'records a legacy package as Standard with only Core' {
+        & (Join-Path $repo 'packaging\Install.ps1') -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data
+        $state=Get-Content "$player\Extension\Playback\Statistics\pottrace-install.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+        $state.Product | Should Be 'Standard'
+        ($state.Components -join ',') | Should Be 'Core'
+    }
+    It 'rejects an unknown product instead of silently installing it' {
+        $path=Join-Path $package 'manifest.json'
+        $manifest=Get-Content $path -Raw | ConvertFrom-Json
+        $manifest | Add-Member NoteProperty Product 'Unknown'
+        $manifest | ConvertTo-Json -Depth 4 | Set-Content $path
+        { & (Join-Path $repo 'packaging\Install.ps1') -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data } | Should Throw
+        Test-Path $install | Should Be $false
     }
     It 'rejects an unknown edition without creating an installation' {
         $path=Join-Path $package 'manifest.json'

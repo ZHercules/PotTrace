@@ -1,5 +1,7 @@
 # develop 合并验证（2026-11-17）
 
+> 文中的 `run-NNN` 为脱敏后的测试编号，所示目录使用代号。原始日志、数据库和本地路径不随项目分发。
+
 ## 范围
 
 用户明确选择“验收当前实现后合并，保留开发预览标记”。本次验证开发预览的已实现功能，合入 develop 并推送远端；不发布稳定版、不部署到日用 PotPlayer，不把尚未完成的部署门槛标为通过。
@@ -20,7 +22,7 @@ Windows 10.0.26300 x64、.NET SDK 10.0.404、VS 2026 C++；实播使用隔离 Po
 
 此前已执行的半速/1fps、1.1倍速、2倍速往返、严格5秒/10秒门槛及真实WPF核对，详见[在线统计验证](graph-ingestion-validation.md)。其中失败轮次同样保留，未以重试通过覆盖。
 
-本轮新增 `out/graph-probe-1794913921547072000`，明确使用 **Release桥接和Release宿主**：
+本轮新增 `out/graph-probe-run-052`，明确使用 **Release桥接和Release宿主**：
 
 | 项目 | 实测结果 |
 | --- | --- |
@@ -39,9 +41,9 @@ Windows 10.0.26300 x64、.NET SDK 10.0.404、VS 2026 C++；实播使用隔离 Po
 
 ## 本地预览包
 
-`scripts/publish.ps1 -Version 0.1.0-preview.2` 成功生成本地自包含ZIP。`out/package-final-1794914294476178700` 验证482个清单文件SHA-256全部匹配、实验AX未入包；在全新中文路径测试目录实际安装，移除DOTNET_ROOT环境后宿主后台启动、创建空SQLite并通过控制命令正常退出；卸载后历史和非自有文件均保留，SQLite integrity=ok。未启动真实PotPlayer、未发布远端发行包。
+`scripts/publish.ps1 -Version 0.1.0-preview.2` 成功生成本地自包含ZIP。`out/package-final-run-054` 验证482个清单文件SHA-256全部匹配、实验AX未入包；在全新中文路径测试目录实际安装，移除DOTNET_ROOT环境后宿主后台启动、创建空SQLite并通过控制命令正常退出；卸载后历史和非自有文件均保留，SQLite integrity=ok。未启动真实PotPlayer、未发布远端发行包。
 
-先前包验证进程继承PowerShell 7的PSMODULEPATH，导致5.1找不到Get-FileHash；用默认5.1模块环境隔离复现后重测通过。这是测试进程环境差异，原失败目录`out/package-final-1794914199240668600`保留。
+先前包验证进程继承PowerShell 7的PSMODULEPATH，导致5.1找不到Get-FileHash；用默认5.1模块环境隔离复现后重测通过。这是测试进程环境差异，原失败目录`out/package-final-run-053`保留。
 
 合并提交`57b7d21`之后，已在develop根工作区全新构建并重新运行同一完整测试入口：托管70项、原生7组、脚本及安装7项全部通过。功能提交为`01b9143`；本条记录只补充验证结果，不改动受测产品代码。
 

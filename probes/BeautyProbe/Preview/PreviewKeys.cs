@@ -62,7 +62,7 @@ internal sealed class PreviewSession : IDisposable
     private readonly nint focusHook;
     private PreviewWindow? panel;
     private nint panelHandle;
-    private string hint = "切回测试播放器或面板后启用快捷键";
+    private string hint = "切回播放器或面板后启用快捷键";
     private bool exiting;
 
     public PreviewSession(TestPlayer player, EventWaitHandle show)
