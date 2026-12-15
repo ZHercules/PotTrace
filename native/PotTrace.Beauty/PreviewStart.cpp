@@ -1,0 +1,79 @@
+// Test fixture only. Called once by the optional PotPlayer extension.
+// The listener owns all registrations and exits with its bound player.
+#include <windows.h>
+#include <algorithm>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace {
+namespace fs = std::filesystem;
+bool regular(const fs::path& path, bool directory = false) {
+    DWORD flags = GetFileAttributesW(path.c_str());
+    return flags != INVALID_FILE_ATTRIBUTES && !(flags & FILE_ATTRIBUTE_REPARSE_POINT)
+        && bool(flags & FILE_ATTRIBUTE_DIRECTORY) == directory;
+}
+
+std::vector<wchar_t> environment(const fs::path& runtime) {
+    // Supply the repo SDK to this WPF process only.
+    const auto raw = GetEnvironmentStringsW();
+    if (!raw) return {};
+    struct Cleanup {
+        LPWCH block;
+        ~Cleanup() { FreeEnvironmentStringsW(block); }
+    } cleanup{raw};
+    std::vector<std::wstring> vars;
+    for (auto p = raw; *p; p += wcslen(p) + 1) {
+        if (_wcsnicmp(p, L"DOTNET_ROOT_X64=", 16) != 0) vars.emplace_back(p);
+    }
+    vars.push_back(L"DOTNET_ROOT_X64=" + runtime.wstring());
+    std::sort(vars.begin(), vars.end(), [](const auto& a, const auto& b) {
+        return _wcsicmp(a.c_str(), b.c_str()) < 0;
+    });
+    std::vector<wchar_t> block;
+    for (auto& v : vars) block.insert(block.end(), v.c_str(), v.c_str()+v.size()+1);
+    block.push_back(0);
+    return block;
+}
+}
+
+extern "C" __declspec(dllexport) int WINAPI PotTrace_StartPreview() try {
+    wchar_t buffer[32768]{};
+    const DWORD size = GetModuleFileNameW(nullptr, buffer, ARRAYSIZE(buffer));
+    if (!size || size >= ARRAYSIZE(buffer)) return 0;
+    const fs::path exe(buffer);
+    const auto player = exe.parent_path();
+    const auto out = player.parent_path().parent_path();
+    if (exe.filename() != L"PotPlayerMini64.exe" || out.filename() != L"out" ||
+        !player.parent_path().filename().wstring().starts_with(L"installed-collector-") ||
+        !regular(player / L"PotPlayerMini64.ini")) return 0;
+    const auto config = player / L"Extension/Playback/Statistics/pottrace-bridge.ini";
+    if (!regular(config)) return 0;
+    wchar_t channel[96]{};
+    DWORD n = GetPrivateProfileStringW(L"PotTrace", L"Channel", L"", channel, ARRAYSIZE(channel), config.c_str());
+    constexpr std::wstring_view prefix = L"beauty22859-";
+    std::wstring_view name(channel, n);
+    if (!name.starts_with(prefix) || n != prefix.size()+8) return 0;
+    name.remove_prefix(prefix.size());
+    if (name.find_first_not_of(L"0123456789abcdefghijklmnopqrstuvwxyz_") != name.npos) return 0;
+    const auto folder = out / (L"beauty-manual-" + std::wstring(name)) / L"face-preview";
+    const auto program = folder / L"PotTrace.BeautyPreview.exe";
+    const auto runtime = out.parent_path() / L".tools/dotnet";
+    for (const auto& path : {out,player.parent_path(),player,folder.parent_path(),folder})
+        if (!regular(path, true)) return 0;
+    if (!regular(program) || !regular(folder/L"PotTrace.BeautyPreview.dll") ||
+        !regular(runtime/L"dotnet.exe")) return 0;
+    auto env = environment(runtime);
+    if (env.empty()) return 0;
+    std::wstring args = L"\"" + program.wstring() + L"\" --test-copy \"" + player.wstring()
+        + L"\" --listen " + std::to_wstring(GetCurrentProcessId());
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(program.c_str(), args.data(), nullptr, nullptr, FALSE,
+                        CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, env.data(), folder.c_str(),
+                        &startup, &process)) return 0;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return 1;
+} catch (...) { return 0; }

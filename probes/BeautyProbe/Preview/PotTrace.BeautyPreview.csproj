@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <EmbeddedResource Include="../../../native/PotTrace.Beauty/Beauty.hlsl" LogicalName="Beauty.hlsl" />
+    <InternalsVisibleTo Include="PotTrace.BeautyPreview.Tests" />
+  </ItemGroup>
+</Project>

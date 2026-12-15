@@ -1,0 +1,227 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Threading;
+
+namespace PotTrace.BeautyPreview;
+
+public partial class PreviewWindow : Window
+{
+    private readonly TestPlayer player;
+    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(25) };
+    private readonly PreviewQueue queue = new();
+    private bool enabled, compare, keyCompare, busy, flush, closing, finished, prepare;
+    private long nextCheck;
+
+    [STAThread]
+    public static void Main(string[] args)
+    {
+        bool listen = args is ["--test-copy", _, "--listen", _];
+        try
+        {
+            if (!listen && args is not ["--test-copy", _]) throw new ArgumentException("未指定测试副本");
+            using var show = new EventWaitHandle(false, EventResetMode.AutoReset,
+                @"Local\PotTrace.BeautyPreview.Show.22859", out var created);
+            if (!created)
+            {
+                if (!listen) show.Set();
+                return;
+            }
+            var player = new TestPlayer(args[1], listen ? int.Parse(args[3]) : null);
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            using var session = new PreviewSession(player, show);
+            if (!listen) session.ShowPanel();
+            app.Run();
+        }
+        catch (Exception ex)
+        {
+            if (!listen) MessageBox.Show(ex.Message, "PotTrace · 无法连接测试副本");
+        }
+    }
+
+    internal PreviewWindow(TestPlayer player)
+    {
+        this.player = player;
+        InitializeComponent();
+        Left = Math.Max(0, SystemParameters.WorkArea.Right - Width - 16);
+        Top = SystemParameters.WorkArea.Top + 85;
+        MaxHeight = Math.Max(320, SystemParameters.WorkArea.Bottom - Top - 12);
+        Original.IsEnabled = false;
+        Precise.IsEnabled = player.SupportsFace;
+        if (!player.SupportsFace) Precise.Content = "精准面部 · 未安装测试组件";
+        Precise.Checked += OnModeChanged;
+        Precise.Unchecked += OnModeChanged;
+        SetupEditing();
+        void OnModeChanged(object sender, RoutedEventArgs e)
+        {
+            bool precise = Precise.IsChecked == true;
+            Mesh.Visibility = Shape.Visibility = precise ? Visibility.Visible : Visibility.Collapsed;
+            if (!precise) { ClearEditing(); Mesh.IsChecked = false; }
+            SmoothLabel.Text = precise ? "精准磨皮" : "磨皮";
+            prepare = !enabled;
+            Submit(true);
+        };
+        Natural.Click += (_, _) => Preset(new(20, 8, 0));
+        ClearLook.Click += (_, _) => Preset(new(12, 18, 3));
+        SoftLook.Click += (_, _) => Preset(new(35, 10, 5));
+        SwitchEffect.Click += (_, _) => ToggleEffect();
+        ResetBody.Click += (_, _) =>
+        {
+            foreach (var item in new[] { SmallHead, Waist, ThinLeg, LegLength, BodySmooth, BodyWhite })
+                item.Value = 0;
+            Submit(true);
+        };
+        foreach (var slider in new[] { Smooth, Lift, Tone, Slim, Eyes, SmallFace, SmallHead,
+                                       Waist, ThinLeg, LegLength, BodySmooth, BodyWhite })
+        {
+            slider.ValueChanged += (_, _) => Submit(false);
+            slider.AddHandler(Mouse.PreviewMouseUpEvent, new MouseButtonEventHandler((_, _) => Submit(true)), true);
+            slider.LostMouseCapture += (_, _) => Submit(true);
+            slider.PreviewKeyUp += (_, _) => Submit(true);
+        }
+        Original.PreviewMouseLeftButtonDown += (_, _) => Compare(true);
+        Original.PreviewMouseLeftButtonUp += (_, _) => Compare(false);
+        Original.LostMouseCapture += (_, _) => Compare(false);
+        Original.PreviewKeyDown += (_, e) => { if (e.Key == Key.Space) Compare(true); };
+        Original.PreviewKeyUp += (_, e) => { if (e.Key == Key.Space) Compare(false); };
+        Original.LostKeyboardFocus += (_, _) => Compare(false);
+        Deactivated += (_, _) => Compare(false);
+        Statistics.Click += (_, _) =>
+        {
+            try { Process.Start(new ProcessStartInfo(player.Statistics) { UseShellExecute = true }); }
+            catch (Exception) { Feedback.Text = "无法打开测试统计窗口"; }
+        };
+        Closing += OnClosing;
+        timer.Tick += (_, _) => { if (!busy && !closing) UpdateEditing(); Pump(); };
+        timer.Start();
+    }
+
+    internal void ShowKeyStatus(string hint) => KeyHint.Text = hint;
+
+    internal void ToggleEffect()
+    {
+        if (closing || !SwitchEffect.IsEnabled) return;
+        SetEnabled(!enabled);
+        Submit(true);
+    }
+
+    internal void ShortcutCompare(bool value)
+    {
+        if (closing || !enabled || keyCompare == value) return;
+        keyCompare = value;
+        Submit(true);
+    }
+
+    private void SetEnabled(bool value)
+    {
+        enabled = value;
+        if (!enabled) ClearEditing();
+        compare = keyCompare = false;
+        Original.IsEnabled = value;
+        SwitchEffect.Content = value ? "关闭美颜" : "开启美颜";
+        ShowTools();
+    }
+
+    private void Preset(Look look)
+    {
+        Smooth.Value = look.Smooth;
+        Lift.Value = look.Lift;
+        Tone.Value = look.Tone;
+        Submit(true);
+    }
+
+    private void Compare(bool value)
+    {
+        if (!enabled || compare == value) return;
+        compare = value;
+        Submit(true);
+    }
+
+    private void Submit(bool immediate)
+    {
+        if (closing) return;
+        bool precise = Precise.IsChecked == true;
+        var edit = precise ? EditSettings(compare || keyCompare) : null;
+        var shape = precise ? new ShapeLook((int)SmallFace.Value, (int)SmallHead.Value, (int)Waist.Value,
+            (int)ThinLeg.Value, (int)LegLength.Value, (int)BodySmooth.Value, (int)BodyWhite.Value) : default;
+        queue.Set(!enabled ? null : (compare || keyCompare) ? new Look(0, 0, 0, precise, Edit: edit) :
+            new Look((int)Smooth.Value, (int)Lift.Value, (int)Tone.Value, precise,
+                precise ? (int)Slim.Value : 0, precise ? (int)Eyes.Value : 0, precise && Mesh.IsChecked == true, edit, shape));
+        if (immediate) { flush = true; Pump(); }
+    }
+
+    // No queued work on the player thread. Only the newest UI value survives
+    // while a previous render is in flight. File writes and WM_COMMAND stay serial.
+    private async void Pump()
+    {
+        if (busy || closing) return;
+        if (player.Exited) { Close(); return; }
+        long now = Environment.TickCount64;
+        bool update = queue.Take(now, out var next, flush);
+        flush = false;
+        bool prime = prepare && !enabled;
+        prepare = false;
+        if (!prime && !update && (!enabled || now < nextCheck)) return;
+        nextCheck = now + 250;
+        busy = true;
+        try
+        {
+            if (prime)
+            {
+                Precise.IsEnabled = SwitchEffect.IsEnabled = false;
+                var precise = Precise.IsChecked == true;
+                Feedback.Text = precise ? "正在准备本地面部模型 · 保持原画" : "正在关闭面部处理";
+                if (update) await Task.Run(() => player.Apply(null));
+                if (precise) await Task.Run(player.PrepareFace);
+                else await Task.Run(player.Reset);
+                Feedback.Text = precise ? "本地模型已就绪 · 点击开启美颜" : "已连接测试播放器 · 效果关闭";
+            }
+            else if (update)
+            {
+                await Task.Run(() => player.Apply(next));
+                Feedback.Text = next == null ? "已连接测试播放器 · 效果关闭" :
+                    next == default(Look) ? "原画对比" : "实时预览 · 已发送最新参数";
+            }
+            else await Task.Run(() => player.Check());
+            if (player.FaceFeedback is { } feedback) Feedback.Text = feedback;
+        }
+        catch (Exception error)
+        {
+            SetEnabled(false);
+            queue.Set(null);
+            queue.Take(now, out _, true);
+            Feedback.Text = "已停止调节 · " + error.Message;
+            try { await Task.Run(player.Reset); }
+            catch (Exception) { Feedback.Text = "恢复失败，请检查测试着色器和播放器"; }
+            if (!IsVisible && !player.Exited && !closing) Show();
+        }
+        finally
+        {
+            if (prime) Precise.IsEnabled = SwitchEffect.IsEnabled = true;
+            busy = false;
+            if (closing) await Finish();
+            else if (flush) Pump();
+        }
+    }
+
+    private void OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (finished) return;
+        e.Cancel = true;
+        if (closing) return;
+        closing = true;
+        timer.Stop();
+        layer?.Close();
+        IsEnabled = false;
+        if (!busy) _ = Finish();
+    }
+
+    private async Task Finish()
+    {
+        try { await Task.Run(player.Reset); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, "PotTrace · 恢复测试画面失败"); }
+        finished = true;
+        Close();
+    }
+}

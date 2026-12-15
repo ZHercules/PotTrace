@@ -37,11 +37,15 @@ public:
         immediate_ = true;
     }
     void select(Preset preset) {
+        Settings tone{};
         switch (preset) {
-        case Preset::Natural: settings_ = natural; break;
-        case Preset::Clear: settings_ = {12,18,3}; break;
-        case Preset::Soft: settings_ = {35,10,5}; break;
+        case Preset::Natural: tone = natural; break;
+        case Preset::Clear: tone = {12,18,3}; break;
+        case Preset::Soft: tone = {35,10,5}; break;
         }
+        settings_.smooth = tone.smooth;
+        settings_.brighten = tone.brighten;
+        settings_.warmth = tone.warmth;
         immediate_ = true;
     }
     bool adjust(Settings candidate) {

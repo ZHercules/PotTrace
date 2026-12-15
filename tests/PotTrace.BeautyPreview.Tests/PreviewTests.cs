@@ -1,0 +1,231 @@
+using System.Globalization;
+using System.IO;
+using PotTrace.BeautyPreview;
+
+public class PreviewTests
+{
+    [Fact]
+    public void ShapeSlidersAreIndependentAndRespectOriginalComparison()
+    {
+        var original = new Look(0, 0, 0, true);
+        Assert.Equal(3L << 36, FacePreview.Pack(original, 3));
+        var shape = new ShapeLook(10,20,30,40,50,60,70);
+        Assert.Equal(new[] {10,20,30,40,50,60,70}, shape.Values);
+        Assert.NotEqual(3L << 36, FacePreview.Pack(original with { Shape = shape }, 3));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            FacePreview.Pack(original with { Shape = shape with { LegLength = 101 } }, 2));
+        Assert.Throws<InvalidOperationException>(() => new Look(0,0,0,Shape:shape).Shader("neutral"));
+        var queue = new PreviewQueue();
+        queue.Set(original with { Shape = shape });
+        Assert.True(queue.Take(0, out _));
+        queue.Set(original with { Shape = shape with { SmallFace = 15 } });
+        Assert.True(queue.Take(1, out var look, true));
+        Assert.Equal(15, look!.Value.Shape.SmallFace);
+    }
+
+    [Fact]
+    public void MovieLettersAreIndependentOfTrackAndOfTheVisibleMesh()
+    {
+        var look = new Look(0, 0, 0, true, Edit: new(0, [], false, 0, 0, false, Sync: true));
+        Assert.NotEqual(0, FacePreview.Pack(look, 2) & (1L << 35));
+        var frame = new HitFrame(1, [70, 101, 24], 0, 0, 640, 360, [])
+            { Letters = [66, 67, 65], SelectedLetter = 65 };
+        Assert.Equal("当前画面  B · C · A     精修目标  A", frame.Legend());
+        var unknown = frame with { Tracks = [70, 5], Letters = [66, 0] };
+        Assert.Equal("当前画面  B · 待确认     精修目标  A", unknown.Legend());
+        Assert.Equal("当前画面无可用人脸", (frame with { Tracks = [], Letters = [], SelectedLetter = 0 }).Legend());
+    }
+
+    [Fact]
+    public void PersonSyncKeepsTheOriginalBrushesWhileAbsentAndDoesNotRetargetByPosition()
+    {
+        var history = new RetouchHistory();
+        var op = new Stroke(Tool.Protect, 1, 0, 0, .4f, .75f);
+        Assert.True(history.Add(3, op));
+        Assert.False(history.Lost([], true));
+        Assert.False(history.Lost([9, 11], true));
+        Assert.False(history.Add(9, op));
+        Assert.Equal(3, history.Target);
+        Assert.True(history.Undo());
+        Assert.False(history.Lost([], true));
+        Assert.True(history.Redo());
+        Assert.Equal(op, Assert.Single(history.Current));
+        Assert.True(history.Lost([9], false));
+        Assert.Empty(history.Current);
+        Assert.False(history.CanRedo);
+    }
+
+    private static readonly Look Natural = new(20, 8, 0);
+
+    [Fact]
+    public void FacePreviewUsesSeparateControlsAndNeverWritesAMaskToTheShader()
+    {
+        var face = new Look(55, 6, -12, true, 44, 80);
+        Assert.Throws<InvalidOperationException>(() => face.Shader("original"));
+        var command = FacePreview.Pack(face, 17);
+        Assert.Equal(55L | (6L << 7) | (38L << 14) | (44L << 21) | (80L << 28) | (17L << 36), command);
+        Assert.Equal(18L << 36, FacePreview.Pack(new Look(0, 0, 0, true), 18));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(face with { Eyes = 101 }, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(face with { Slim = -1 }, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(Natural, 1));
+        var q = new PreviewQueue();
+        q.Set(face);
+        Assert.True(q.Take(0, out _));
+        q.Set(face with { Slim = 0 });
+        Assert.True(q.Take(1, out var next, true));
+        Assert.Equal(80, next!.Value.Eyes);
+    }
+
+    [Fact]
+    public void RetouchIsBoundToOneTrackAndSupportsUndoAndRedo()
+    {
+        var history = new RetouchHistory();
+        var op = new Stroke(Tool.Move, 13, .05f, .03f, .4f, .8f);
+        Assert.True(history.Add(7, op));
+        Assert.False(history.Add(9, op));
+        Assert.False(history.Add(7, op with { Index = 468 }));
+        Assert.True(history.Undo());
+        Assert.Empty(history.Current);
+        Assert.True(history.Redo());
+        Assert.Equal(op, Assert.Single(history.Current));
+        Assert.True(history.Lost(new[] { 8, 9 }));
+        Assert.False(history.Redo());
+        Assert.Equal(0, history.Target);
+        Assert.Empty(history.Current);
+    }
+
+    [Fact]
+    public void UndoBranchDiscardAndHiddenMeshTracking()
+    {
+        var history = new RetouchHistory();
+        var op = new Stroke(Tool.Correct, 1, -.1f, .1f, .5f, 1);
+        Assert.False(history.Add(0, op));
+        Assert.False(history.Add(1, op with { X = float.NaN }));
+        Assert.True(history.Add(1, op));
+        Assert.True(history.Undo());
+        Assert.True(history.Add(1, op with { Tool = Tool.Contract }));
+        Assert.False(history.CanRedo);
+        for (int i = 1; i < RetouchHistory.Limit; ++i) Assert.True(history.Add(1, op));
+        Assert.False(history.Add(1, op));
+        Assert.False(history.Lost([2, 1]));
+        var edit = new Retouch(1, history.Current, false, 0, 0, false);
+        var look = new Look(0, 0, 0, true, Edit: edit);
+        Assert.NotEqual(0, FacePreview.Pack(look, 1) & (1L << 35));
+        history.Clear();
+        Assert.False(history.CanRedo);
+        Assert.Equal(0, history.Target);
+    }
+
+    [Fact]
+    public void MeshIsOptInAndWorksWithoutRetouching()
+    {
+        var original = new Look(0, 0, 0, true);
+        var mesh = original with { Mesh = true };
+        Assert.Equal((9L << 36) | (1L << 35) | (50L << 14), FacePreview.Pack(mesh, 9));
+        Assert.Equal(9L << 36, FacePreview.Pack(original, 9));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(mesh, 1 << 27));
+        Assert.Throws<InvalidOperationException>(() => (Natural with { Mesh = true }).Shader("neutral"));
+        var q = new PreviewQueue();
+        q.Set(mesh);
+        Assert.True(q.Take(1, out var on, true) && on == mesh);
+        q.Set(original);
+        Assert.True(q.Take(2, out var off, true) && off == original);
+    }
+
+    [Fact]
+    public void ContinuousInputProducesIntermediateFramesAndAlwaysFlushesLastValue()
+    {
+        var queue = new PreviewQueue();
+        var sent = new List<Look?>();
+        for (int i = 0; i <= 69; i++)
+        {
+            queue.Set(new(20, i, 0));
+            if (queue.Take(i * 20, out var next)) sent.Add(next);
+        }
+        Assert.InRange(sent.Count, 5, 12);
+        Assert.True(queue.Take(1410, out var final, force: true));
+        Assert.Equal(new Look(20, 69, 0), final);
+        Assert.False(queue.Take(2000, out _));
+        queue.Set(final);
+        Assert.False(queue.Take(3000, out _, force: true));
+    }
+
+    [Fact]
+    public void CompareAndDisableSupersedePendingSliders()
+    {
+        var queue = new PreviewQueue();
+        queue.Set(Natural);
+        Assert.True(queue.Take(0, out _));
+        queue.Set(new(20, 99, 0));
+        queue.Set(default(Look));
+        Assert.True(queue.Take(1, out var original, force: true));
+        Assert.Equal(default(Look), original);
+        queue.Set(Natural);
+        queue.Set(null);
+        Assert.True(queue.Take(2, out var disabled, force: true));
+        Assert.Null(disabled);
+        Assert.False(queue.Take(4000, out _));
+    }
+
+    [Theory]
+    [InlineData("freeze", "freeze,resume,redraw")]
+    [InlineData("send", "freeze,send,resume,redraw")]
+    [InlineData("", "freeze,send,resume,redraw")]
+    public void RedrawAlwaysResumesAfterCommandOrTimeout(string fault, string expected)
+    {
+        var calls = new List<string>();
+        void Step(string name)
+        {
+            calls.Add(name);
+            if (fault == name) throw new TimeoutException();
+        }
+        var error = Record.Exception(() => Redraw.Batch(
+            () => Step("freeze"), () => Step("send"), () => Step("resume"), () => Step("redraw")));
+        Assert.Equal(fault != "", error is TimeoutException);
+        Assert.Equal(expected, string.Join(',', calls));
+    }
+
+    [Fact]
+    public void ShaderUsesInvariantConstantsAndOriginalAtZero()
+    {
+        var culture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+            Assert.Equal("pass", default(Look).Shader("pass"));
+            var shader = new Look(12, 18, -25).Shader("pass");
+            Assert.StartsWith("// PotTraceBeauty=ps_3_0", shader);
+            Assert.Contains("smoothing = 0.12", shader);
+            Assert.Contains("warmth = -0.50", shader);
+            Assert.Contains("lift = 0.18", shader);
+            Assert.Contains("tex2Dlod", shader);
+            Assert.Throws<ArgumentOutOfRangeException>(() => new Look(0, 101, 0).Shader("pass"));
+        }
+        finally { CultureInfo.CurrentCulture = culture; }
+    }
+
+    private sealed class TempFolder : IDisposable
+    {
+        private readonly DirectoryInfo dir = Directory.CreateDirectory(
+            Path.Combine(AppContext.BaseDirectory, Guid.NewGuid().ToString("N")));
+        public string FullName => dir.FullName;
+        public void Dispose() => dir.Delete(recursive: true);
+    }
+
+    [Fact]
+    public void OwnedShaderRestoresAndDoesNotOverwriteAnExternalEdit()
+    {
+        using var temp = new TempFolder();
+        var path = Path.Combine(temp.FullName, "main.txt");
+        File.WriteAllText(path, "pass");
+        var shader = new OwnedShader(path, "pass");
+        shader.Write(Natural);
+        Assert.NotEqual("pass", File.ReadAllText(path));
+        shader.Restore();
+        Assert.Equal("pass", File.ReadAllText(path));
+        shader.Write(Natural);
+        File.WriteAllText(path, "external");
+        Assert.Throws<InvalidOperationException>(shader.Restore);
+        Assert.Equal("external", File.ReadAllText(path));
+    }
+}

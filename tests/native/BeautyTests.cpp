@@ -1,6 +1,8 @@
 #include "BeautyFrame.h"
+#include "FaceRegions.h"
 #include <array>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -110,7 +112,159 @@ void benchmark(const wchar_t* path) {
               << " p95_ms=" << times[(times.size()*95+99)/100-1] << '\n';
 }
 
+void checkStrands(const wchar_t* path) {
+    BeautyFrame filter(device.Get(),path);
+    Picture input{};
+    input.fill({156,114,106,201});
+    FaceRegions mask{{movie,1},width,height,std::vector<RegionPixel>(width*height,{1,0,0,0})};
+    for (UINT i=0;i<height;++i) {
+        input[i*width+10]={128,86,78,201};
+        for (UINT j=0;j<3;++j) input[i*width+26+j]={132,90,82,201};
+        input[i*width+31+i]={132,90,82,201};
+    }
+    auto source=upload(input);
+    check(filter.bind(movie) && filter.present(movie,1,source.Get(),Signal::FullRangeSdr709)
+          && filter.setRegions(mask),"strand input");
+    uint64_t rev=0;
+    for (bool precise : {false,true}) for (int smooth : {0,20,100}) {
+        auto output=read(filter.apply({movie,1,++rev,{smooth,100,0,precise}}));
+        for (UINT x:{10u,27u,47u}) {
+            const UINT p=16*width+x;
+            check(output[p].g<=input[p].g+3,"lift or smoothing painted over a hair strand");
+        }
+        check(output[16*width+16].g>=128,"skin beside a strand lost its lift");
+    }
+    // A broader lock can completely cover the first ring of taps. Its
+    // tangent stays dark while its flanks brighten. A round spot should
+    // still receive smoothing even at the same contrast.
+    input.fill({156,114,106,201});
+    for (UINT y=0;y<height;++y) for (UINT x=0;x<width;++x)
+        if ((x>=10 && x<=18) || (x>=39 && x<=47 && y>=12 && y<=20))
+            input[y*width+x]={125,83,75,201};
+    source=upload(input);
+    mask.key.frame=2;
+    check(filter.present(movie,2,source.Get(),Signal::FullRangeSdr709) && filter.setRegions(mask),
+          "broad strand input");
+    auto result=read(filter.apply({movie,2,++rev,{100,100,0,true}}));
+    check(result[16*width+14].g<=86 && result[16*width+43].g>=96 &&
+          result[16*width+25].g>=128,"broad strand, cheek or round spot response");
+}
+void checkChromaBlocks(const wchar_t* path) {
+    BeautyFrame filter(device.Get(),path);
+    check(filter.bind(movie),"block test target");
+    uint64_t id=0, revision=0;
+    // Constant green, alternating red/blue quantization blocks. Any new
+    // green variation comes from the pass, not the input.
+    double worst=0, wall=0, cheek=255;
+    for (const int amplitude : {2,4}) for (UINT block : {4u,8u,16u}) {
+        for (Pixel tone : {Pixel{130,120,121,211}, Pixel{82,69,73,211},
+                           Pixel{140,124,128,211}, Pixel{101,78,81,211}}) {
+            Picture input{};
+            for (UINT y=0;y<height;++y) for (UINT x=0;x<width;++x) {
+                int sign=((x/block+y/block)%2) ? 1 : -1;
+                input[y*width+x]={BYTE(tone.r+amplitude*sign),tone.g,BYTE(tone.b-sign),tone.a};
+            }
+            auto source=upload(input);
+            check(filter.present(movie,++id,source.Get(),Signal::FullRangeSdr709),"chroma input");
+            for (int strength : {0,100}) {
+                auto result=read(filter.apply({movie,id,++revision,{strength,100,0}}));
+                double sum=0, energy=0;
+                int count=0;
+                for (UINT y=6;y<height-6;++y) for (UINT x=12;x<width-12;++x) {
+                    auto p=result[y*width+x];
+                    check(p.a==tone.a,"alpha changed in basic pass");
+                    const int change=p.g-tone.g;
+                    sum+=change;
+                    energy+=change*change;
+                    ++count;
+                }
+                double mean=sum/count;
+                worst=std::max(worst,std::sqrt(std::max(0.,energy/count-mean*mean)));
+                if (tone.g==120) wall=std::max(wall,mean);
+                if (tone.g==78) cheek=std::min(cheek,mean);
+            }
+        }
+    }
+    std::cout<<"Basic lift block deviation="<<worst<<" near-neutral gain="<<wall
+             <<" skin gain="<<cheek<<std::endl;
+    check(worst<1.5 && wall<2 && cheek>=15,"chroma blocks became visible brightness patches");
+}
+void checkTexture(const wchar_t* path) {
+    BeautyFrame filter(device.Get(),path);
+    Picture input{};
+    FaceRegions mask{{movie,1},width,height,std::vector<RegionPixel>(width*height)};
+    // Deterministic luma and chroma fluctuations on two flat skin tones.
+    uint32_t seed=923;
+    auto noise=[&]() {seed=1664525u*seed+1013904223u; return int(seed>>28)-8;};
+    for (UINT y=0;y<height;++y) for (UINT x=0;x<width;++x) {
+        const auto i=y*width+x;
+        int v=noise();
+        if (x<23) input[i]={BYTE(82+v+noise()),BYTE(65+v),BYTE(69+v+noise()),201};
+        else if (x<44) input[i]={BYTE(151+v+noise()),BYTE(98+v),BYTE(76+v+noise()),201};
+        else {
+            int blotch=x>=50 && x<=58 && y>=12 && y<=20 ? 16 : 0;
+            input[i]={BYTE(171+blotch),BYTE(130+blotch),BYTE(109+blotch),201};
+        }
+        mask.pixels[i].skin=1;
+    }
+    for (UINT y=0;y<4;++y) for (UINT x=0;x<width;++x)
+        input[y*width+x]=x<20 ? Pixel{94,76,79,201} : Pixel{82,82,82,201};
+    auto source=upload(input);
+    check(filter.bind(movie) && filter.present(movie,1,source.Get(),Signal::FullRangeSdr709) &&
+          filter.setRegions(mask),"test texture setup");
+    uint64_t rev=0;
+    auto render=[&](Settings s){return read(filter.apply({movie,1,++rev,s}));};
+    auto light=render({0,100,0,true}), basic=render({0,100,0}), strong=render({100,0,0,true});
+    auto medium=render({55,0,0,true});
+    auto contrast=[](const Picture& frame,UINT left,bool chroma) {
+        double total=0;
+        for (UINT y=8;y<25;++y) for (UINT x=left;x<left+9;++x) {
+            auto a=frame[y*width+x], b=frame[y*width+x+1];
+            int diff=chroma ? (a.r-a.b)-(b.r-b.b) : a.g-b.g;
+            total+=diff*diff;
+        }
+        return std::sqrt(total/(9*17));
+    };
+    auto ratio=[&](const Picture& output,UINT left,bool color=false){
+        return contrast(output,left,color)/contrast(input,left,color);
+    };
+    constexpr auto patch=16*width+54;
+    double gain=0;
+    for (UINT y=8;y<25;++y) for (UINT x=7;x<16;++x)
+        gain+=light[y*width+x].g-input[y*width+x].g;
+    gain/=9*17;
+    std::cout<<"Lift gain="<<gain<<" noise ratios (dark, color, basic)="
+             <<ratio(light,7)<<","<<ratio(light,7,true)<<","<<ratio(basic,28)
+             <<" smooth="<<ratio(strong,7)<<" broad patch (0/55/100)="
+             <<int(input[patch].g)<<"/"<<int(medium[patch].g)<<"/"<<int(strong[patch].g)<<std::endl;
+    check(gain>=15 && ratio(light,7)<.76 && ratio(light,7,true)<.72 &&
+          ratio(basic,28)<.85, "strong lift amplified or retained visible grain");
+    std::cout<<"Dim skin and grey gains="<<basic[10].g-input[10].g<<","<<basic[30].g-input[30].g<<std::endl;
+    check(basic[10].g>input[10].g+10 && basic[30]==input[30],
+          "dim facial tones missed or neutral region brightened");
+    check(ratio(strong,7)<.33 && ratio(strong,7,true)<.33 && strong[patch].g<=140 &&
+          strong[patch].g<medium[patch].g && medium[patch].g<input[patch].g,
+          "strong smoothing lost chroma or wide texture response");
+    check(strong[patch].a==201 && render(off)==input, "texture adjustments did not reset");
+    // A broader, low-contrast patch typical of a close-up. The upper
+    // slider range should soften it without spreading across a dark line.
+    for (UINT y=0;y<height;++y) for (UINT x=0;x<width;++x) {
+        const bool inside=x>=24 && x<=38 && y>=9 && y<=23;
+        input[y*width+x]=inside ? Pixel{187,146,125,201} : Pixel{171,130,109,201};
+        if (x==46) input[y*width+x]={40,30,24,201};
+    }
+    source=upload(input);
+    mask.key.frame=2;
+    check(filter.present(movie,2,source.Get(),Signal::FullRangeSdr709) && filter.setRegions(mask),
+          "close-up input");
+    auto closeup=read(filter.apply({movie,2,++rev,{100,0,0,true}}));
+    check(closeup[16*width+31].g<=142 && closeup[16*width+45]==input[16*width+45] &&
+          closeup[16*width+46]==input[16*width+46], "close-up smoothing or contour guard");
+}
 void run(const wchar_t* path) {
+    checkStrands(path);
+    checkChromaBlocks(path);
+    checkTexture(path);
     BeautyFrame filter(device.Get(), path);
     Picture input;
     const Pixel skin{186,133,106,211};
@@ -120,6 +274,11 @@ void run(const wchar_t* path) {
     input[spot + 15] = {253,253,253,255};
     input[spot + 20] = {20,102,210,255};
     input[spot + 25] = {0,0,0,255};
+    // The nearest eight pixels are identical to the centre. A one-pixel
+    // blur cannot soften this wider patch, even with its slider at 100.
+    constexpr UINT patch = 24 * width + 35;
+    for (int j=-2;j<=2;++j) for (int i=-2;i<=2;++i)
+        input[patch+j*width+i] = {199,146,119,211};
     auto borrowed = upload(input);
     check(!filter.present(movie, 1, borrowed.Get(), Signal::FullRangeSdr709) && !filter.retained(), "disabled component kept a frame");
     check(!filter.bind({0,1}), "invalid player accepted");
@@ -130,7 +289,38 @@ void run(const wchar_t* path) {
     uint64_t version = 0;
     auto render = [&](Settings s) { return read(filter.apply({movie,1,++version,s})); };
     check(render(off) == input, "decoder reuse corrupted original");
+    Settings faceOnly{0,100,0,true};
+    check(render(faceOnly)==input, "missing model fell back to global color");
+    FaceRegions areas{{movie,1},width,height,std::vector<RegionPixel>(width*height)};
+    areas.pixels[0]={1,0,0,0};
+    areas.pixels[1]={-1,0,0,0};
+    areas.pixels[patch]={1,0,0,0};
+    areas.pixels[spot-1]={0,-1,1.f/width,0};
+    areas.pixels[spot+1]={0,1,-1.f/width,0};
+    areas.key.frame=2;
+    check(!filter.setRegions(areas), "future result accepted");
+    areas.key={movie,1};
+    check(filter.setRegions(areas), "cannot attach current regions");
+    auto faceLight=render(faceOnly);
+    check(faceLight[0].g>skin.g && faceLight[1]==skin && faceLight[2]==skin, "face mask not isolated");
+    faceOnly.body=true;
+    check(render(faceOnly)[1].g>skin.g, "opt-in body missing");
+    auto eyes=render({0,0,0,true,false,0,100});
+    check(eyes[spot-1]==input[spot] && eyes[spot+1]==skin, "eyes affected jaw");
+    auto slim=render({0,0,0,true,false,100,0});
+    check(slim[spot+1]==input[spot] && slim[spot-1]==skin, "jaw affected eyes");
+    check(render({0,0,0,true,false,0,100})==eyes && render(off)==input, "geometry accumulated");
+    check(!filter.apply({movie,1,++version,{0,0,0,true,false,101,0}}), "unsafe jaw value");
+    check(!filter.apply({movie,1,++version,{0,0,0,false,false,0,10}}), "geometry without analysis");
+    auto preciseMid = render({50,0,0,true});
+    auto preciseMax = render({100,0,0,true});
+    check(preciseMid[patch].r <= 196 && preciseMax[patch].r <= 194 &&
+          preciseMax[patch].r < preciseMid[patch].r && preciseMax[patch].r > skin.r,
+          "precision smoothing too weak on a five-pixel blemish");
+    check(preciseMax[patch+1] == input[patch+1] && preciseMax[spot] == input[spot] &&
+          preciseMax[patch].a == skin.a && render(off)==input, "strong smoothing crossed mask or failed to reset");
     auto smooth = render({100,0,0});
+    check(smooth[patch].r <= 194 && smooth[patch].r > skin.r, "wide smoothing unavailable in basic mode");
     check(smooth[spot].r < 199 && smooth[spot].r > 186, "small blemish not softly smoothed");
     check(smooth[spot+14] == skin, "hard edge bled into skin");
     auto bright = render({0,100,0});
@@ -151,10 +341,15 @@ void run(const wchar_t* path) {
     check(!filter.apply({movie,1,version+1,{0,0,-51}}), "invalid tone accepted");
     check(!filter.apply({{99,1},1,version+1,natural}), "wrong player received command");
     check(!filter.present({21,2},2,borrowed.Get(), Signal::FullRangeSdr709) && render(off) == input, "preload replaced active frame");
+    context->UpdateSubresource(borrowed.Get(),0,nullptr,input.data(),width*sizeof(Pixel),0);
     check(filter.present(movie,2,borrowed.Get(), Signal::FullRangeSdr709), "next frame unavailable");
+    check(!filter.setRegions(areas) && read(filter.apply({movie,2,++version,faceOnly}))==input,
+        "old face leaked onto next frame");
+    context->UpdateSubresource(borrowed.Get(),0,nullptr,replaced.data(),width*sizeof(Pixel),0);
     check(!filter.present(movie,1,borrowed.Get(), Signal::FullRangeSdr709), "out of order frame accepted");
     check(!filter.apply({movie,1,++version,soft}), "old pause command survived frame change");
-    check(read(filter.apply({movie,2,++version,natural})) == replaced, "previous frame leaked");
+    check(filter.present(movie,3,borrowed.Get(),Signal::FullRangeSdr709), "third frame unavailable");
+    check(read(filter.apply({movie,3,++version,natural})) == replaced, "previous frame leaked");
     check(filter.bind({21,2}) && !filter.retained(), "seek or graph change kept old frame");
     check(!filter.present(movie,3,borrowed.Get(), Signal::FullRangeSdr709), "previous graph was able to submit");
     check(filter.present({21,2},1,borrowed.Get(), Signal::FullRangeSdr709), "post-seek frame unavailable");

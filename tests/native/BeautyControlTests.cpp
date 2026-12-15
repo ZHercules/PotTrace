@@ -61,6 +61,14 @@ int main() {
         panel.enable(true);
         panel.disconnect();
         check(!panel.take(1,40000,true), "sent after controller exit");
+        panel.bind({3,1});
+        panel.enable(true);
+        check(panel.adjust({20,8,0,true,false,22,15}), "cannot enable local face processing");
+        panel.select(Preset::Soft);
+        check(panel.settings()==Settings{35,10,5,true,false,22,15}, "preset overwrote geometry");
+        check(!panel.adjust({10,0,0,true,false,0,-1}), "negative eye size");
+        panel.compare(true);
+        check(panel.take(1,1)->settings==original, "comparison leaked geometry");
         std::cout << "Beauty control tests passed\n";
         return 0;
     } catch (const std::exception& error) {
