@@ -16,8 +16,8 @@
  </Window.Resources>
  <DockPanel Margin="16,10,16,12">
   <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-   <Menu DockPanel.Dock="Right" VerticalAlignment="Center"><MenuItem Header="文件"><MenuItem Header="导出当前筛选…" Click="ExportClick"/><MenuItem Header="导出所选影片…" Click="ExportMovieClick"/><MenuItem Header="备份数据库…" Click="BackupClick"/><MenuItem Header="恢复备份…" Click="RestoreClick"/></MenuItem><MenuItem Header="设置" Click="SettingsClick"/><MenuItem Header="规则说明" Click="RulesClick"/></Menu>
-   <StackPanel Orientation="Horizontal"><TextBlock Text="PotTrace" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,12,0"/><TextBlock Text="播放统计" FontSize="22" FontWeight="SemiBold"/></StackPanel>
+   <Menu DockPanel.Dock="Right" VerticalAlignment="Center"><MenuItem Header="文件"><MenuItem Header="导出当前筛选…" Click="ExportClick"/><MenuItem Header="导出所选影片…" Click="ExportMovieClick"/><MenuItem Header="备份数据库…" Click="BackupClick"/><MenuItem Header="恢复备份…" Click="RestoreClick"/></MenuItem><MenuItem x:Name="StudioPanel" Header="美颜与美体" Visibility="Collapsed" Click="StudioClick"/><MenuItem x:Name="ComponentsMenu" Header="组件管理" Visibility="Collapsed" Click="ComponentsClick"/><MenuItem Header="设置" Click="SettingsClick"/><MenuItem Header="规则说明" Click="RulesClick"/></Menu>
+   <StackPanel Orientation="Horizontal"><TextBlock x:Name="ProductBadge" Text="PotTrace" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,12,0"/><TextBlock Text="播放统计" FontSize="22" FontWeight="SemiBold"/></StackPanel>
   </DockPanel>
   <Border DockPanel.Dock="Top" Style="{StaticResource Surface}" Padding="10,6" Margin="0,0,0,10">
    <WrapPanel>

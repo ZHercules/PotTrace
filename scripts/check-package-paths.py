@@ -1,5 +1,8 @@
 """Reject local data and machine-specific paths, including binary debug records."""
 import argparse
+import io
+import re
+import subprocess
 from pathlib import Path
 
 
@@ -23,9 +26,45 @@ def path_patterns(roots):
     return patterns
 
 
+SIGNATURE = re.compile(
+    rb"gh[pousr]_[a-z0-9]{32,}|github_pat_[a-z0-9_]{40,}|akia[a-z0-9]{16}\b|"
+    rb"-----begin (?:rsa |ec |openssh |dsa )?private key-----|"
+    rb"[a-z]:[\\/]+users[\\/]+[^\\/\s<>]+[\\/]|"
+    rb"s-1-5-21-(?:[0-9]{8,10}-){3}[0-9]{3,}"
+)
+
+
+def private_content(data, patterns):
+    content = data.lower()
+    if content.startswith(b"sqlite format 3\x00") or any(p in content for p in patterns):
+        return True
+    markers = (b"users", b"ghp_", b"ghs_", b"gho_", b"ghu_", b"ghr_", b"github_pat_", b"akia", b"-----begin", b"s-1-5-21")
+    if any(marker in content for marker in markers) and SIGNATURE.search(content):
+        return True
+    wide = (m.decode().encode("utf-16-le") for m in markers)
+    return any(marker in content for marker in wide) and bool(SIGNATURE.search(content.replace(b"\0", b"")))
+
+
+def staged_files(repo):
+    # Read the index, including partially staged files, rather than local fixtures.
+    def git(*args, data=None):
+        return subprocess.run(["git", *args], cwd=repo, input=data, stdout=subprocess.PIPE, check=True).stdout
+
+    names = git("ls-files", "-z").split(b"\0")[:-1]
+    stream = io.BytesIO(git("cat-file", "--batch", data=b"".join(b":" + n + b"\n" for n in names)))
+    for name in names:
+        _, kind, size = stream.readline().split()
+        if kind != b"blob":
+            raise ValueError("Unexpected git object")
+        yield Path(name.decode("utf-8")), stream.read(int(size))
+        if stream.read(1) != b"\n":
+            raise ValueError("Invalid git output")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("package", type=Path)
+    parser.add_argument("package", type=Path, nargs="?")
+    parser.add_argument("--index", action="store_true", help="scan the exact files staged for commit")
     parser.add_argument("--private-path", type=Path, action="append", default=[])
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
@@ -33,19 +72,21 @@ def main():
     if repo.parent.name == ".worktrees":
         roots.append(repo.parents[1])
     patterns = path_patterns(roots)
-    if not (args.package / "manifest.json").is_file():
-        parser.error("Expected an unpacked release directory")
+    if args.index and not args.package:
+        files = staged_files(repo)
+    elif args.package and not args.index and (args.package / "manifest.json").is_file():
+        files = ((f.relative_to(args.package), f.read_bytes()) for f in args.package.rglob("*") if f.is_file())
+    else:
+        parser.error("Expected an unpacked release directory or --index")
     leaks = []
-    for file in args.package.rglob("*"):
-        if file.is_file():
-            if private_file(file):
-                leaks.append(str(file.relative_to(args.package)))
-                continue
-            content = file.read_bytes().lower()
-            if content.startswith(b"sqlite format 3\x00") or any(pattern in content for pattern in patterns):
-                leaks.append(str(file.relative_to(args.package)))
+    count = 0
+    for file, data in files:
+        count += 1
+        if private_file(file) or private_content(data, patterns):
+            leaks.append(str(file))
     if leaks:
-        raise SystemExit("Private data or local path in release files: " + ", ".join(leaks))
+        raise SystemExit("Private data or local path in files: " + ", ".join(leaks))
+    print(f"Privacy scan passed for {count} files")
 
 
 if __name__ == "__main__":

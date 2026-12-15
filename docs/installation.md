@@ -4,14 +4,32 @@
 
 ## 选择安装包
 
-每次只安装一种。Lite 和 Full 提供相同的统计功能和采集器，使用相同的历史库、设置和快捷键。
+| 产品 | Lite | Full |
+| --- | --- | --- |
+| Standard 标准版 | 播放统计，依赖 .NET 10 桌面运行时 | 播放统计，自带运行时 |
+| Studio 增强版 | 含统计和美颜程序，图形库本地导入，模型可按需下载 | 自带运行时和离线组件，限本地构建和验证 |
 
-| 文件名后缀 | 适用情况 |
-| --- | --- |
-| `-dev-lite.zip` | 下载量最小，依赖本机的 [Microsoft .NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。请在微软页面选择 **.NET Desktop Runtime → Windows → x64**。 |
-| `-dev-full.zip` | 自带运行时，适合离线安装或不确定运行环境的电脑。附带简体中文框架语言资源。 |
+v0.2.1 的 Lite／Full 均为统计版。新包文件名的末两段分别表示产品与运行环境。Lite 在写入前检查 [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)，缺少时可切换 Full。两种产品共用数据格式，同一播放器只需安装一份。
 
-Lite 在写入安装目录和播放器配置前会检查桌面运行时。若提示无法启动，可安装或修复上述运行时后重试，或改用同版本 Full。安装器不会自动下载运行时。卸载 Lite 也不会移除系统运行时。
+## 组件管理
+
+1. 退出 PotPlayer、PotTrace 托盘和美颜面板。解压完整 ZIP，双击 **快速安装.cmd** 或 **组件管理.cmd**，选择目标播放器。首次仅勾选统计。统计窗口的「组件管理」可核对安装状态并打开原解压目录。
+2. Studio 只在哈希匹配的 1.7.22859.0 x64 默认 EVR Custom Present、现有 UTF-16LE INI 且无显式 VideoRen2 覆盖时开放。请使用本地 SDR 视频。1.7.23172.0 注册表和 D3D11 环境可安装统计，原渲染器保持不变。已有其他 ReShade、图形代理或插件时拒绝覆盖，请保留原文件。
+3. Studio Lite 勾选基础美颜后，选择包含 [ReShade 6.9.0 Addon](https://reshade.me/) 官方文件 ReShade_Setup_6.9.0_Addon.exe 的目录。安装器核对固定 SHA-256，仅提取 x64 库，无需运行第三方安装程序。其他版本会被拒绝。
+4. 按需勾选精准面部、美体、人物同步。美体和人物同步依赖精准面部。可将所需资源与安装文件放在同一目录（清单见 studio/Assets.json），或明确勾选在线下载缺少的模型及依赖。下载来自 PyPI、Google Storage 和 GitHub，校验失败会停止本次安装。MediaPipe 的 NOTICE 说明可能向 Google 发送性能和使用指标。画面、人脸特征和手动修饰不写入统计库，人物同步只在当前影片内有效。
+5. 点击「应用更改」。首次使用在 PotPlayer 播放统计扩展中勾选 PotTrace，并在统计设置启用采集。播放本地影片后保持单一实例，标题需包含文件名，以便核对当前会话。未能确认时保留原画。使用统计窗口的「美颜与美体」或 Ctrl+Alt+M 打开面板，Ctrl+Alt+B 开关，按住 Ctrl+Alt+O 对比原画。若有冲突以面板提示为准。关闭面板恢复原画，隐藏面板保留效果。
+6. 调整组件或修复缺失文件时，用匹配的包重新应用选择。取消基础美颜即切换为 Standard，移除播放器中的图形入口。旧程序和模型保留在版本目录供回退。使用新包的「回退上一版」可恢复上一次兼容的 DirectShow 安装、组件和快捷方式，当前历史、设置及其他 INI 项保留。首次安装可直接卸载。不要用旧版卸载器移除 Studio。
+
+命令行可在解压目录执行以下示例。将变量替换为实际路径，使用默认目录时省略自定义根目录。命令行选择 AI 组件前请确认接受上述 MediaPipe 指标说明。
+
+~~~powershell
+# Standard 或 Studio 包均可仅安装统计
+.\Install.ps1 -PotPlayerPath $player -Components Core
+# Studio Lite 使用本地资源。需要在线补齐模型时追加 -DownloadModels
+.\Install.ps1 -PotPlayerPath $player -Components Beauty,Face,Body,Person -AssetDirectory $assets
+.\Rollback.ps1 -PotPlayerPath $player
+.\Uninstall.ps1 -PotPlayerPath $player
+~~~
 
 ## 升级与切换版本
 

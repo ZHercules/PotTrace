@@ -1,0 +1,542 @@
+#include "FaceRegions.h"
+#include "Retouch.h"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+
+using namespace pottrace::beauty;
+namespace {
+void check(bool good, const char* reason) {
+    if (!good) throw std::runtime_error(reason);
+}
+constexpr unsigned w=260, h=144;
+constexpr Target scene{1, 1};
+Face face(float offset=0) {
+    Face f{};
+    f.oval = {{12,20},{65,6},{118,20},{112,100},{65,132},{18,100}};
+    f.leftEye = {44,52}; f.rightEye = {86,52}; f.nose = {65,74};
+    f.leftJaw = {28,87}; f.rightJaw = {102,87};
+    f.protect = {{{32,40},{55,40},{55,58},{32,58}},
+                 {{75,40},{98,40},{98,58},{75,58}},
+                 {{47,85},{83,85},{83,97},{47,97}}};
+    for (auto& p : f.oval) p.x+=offset;
+    for (auto& poly : f.protect) for (auto& p : poly) p.x+=offset;
+    for (auto p : {&f.leftEye,&f.rightEye,&f.leftJaw,&f.rightJaw,&f.nose}) p->x+=offset;
+    return f;
+}
+Segmentation skin() {
+    Segmentation m{w,h,std::vector<float>(w*h, .99f),std::vector<float>(w*h, .01f)};
+    m.face[73*w+50] = 0; // accessory inside the face
+    for (unsigned y=120;y<h;++y) for (unsigned x=180;x<240;++x) {
+        m.body[y*w+x] = .96f;
+        m.face[y*w+x] = .01f;
+    }
+    return m;
+}
+Face transform(float scale,float angle) {
+    auto f=face();
+    auto move=[&](Point& p) {
+        const float x=p.x-65, y=p.y-52;
+        p={130+scale*(x*std::cos(angle)-y*std::sin(angle)),
+           62+scale*(x*std::sin(angle)+y*std::cos(angle))};
+    };
+    for (auto& p:f.oval) move(p);
+    for (auto& poly:f.protect) for (auto& p:poly) move(p);
+    for (auto p:{&f.leftEye,&f.rightEye,&f.nose,&f.leftJaw,&f.rightJaw}) move(*p);
+    return f;
+}
+
+// The detector ends eight pixels short of a visible, rotated chin. Model
+// landmarks and skin processing must converge on the same silhouette.
+void checkJaw(float angle) {
+    constexpr float radius=46;
+    const Point u{std::cos(angle),std::sin(angle)},v{-u.y,u.x};
+    auto location=[&](float x,float y) {return Point{130+x*u.x+y*v.x,72+x*u.y+y*v.y};};
+    Face sample=transform(.85f,angle);
+    sample.oval.clear();
+    sample.landmarks.assign(meshPoints,location(0,0));
+    for (int i=0;i<36;++i) {
+        float a=i*3.14159265f/18;
+        auto point=location(radius*std::sin(a),-radius*std::cos(a));
+        sample.oval.push_back(point);
+    }
+    sample.landmarks[152]=sample.oval[18];
+    std::vector<unsigned char> pixels(3*w*h);
+    auto paint=[&](float extent,bool interrupted=false) {
+        for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+            float r=std::hypot(x+.5f-130,y+.5f-72);
+            bool skinPixel=r<extent && !(interrupted && r>=48 && r<51);
+            unsigned i=3*(y*w+x);
+            pixels[i]=skinPixel?162:34;
+            pixels[i+1]=skinPixel?112:25;
+            pixels[i+2]=skinPixel?108:23;
+        }
+    };
+    FaceTracker tracker;
+    auto fit=[&](unsigned frame,bool show=true) {
+        std::vector<Face> faces{sample};
+        if (!show) faces[0].landmarks.clear();
+        tracker.match({scene,frame},w,h,pixels,faces);
+        return faces.front();
+    };
+    auto depth=[&](Point p){return (p.x-130)*v.x+(p.y-72)*v.y;};
+    paint(54);
+    auto f=fit(1);
+    check(depth(f.oval[18])>52 && depth(f.oval[18])<=54.5f,"visible chin outside mesh");
+    check(depth(f.landmarks[152])==depth(f.oval[18]),"chin hit point disagrees with mask");
+    check(depth(f.oval[0])==depth(sample.oval[0]),"jaw refinement moved forehead");
+    auto regions=RegionBuilder{}.build({scene,1},localSkin(w,h,pixels,{f}),{f});
+    auto inside=location(0,49),outside=location(0,55);
+    check(regions.at(unsigned(inside.x),unsigned(inside.y)).skin>.15f &&
+          !regions.at(unsigned(outside.x),unsigned(outside.y)).skin,"chin skin or background");
+    check(std::abs(depth(fit(2,false).oval[18])-depth(f.oval[18]))<.01f,"mesh toggle changed jaw");
+    paint(200);
+    check(depth(fit(3).oval[18])<46.1f,"continued onto a skin-colored neck");
+    paint(54,true);
+    check(depth(fit(4).oval[18])<49,"crossed a foreground obstruction");
+    paint(46);
+    check(depth(fit(5).oval[18])<46.5f,"already aligned contour expanded");
+
+    // A shaded chin against the neck. Each individual step is below the
+    // hard-edge threshold. The visible boundary moves while the model lags.
+    auto shade=[&](float boundary) {
+        for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+            float r=std::hypot(x+.5f-130,y+.5f-72);
+            int value=int(60+32*std::clamp(.5f+(boundary-r)*.25f,0.f,1.f));
+            auto p=&pixels[3*(y*w+x)];
+            p[0]=static_cast<unsigned char>(value+23);
+            p[1]=p[2]=static_cast<unsigned char>(value);
+        }
+    };
+    for (int frame=6;frame<=9;++frame) {
+        float boundary=frame==9?47.5f:41.f+frame;
+        shade(boundary);
+        auto result=fit(frame);
+        check(std::abs(depth(result.oval[18])-boundary)<1.1f,"missed a soft moving chin edge");
+    }
+    // A continuous lighting ramp with no localized edge is not a new jaw.
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+        float r=std::hypot(x+.5f-130,y+.5f-72);
+        auto p=&pixels[3*(y*w+x)];
+        p[1]=p[2]=static_cast<unsigned char>(std::clamp(95+6*(46-r),40.f,180.f));
+        p[0]=p[1]+20;
+    }
+    check(std::abs(depth(fit(10).oval[18])-radius)<.01f,"lighting gradient displaced chin");
+
+    // Only one lower cheek is hidden by a dark lock. The outer row must
+    // not pass through the inner row of the mesh when the fit contracts.
+    auto side=[&](Point p){return (p.x-130)*u.x+(p.y-72)*u.y;};
+    sample.landmarks[123]=location(-42,0);
+    sample.landmarks[61]=location(-17,12);
+    sample.protect={{location(-25,-13),location(-10,-15),location(-12,-7)},
+                    {location(25,-13),location(10,-15),location(12,-7)},
+                    {sample.landmarks[61],location(0,10),location(16,13)}};
+    paint(radius);
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+        if (side({x+.5f,y+.5f})>=-36.f) continue;
+        auto p=&pixels[3*(y*w+x)];
+        p[0]=35; p[1]=26; p[2]=25;
+    }
+    tracker.reset();
+    auto contracted=fit(11);
+    check(std::abs(side(contracted.oval[26])+36)<2,"jaw remained over hair");
+    check(side(contracted.landmarks[123])>side(contracted.oval[27]) &&
+          side(contracted.landmarks[123])<-28,"inner cheek folded through jaw");
+    check(std::abs(side(contracted.oval[10])-side(sample.oval[10]))<.8f &&
+          std::abs(side(contracted.landmarks[61])+17)<.01f,"cheek correction moved opposite jaw or lip");
+    check(std::abs(side(fit(12,false).oval[26])-side(contracted.oval[26]))<.1f,
+          "hidden mesh changed inward fitting");
+    // Remove two adjacent bundles on the same side. Use a new tracker
+    // so the only support comes from the current image, not held offsets.
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+        Point p{x+.5f,y+.5f};
+        if (side(p)>-18 || depth(p)<-side(p)*.08f || depth(p)>-side(p)*.46f) continue;
+        auto q=&pixels[3*(y*w+x)];
+        q[0]=q[1]=q[2]=42;
+    }
+    tracker.reset();
+    auto bridged=fit(13);
+    check(std::abs(side(bridged.oval[25])+36)<3 && std::abs(side(bridged.oval[26])+36)<3,
+          "two weak samples caused a jump across the lock");
+    paint(200);
+    check(std::abs(side(fit(14).oval[26])-side(sample.oval[26]))<.01f,"carried vanished hair onto cheek");
+}
+
+void checkProfile(float angle,float sign) {
+    const Point u{std::cos(angle),std::sin(angle)},v{-u.y,u.x};
+    auto location=[&](float x,float y) {return Point{130+sign*x*u.x+y*v.x,72+sign*x*u.y+y*v.y};};
+    auto side=[&](Point p){return sign*((p.x-130)*u.x+(p.y-72)*u.y);};
+    auto depth=[&](Point p){return (p.x-130)*v.x+(p.y-72)*v.y;};
+    Face sample{};
+    sample.leftEye=location(sign>0?-3.f:25.f,-18);
+    sample.rightEye=location(sign>0?25.f:-3.f,-18);
+    sample.nose=location(31,-3);
+    sample.leftJaw=location(-26*sign,12);
+    sample.rightJaw=location(26*sign,12);
+    sample.protect={{location(-12,-22),location(28,-20),location(-6,-13)},
+                    {location(7,11),location(33,12),location(24,20)},
+                    {location(24,-4),sample.nose,location(25,1)}};
+    sample.landmarks.assign(meshPoints,sample.nose);
+    sample.landmarks[291]=sample.protect[1][1];
+    // These can project onto the same pixel. Only the inner cheek row
+    // belongs to the moving silhouette, not the inside of the smile.
+    const int inner=sign>0?401:177;
+    sample.landmarks[13]=sample.landmarks[inner]=location(27,1);
+    for (unsigned i=0;i<36;++i) {
+        float a=i*3.14159265f/18;
+        float x=sign*std::sin(a);
+        // On a turned head the projected far jaw can lie behind the lip.
+        auto p=location(x*(x>0?28.f:45.f),-45*std::cos(a));
+        sample.oval.push_back(p);
+        sample.landmarks[ovalIds[i]]=p;
+    }
+    std::vector<unsigned char> rgb(w*h*3);
+    auto paint=[&](bool boundary,bool crease,int shadow=78) {
+        for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+            Point p{x+.5f,y+.5f};
+            float r=std::hypot(side(p)/45,depth(p)/55);
+            int value=110;
+            if (boundary && r>=1) value=crease?(r<1.06f?shadow:107):25;
+            auto q=&rgb[(y*w+x)*3];
+            q[0]=static_cast<unsigned char>(value+30);
+            q[1]=q[2]=static_cast<unsigned char>(value);
+        }
+    };
+    auto farSide=sign>0?9:27;
+    JawOffsets offsets{};
+    auto fit=[&](bool mesh=true) {
+        Face f=sample;
+        if (!mesh) f.landmarks.clear();
+        refineJaw(f,w,h,rgb,28,offsets);
+        return f;
+    };
+    paint(true,false);
+    auto f=fit();
+    check(std::abs(side(f.oval[farSide])-45)<2.5f,"foreshortened cheek behind mouth");
+    check(std::abs(depth(f.oval[18])-55)<2.5f,"foreshortened chin ended early");
+    check(std::abs(side(f.landmarks[291])-33)<.01f && std::abs(side(f.landmarks[1])-31)<.01f,
+          "profile dragged lip or nose");
+    check(std::abs(side(f.landmarks[13])-27)<.01f && side(f.landmarks[inner])>30 &&
+          side(f.landmarks[inner])<side(f.oval[farSide]),"profile projected cheek dragged inner mouth");
+    check(side(f.landmarks[ovalIds[farSide]])==side(f.oval[farSide]) &&
+          std::abs(side(fit(false).oval[farSide])-side(f.oval[farSide]))<.15f,"mesh and profile mask diverged");
+    // In a steep profile, the forehead and chin can both project
+    // farther towards the nose than the model's far cheek.
+    auto original=sample.oval;
+    sample.oval[0]=location(30,-45);
+    sample.oval[18]=location(30,45);
+    offsets={};
+    check(std::abs(side(fit().oval[farSide])-45)<2.5f,"projected face midpoint hid far cheek");
+    sample.oval=original;
+    offsets={};
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+        float s=side({x+.5f,y+.5f});
+        if (s>=34 && s<=40) std::fill_n(&rgb[(w*y+x)*3],3,static_cast<unsigned char>(19));
+    }
+    check(side(fit().oval[farSide])<=35,"far contour crossed a dark occluder");
+    paint(true,false);
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+        Point p{x+.5f,y+.5f};
+        if (side(p)>37 && std::hypot(side(p)/45,depth(p)/55)<1)
+            std::fill_n(&rgb[(w*y+x)*3],3,static_cast<unsigned char>(151));
+    }
+    offsets={};
+    check(std::abs(side(fit().oval[farSide])-45)<2.5f,"highlight erased the far cheek");
+    paint(true,true);
+    check(std::abs(depth(fit().oval[18])-55)<2.5f,"missed the chin crease against the neck");
+    auto follow=[&]() {
+        Face f=sample;
+        f.motion=Point{.5f,0};
+        refineJaw(f,w,h,rgb,28,offsets,true);
+        return f;
+    };
+    paint(true,true,98);
+    check(depth(follow().oval[18])>51,"small exposure change dropped a confirmed chin");
+    paint(false,false);
+    auto flat=follow();
+    check(std::abs(depth(flat.oval[18])-45)<.01f && std::abs(side(flat.oval[farSide])-28)<.01f,
+          "extrapolated a profile into uniform skin");
+}
+
+void checkMotion() {
+    // A translated texture with a noisy fit, followed by a real expression
+    // change. The moving image is the reference, not the previous screen x.
+    FaceTracker tracker;
+    RegionBuilder builder;
+    auto observe=[&](unsigned frame,float pan,float error,bool expression=false,bool profile=false,bool mesh=true) {
+        std::vector<unsigned char> rgb(3*w*h);
+        for (int y=0;y<int(h);++y) for (int x=0;x<int(w);++x) {
+            int v=100+int(15*std::sin(.44*(x-pan)+.2*y)+13*std::sin(.51*y-.17*(x-pan)));
+            if (profile && expression && y>=85 && y<=105 && x-pan>=47 && x-pan<=83) v+=35;
+            for (int c=0;c<3;++c) rgb[(y*w+x)*3+c]=static_cast<unsigned char>(v+c);
+        }
+        auto f=face(float(pan)+error);
+        if (profile) {
+            f.nose.x+=26;
+            f.oval[4].y+=error;
+        }
+        f.landmarks.assign(meshPoints,f.nose);
+        f.landmarks[152]=f.oval[4];
+        f.landmarks[17]=f.protect[2][2];
+        if (expression) f.landmarks[17].y=f.protect[2][2].y+=8;
+        if (!mesh) f.landmarks.clear();
+        std::vector<Face> now{f};
+        tracker.match({scene,frame},w,h,rgb,now);
+        auto& result=now.front();
+        check(!mesh || (result.landmarks[152].x==result.oval[4].x &&
+              result.landmarks[17].y==result.protect[2][2].y),"stabilized mesh disagreed with mask");
+        auto map=builder.build({scene,frame},skin(),now);
+        if (frame==2) check(map.at(48+unsigned(pan),52).kind<0,"confirmed pan disabled eye adjustment");
+        return result;
+    };
+    auto first=observe(1,0,0);
+    auto moved=observe(2,8,1.4f);
+    check(first.track==moved.track && std::abs(moved.nose.x-73)<.7f,
+          "detector jitter followed a confirmed pan");
+    auto changed=observe(3,10,-1,true);
+    check(changed.landmarks[17].y>104.5f,"expression was held by old landmarks");
+    auto gap=observe(5,10,-1);
+    check(gap.track!=changed.track && gap.nose.x==74,"tracked geometry crossed frame gap");
+
+    tracker.reset();
+    auto profile=observe(6,0,0,false,true);
+    auto pan=observe(7,3,8,false,true);
+    check(profile.track==pan.track && std::abs(pan.nose.x-94)<.5f &&
+          std::abs(pan.oval[4].y-132)<.5f,"profile changed shape during rigid translation");
+    auto smile=observe(8,5,0,true,true);
+    check(smile.track==profile.track && smile.landmarks[17].y>104.5f,
+          "rigid profile fit suppressed a new expression");
+    auto later=observe(10,6,6,false,true);
+    check(later.track!=profile.track && later.oval[4].y==138,"rigid profile crossed a frame gap");
+    auto hidden=observe(11,7,0,false,true,false);
+    auto shown=observe(12,8,1,false,true);
+    check(hidden.track==shown.track && shown.landmarks[152].y==shown.oval[4].y,
+          "enabling profile mesh reused a partial fit");
+    tracker.reset();
+    observe(13,0,0,false,true);
+    for (unsigned i=1;i<=6;++i) {
+        auto slow=observe(13+i,.5f*i,i%2?2.f:0.f,false,true);
+        check(slow.motion && std::abs(slow.motion->x-.5f)<.2f && std::abs(slow.motion->y)<.2f,
+              "half-pixel profile motion snapped to an integer");
+    }
+}
+
+void checkHairAndShade() {
+    std::vector<unsigned char> rgb(3*w*h);
+    auto paint=[&](int x,int y,int r,int g,int b) {
+        auto i=3*(y*w+x);
+        rgb[i]=static_cast<unsigned char>(r);
+        rgb[i+1]=static_cast<unsigned char>(g);
+        rgb[i+2]=static_cast<unsigned char>(b);
+    };
+    for (int y=0;y<int(h);++y) for (int x=0;x<int(w);++x) paint(x,y,100,78,81);
+    // A dark brown lock passing just below the eye and across the inner cheek.
+    for (int y=57;y<88;++y) for (int x=40;x<=44;++x) paint(x,y,52,39,41);
+    // A slightly desaturated block in otherwise continuous cheek skin.
+    for (int y=68;y<72;++y) for (int x=71;x<75;++x) paint(x,y,88,78,84);
+    auto f=face();
+    auto r=RegionBuilder{}.build({scene,1},localSkin(w,h,rgb,{f}),{f});
+    check(r.at(42,60).skin<.03f && r.at(42,72).skin<.03f,"eye anchor or inner cheek painted a lock");
+    check(r.at(72,70).skin>.75f && r.at(55,70).skin>.9f,"compression block cut a hole in skin");
+    check(r.at(48,52).kind<0 && !r.at(48,52).skin,"eye protection disabled geometry");
+
+    // Smooth falloff into shadow at both mandibular angles. A dark lock
+    // just outside the visible cheek has similar relative chromaticity.
+    for (int y=60;y<=100;++y) for (int x=10;x<=120;++x) {
+        int side=std::abs(x-65);
+        int v=side>=43 ? 29 : 92-std::max(0,side-27)*2;
+        paint(x,y,v*13/10,v,v*103/100);
+    }
+    auto shaded=RegionBuilder{}.build({scene,1},localSkin(w,h,rgb,{f}),{f});
+    for (unsigned x:{26u,104u})
+        check(shaded.at(x,80).skin>.73f,"feather erased softly shaded outer cheek");
+    for (unsigned x:{21u,109u})
+        check(!shaded.at(x,80).skin,"expanded cheek crossed into hair");
+    check(!shaded.at(48,52).skin && !shaded.at(58,90).skin,"cheek fill reached an eye or lip");
+    for (int y=67;y<=94;++y) for (int x=30;x<=32;++x) paint(x,y,81,62,64);
+    auto lock=RegionBuilder{}.build({scene,1},localSkin(w,h,rgb,{f}),{f});
+    check(lock.at(31,75).skin<.12f,"a narrow dark ridge was mistaken for cheek shading");
+}
+}
+int main() {
+    try {
+        checkMotion();
+        for (float angle:{0.f,.45f,1.57f,-1.57f})
+            for (float sign:{-1.f,1.f}) checkProfile(angle,sign);
+        checkHairAndShade();
+        for (float angle:{0.f,.65f,1.57f,-1.57f,2.55f}) checkJaw(angle);
+        auto m=skin();
+        RegionBuilder builder;
+        auto r = builder.build({scene,1},m,{face()});
+        auto hint=builder.searchCenter({scene,2},w,h);
+        check(hint && hint->x==65 && hint->y==52 &&
+              !builder.searchCenter({scene,3},w,h) &&
+              !builder.searchCenter({{1,2},2},w,h) &&
+              !builder.searchCenter({scene,2},w+1,h),"stale search centre across a discontinuity");
+        check(r.at(55,70).skin > .8f, "cheek missing");
+        check(r.at(210,130).skin < -.8f, "no separate body region");
+        check(!r.at(50,73).skin && !r.at(44,52).skin && !r.at(65,90).skin, "accessory, eye or lip altered");
+        check(!r.at(148,65).skin && !r.at(148,65).kind, "skin-like background altered");
+        check(r.at(48,52).kind < 0 && r.at(48,52).dx<0, "eye enlargement must sample inward");
+        check(r.at(28,87).kind>0 && r.at(28,87).dx<0 && r.at(102,87).dx>0, "jaw direction");
+        // Measured on a face with 42 pixels between the eye centres.
+        check(-r.at(48,52).dx*w > 1.2f && -r.at(48,52).dx*w < 1.5f, "eye adjustment range");
+        check(-r.at(28,87).dx*w > 3.7f && r.at(102,87).dx*w > 3.7f, "jaw adjustment range");
+        check(!r.at(65,90).kind, "mouth warped");
+        for (auto t : r.pixels)
+            check(std::abs(t.dx)<=.035f && std::abs(t.dy)<=.035f, "deformation exceeded limit");
+        auto empty=builder.build({scene,2},m,{});
+        check(!builder.searchCenter({scene,3},w,h),"empty frame retained search centre");
+        check(!empty.at(55,70).skin && !empty.at(48,52).kind, "no-face fallback tinted image");
+        auto withMesh=[](float offset) {
+            auto f=face(offset);
+            f.landmarks.assign(meshPoints,f.nose);
+            return f;
+        };
+        auto pair=builder.build({scene,3},m,{withMesh(0),withMesh(124)});
+        check(pair.meshes.size()==2 && pair.meshes[1][1].x-pair.meshes[0][1].x==124,
+              "multi-face mesh ownership");
+        check(!builder.searchCenter({scene,4},w,h),"ambiguous multi-face hint");
+        check(pair.at(55,70).skin > .8f && pair.at(179,70).skin > .8f, "second face lost");
+        auto crowded=builder.build({scene,4},m,{withMesh(0),withMesh(32)});
+        check(crowded.meshes.empty(),"ambiguous faces left a mesh");
+        FaceTracker tracking;
+        std::vector<unsigned char> sampleRgb(w*h*3,100);
+        std::vector<Face> tracked{withMesh(0),withMesh(124)};
+        tracking.match({scene,1},w,h,sampleRgb,tracked);
+        const int id=tracked[0].track;
+        check(id>0 && tracked[1].track!=id,"non-unique face tracks");
+        tracked={withMesh(122),withMesh(3)};
+        tracking.match({scene,2},w,h,sampleRgb,tracked);
+        check(tracked[1].track==id && tracked[0].track!=id,"tracking depended on detector order");
+        Edits edits{};
+        edits.target=id;
+        edits.count=1;
+        edits.ops[0]={Tool::Move,1,.12f,0,.5f,1};
+        check(edits.valid(),"valid local stroke rejected");
+        auto sculpt=RegionBuilder{}.build({scene,1},m,tracked,edits);
+        check(sculpt.at(68,74).dx<-.008f && !sculpt.at(187,74).dx && !sculpt.at(2,2).dx,
+              "local warp crossed target");
+        edits.ops[0].tool=Tool::Protect;
+        auto protectedFace=RegionBuilder{}.build({scene,1},m,tracked,edits);
+        check(protectedFace.at(68,74).skin<.03f && protectedFace.at(187,74).skin>.8f,
+              "manual skin exclusion crossed faces");
+        edits.ops[1]=edits.ops[0];
+        edits.ops[1].tool=Tool::Restore;
+        edits.count=2;
+        auto restored=RegionBuilder{}.build({scene,1},m,tracked,edits);
+        check(restored.at(68,74).skin>.9f && !restored.at(68,90).skin,"restore exceeded skin bounds");
+        edits.count=1;
+        edits.ops[0].tool=Tool::Expand;
+        auto expanded=RegionBuilder{}.build({scene,1},m,tracked,edits);
+        edits.ops[0].tool=Tool::Contract;
+        auto contracted=RegionBuilder{}.build({scene,1},m,tracked,edits);
+        check(expanded.at(75,74).dx<0 && contracted.at(75,74).dx>0,"opposite radial tools");
+        edits.ops[0].tool=Tool::Correct;
+        correctLandmarks(tracked[1],edits);
+        check(tracked[1].nose.x>72 && tracked[1].leftEye.x==47,"landmark correction moved distant feature");
+        std::fill(sampleRgb.begin(),sampleRgb.end(),static_cast<unsigned char>(220));
+        tracking.match({scene,3},w,h,sampleRgb,tracked);
+        check(tracked[1].track!=id,"same-position cut retained edits");
+        auto next=tracked[0].track;
+        std::vector<Face> missing;
+        tracking.match({scene,4},w,h,sampleRgb,missing);
+        tracking.match({scene,5},w,h,sampleRgb,tracked);
+        check(tracked[0].track!=next,"lost track revived");
+        edits.ops[0].dx=std::numeric_limits<float>::quiet_NaN();
+        check(!edits.valid(),"non-finite manual edits accepted");
+        check(!crowded.at(48,52).kind && !crowded.at(80,52).kind, "overlap warped");
+        auto profile=face(); profile.nose.x=89;
+        check(!builder.build({scene,5},m,{profile}).at(48,52).kind, "profile warped");
+        auto turns=[&](float yaw) {
+            auto f=face();
+            f.nose.x+=yaw*42;
+            return RegionBuilder{}.build({scene,1},m,{f});
+        };
+        auto angled=turns(-.26f);
+        check(-angled.at(48,52).dx*w>.75f && -angled.at(48,52).dx < -r.at(48,52).dx &&
+              angled.at(102,87).dx*w>2.f, "moderate turn lost the eye or jaw");
+        check(std::abs(turns(.239f).at(48,52).dx-turns(.241f).at(48,52).dx)*w < .06f &&
+              turns(.34f).at(102,87).dx < turns(.26f).at(102,87).dx &&
+              !turns(.43f).at(48,52).kind, "pose gating not gradual or unsafe on a profile");
+        auto cropped=face();
+        cropped.oval[1].y=-5;
+        check(RegionBuilder{}.build({scene,1},m,{cropped}).at(55,70).skin>.8f,"clipped forehead lost face");
+        cropped.oval[1].y=-200;
+        check(!RegionBuilder{}.build({scene,1},m,{cropped}).at(55,70).skin,"unbounded oval accepted");
+        auto invalid=face(); invalid.leftEye.x=std::numeric_limits<float>::quiet_NaN();
+        check(!builder.build({scene,6},m,{invalid}).at(55,70).skin, "invalid landmark");
+        auto tiny=face(); tiny.rightEye.x=50;
+        check(!builder.build({scene,7},m,{tiny}).at(55,70).skin, "small face");
+        auto distant=RegionBuilder{}.build({scene,1},m,{transform(.26f,0)});
+        check(distant.at(130,66).skin>.5f &&
+              std::none_of(distant.pixels.begin(),distant.pixels.end(),[](auto p){return p.kind!=0;}),
+              "distant face needs skin protection without unreliable warp");
+        auto tilted=RegionBuilder{}.build({scene,1},m,{transform(.65f,-1.02f)});
+        check(std::any_of(tilted.pixels.begin(),tilted.pixels.end(),[](auto p){return p.dx && p.kind<0;}) &&
+              std::any_of(tilted.pixels.begin(),tilted.pixels.end(),[](auto p){return p.dy && p.kind>0;}),
+              "safe tilt lost landmark-aligned geometry");
+        auto occluded=m;
+        std::fill(occluded.face.begin(),occluded.face.end(),.46f);
+        check(!builder.build({scene,8},occluded,{face()}).at(48,52).kind, "weak segmentation");
+        builder.build({scene,9},m,{face()});
+        auto jump=builder.build({scene,10},m,{face(18)});
+        check(!jump.at(66,52).kind, "jumping landmarks warped");
+        auto cut=builder.build({{1,2},1},m,{face()});
+        check(cut.at(48,52).kind<0, "old epoch affected new scene");
+        std::vector<unsigned char> rgb(w*h*3);
+        for (unsigned i=0;i<w*h;++i) {
+            rgb[i*3]=177; rgb[i*3+1]=125; rgb[i*3+2]=104;
+        }
+        auto local=localSkin(w,h,rgb,{face()});
+        auto occlusion=rgb;
+        for (unsigned y=12;y<37;++y) for (unsigned x=35;x<94;++x) {
+            auto i=(y*w+x)*3;
+            // Same chromaticity as the cheek, too dark to be bare forehead.
+            occlusion[i]=92; occlusion[i+1]=65; occlusion[i+2]=54;
+        }
+        auto hair=RegionBuilder{}.build({scene,1},localSkin(w,h,occlusion,{face()}),{face()});
+        check(hair.at(65,26).skin<.05f && hair.at(55,70).skin>.9f,
+              "dark fringe misclassified as skin");
+        auto dark=rgb;
+        for (auto& value:dark) value/=2;
+        auto lowLight=RegionBuilder{}.build({scene,1},localSkin(w,h,dark,{face()}),{face()});
+        check(lowLight.at(65,26).skin>.9f && lowLight.at(55,70).skin>.9f,
+              "uniformly dark face mistaken for hair");
+        auto limited=builder.build({scene,12},local,{face()});
+        check(limited.at(55,70).skin>.8f && !limited.at(123,70).skin &&
+            !limited.at(44,52).skin && !limited.at(65,90).skin, "local segmentation leaked");
+        // One desaturated compression sample should not punch a hole with
+        // an additional feather halo around it. A genuine occluder must stay clear.
+        auto dim=rgb;
+        for (unsigned i=0;i<w*h;++i) {
+            dim[i*3]=94; dim[i*3+1]=76; dim[i*3+2]=79;
+        }
+        const auto fleck=(70*w+55)*3;
+        dim[fleck]=87; dim[fleck+2]=84;
+        auto shade=RegionBuilder{}.build({scene,1},localSkin(w,h,dim,{face()}),{face()});
+        check(shade.at(55,70).skin>.8f && shade.at(56,70).skin>.8f, "chroma fleck broke dim cheek");
+        dim[fleck]=dim[fleck+1]=dim[fleck+2]=13;
+        check(!RegionBuilder{}.build({scene,1},localSkin(w,h,dim,{face()}),{face()}).at(55,70).skin,
+              "dark occluder filled");
+        for (unsigned y=67;y<80;++y) for (unsigned x=49;x<61;++x) {
+            auto index=(y*w+x)*3;
+            rgb[index]=30; rgb[index+1]=50; rgb[index+2]=200;
+        }
+        auto accessory=builder.build({scene,13},localSkin(w,h,rgb,{face()}),{face()});
+        check(!accessory.at(55,70).skin,"local segmentation tinted accessory");
+        for (unsigned y=34;y<67;++y) for (unsigned x=26;x<62;++x) {
+            auto index=(y*w+x)*3;
+            rgb[index]=8; rgb[index+1]=10; rgb[index+2]=11;
+        }
+        auto cover=builder.build({scene,14},localSkin(w,h,rgb,{face()}),{face()});
+        check(!cover.at(48,52).kind && !cover.at(102,87).kind,"covered eye still warped face");
+        std::fill(rgb.begin(),rgb.end(),static_cast<unsigned char>(128));
+        auto gray=builder.build({scene,15},localSkin(w,h,rgb,{face()}),{face()});
+        check(!gray.at(55,70).skin && !gray.at(48,52).kind,"no credible facial samples");
+        std::cout << "Face, protection, overlap, pose, confidence and temporal gates passed\n";
+        return 0;
+    } catch (const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
+}

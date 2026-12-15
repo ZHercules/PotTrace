@@ -1,0 +1,326 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+
+namespace PotTrace.BeautyPreview;
+
+// Only the dedicated 1.7.22859.0 INI fixture uses these command IDs.
+// The main application and installer must never issue these commands.
+internal sealed class TestPlayer
+{
+    private const int Clear = 37500, Enable = 37502, TogglePassThrough = 37503, Reload = 10289;
+    private const uint Command = 0x111, Query = 0x400, SetRedraw = 11;
+    private readonly Process process;
+    private readonly nint main;
+    private readonly string directory, connectionString;
+    private readonly OwnedShader? shader;
+    public bool Installed { get; }
+    public bool SupportsBody { get; }
+    private readonly string models;
+    private FacePreview? face;
+    private bool paused;
+    public bool SupportsFace { get; }
+    public bool SupportsPerson => SupportsFace && File.Exists(Path.Combine(models, "face_recognition_sface_2021dec.onnx"));
+    public int PersonState => face?.PersonState ?? 0;
+    public string? FaceFeedback => bound.HasValue ? face?.Feedback : null;
+    public HitFrame? Frame => bound.HasValue ? face?.ReadFrame() : null;
+    public void PrepareFace()
+    {
+        if (!SupportsFace) throw new InvalidOperationException("未安装精准面部组件");
+        face ??= new FacePreview(process, main, models);
+    }
+    private (string Title, string Session, long Duration, nint Surface)? bound;
+    public bool Exited => process.HasExited;
+    public nint Main => main;
+    public string Statistics { get; }
+
+    private static string Verified(string path, string hash)
+    {
+        if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) throw new IOException("组件文件路径异常");
+        using var file = File.OpenRead(path);
+        if (Convert.ToHexString(SHA256.HashData(file)) != hash) throw new IOException("组件文件版本不匹配");
+        return path;
+    }
+
+    public TestPlayer(string folder, int? startupPid = null, bool installed = false)
+    {
+        Installed = installed;
+        folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        var ini = Path.Combine(folder, "PotPlayerMini64.ini");
+        var plugin = Path.Combine(folder, "Extension", "Playback", "Statistics");
+        using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(plugin, "pottrace-install.json")));
+        var state = manifest.RootElement;
+        var data = state.GetProperty("DataRoot").GetString() ?? throw new InvalidDataException();
+        Statistics = state.GetProperty("Shortcut").GetString() ?? throw new InvalidDataException();
+        if (installed)
+        {
+            var version = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+            var components = state.GetProperty("Components").EnumerateArray().Select(v => v.GetString()).ToArray();
+            if (state.GetProperty("Product").GetString() != "Studio" || !components.Contains("Beauty") ||
+                !version.Equals(state.GetProperty("ActiveDirectory").GetString(), StringComparison.OrdinalIgnoreCase) ||
+                !folder.Equals(state.GetProperty("Player").GetString(), StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(ini) || !File.Exists(Path.Combine(folder, "PotTraceFace.addon64")))
+                throw new InvalidOperationException("请用组件管理器修复本播放器的 Studio 安装");
+            models = Path.Combine(version, "models");
+            SupportsFace = components.Contains("Face");
+            SupportsBody = components.Contains("Body");
+        }
+        else
+        {
+            var test = new DirectoryInfo(AppContext.BaseDirectory).Parent!;
+            var root = test.Parent!;
+            var copy = new DirectoryInfo(folder);
+            if (root.Name != "out" || !test.Name.StartsWith("beauty-", StringComparison.Ordinal) ||
+                copy.Parent?.Parent?.FullName != root.FullName ||
+                !copy.Parent.Name.StartsWith("installed-collector-", StringComparison.Ordinal) ||
+                new[] { test, root, copy, copy.Parent }.Any(d => d.Attributes.HasFlag(FileAttributes.ReparsePoint)) ||
+                !File.ReadLines(ini).Contains("[PotTraceFixture]") ||
+                !File.ReadLines(Path.Combine(plugin, "pottrace-bridge.ini")).Any(line => line.StartsWith("Channel=beauty22859-")) ||
+                data != Path.Combine(test.FullName, "Data") ||
+                Statistics != Path.Combine(test.FullName, "Programs", "PotTrace", "播放统计.lnk"))
+                throw new InvalidOperationException("未找到配套的测试统计配置");
+            models = Path.Combine(root.Parent!.FullName, ".tools", "beauty-runtime");
+            SupportsFace = File.Exists(Path.Combine(folder, "PotTraceFace.addon64"));
+            SupportsBody = true;
+        }
+        SupportsFace &= File.Exists(Path.Combine(plugin, "ReShade64.dll")) &&
+            File.Exists(Path.Combine(AppContext.BaseDirectory, "PotTrace.FaceHost.exe")) &&
+            File.Exists(Path.Combine(models, "face_landmarker.task"));
+        SupportsBody &= SupportsFace && File.Exists(Path.Combine(models, "pose_landmarker_lite.task"));
+        connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(data, "pottrace.db"), Mode = SqliteOpenMode.ReadOnly, DefaultTimeout = 1
+        }.ToString();
+
+        var exe = Verified(Path.Combine(folder, "PotPlayerMini64.exe"),
+            "6F0F63BEE95D6715E0656F8B0BCBCCE0CC3B27F03F012C8B8C4C34557A2E1CB7");
+        Verified(Path.Combine(folder, "PotPlayer64.dll"),
+            "A8DB6C0503449A5E83C3F053AA1E1671A23C06C33A1F36A5EC4E92CDE6D23D12");
+        var players = Process.GetProcessesByName("PotPlayerMini64").Where(p =>
+            string.Equals(p.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (players.Length != 1) throw new InvalidOperationException("请先打开一个 1.7.22859.0 播放器");
+        process = players[0];
+        if (startupPid.HasValue)
+        {
+            if (process.Id != startupPid) throw new InvalidOperationException("播放器已更换");
+            var deadline = Environment.TickCount64 + 10000;
+            while (!process.HasExited && Environment.TickCount64 < deadline)
+            {
+                process.Refresh();
+                if (process.MainWindowHandle != 0 && Class(process.MainWindowHandle) == "PotPlayer64") break;
+                Thread.Sleep(60);
+            }
+        }
+        main = process.MainWindowHandle;
+        CheckOwner(main);
+        if (Class(main) != "PotPlayer64") throw new InvalidOperationException("未找到测试主窗口");
+        directory = Path.Combine(folder, "PxShader");
+        if (installed) return;
+        CheckPair();
+        var path = Verified(Path.Combine(directory, "PotTraceCalibration.txt"),
+            "5694ED1957247B484971402D524D8110DB285D1BC72A023FDACE462247B30EA8");
+        shader = new(path, File.ReadAllText(path));
+    }
+
+    private void CheckPair()
+    {
+        if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint) ||
+            Directory.GetFiles(directory, "*.txt").Length != 2)
+            throw new InvalidOperationException("测试着色器列表发生变化");
+        Verified(Path.Combine(directory, "PotTraceCalibrationB.txt"),
+            "BDD42462F4690F64C35BABD177F8A15BD31F020E2177D50FEA0C227ADD43E00D");
+    }
+
+    private string Session(string title)
+    {
+        using var connection = new SqliteConnection(connectionString);
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT Id, json_extract(Payload,'$.SourcePath') FROM Session
+            WHERE json_extract(Payload,'$.EndedUtc') IS NULL LIMIT 2
+            """;
+        using var reader = command.ExecuteReader();
+        if (!reader.Read()) throw new InvalidOperationException("请先打开影片并等待统计连接");
+        var session = reader.GetString(0);
+        var name = Path.GetFileName(reader.GetString(1));
+        if (name.Length == 0 || !title.Contains(name, StringComparison.OrdinalIgnoreCase) || reader.Read())
+            throw new InvalidOperationException("无法唯一确认当前影片");
+        return session;
+    }
+
+    private void CheckOwner(nint window)
+    {
+        if (Exited || GetWindowThreadProcessId(window, out var owner) == 0 || owner != process.Id)
+            throw new InvalidOperationException("播放器已断开");
+    }
+
+    private long Send(nint window, uint message, int value)
+    {
+        CheckOwner(window);
+        if (SendMessageTimeoutW(window, message, value, 0, 3, 400, out var result) == 0)
+            throw new TimeoutException("播放器响应超时");
+        return result;
+    }
+
+    private static string Class(nint hwnd)
+    {
+        var buffer = new StringBuilder(256);
+        GetClassNameW(hwnd, buffer, buffer.Capacity);
+        return buffer.ToString();
+    }
+
+    private nint Surface()
+    {
+        var matches = new List<nint>();
+        EnumChildWindows(main, (child, _) =>
+        {
+            var parent = GetParent(child);
+            if (IsWindowVisible(child) && Class(child).StartsWith("Afx:", StringComparison.Ordinal) &&
+                (parent == main || (GetParent(parent) == main && Class(parent) == "AfxWnd140su")) &&
+                GetClientRect(child, out var rect) && rect.Right >= 160 && rect.Bottom >= 90)
+                matches.Add(child);
+            return true;
+        }, 0);
+        if (matches.Count != 1) throw new InvalidOperationException("无法唯一确认视频窗口");
+        CheckOwner(matches[0]);
+        return matches[0];
+    }
+
+    public void Check(bool refresh = true)
+    {
+        var state = Send(main, Query, 0x5006);
+        if (IsIconic(main) || !IsWindowVisible(main) || state is not (1 or 2))
+            throw new InvalidOperationException("请保持影片可见");
+        paused = state == 1;
+        var duration = Send(main, Query, 0x5002);
+        var title = new StringBuilder(1024);
+        GetWindowTextW(main, title, title.Capacity);
+        var current = (title.ToString(), Session(title.ToString()), duration, Surface());
+        if (duration <= 0 || (bound != null && bound != current))
+            throw new InvalidOperationException("影片或视频窗口已变化");
+        bound = current;
+        if (refresh && face != null)
+        {
+            face.Pulse(paused);
+            if (paused && face.Retry) Repaint(current.Item4);
+        }
+    }
+
+    private void Repaint(nint surface)
+    {
+        CheckOwner(surface);
+        if (IsChild(main, surface)) RedrawWindow(surface, 0, 0, 0x485);
+    }
+
+    public void Apply(Look? look)
+    {
+        if (look == null) { Reset(true); return; }
+        if (!Installed) CheckPair();
+        if ((bound != null || face != null) && look.Value.Precise != (face is { Basic: false })) Reset();
+        bool first = bound == null;
+        Check(false);
+        var surface = bound!.Value.Surface;
+        if (Installed || look.Value.Precise)
+        {
+            if (look.Value.Precise) PrepareFace();
+            else face ??= new FacePreview(process, main, models, basic: true);
+            if (first)
+            {
+                Check(false);
+                face!.Bind(surface);
+            }
+            face!.Pulse(paused);
+            face.Set(look.Value);
+            if (paused) Repaint(surface);
+            var deadline = Environment.TickCount64 + 180;
+            while (!face.Acknowledged && Environment.TickCount64 < deadline) Thread.Sleep(3);
+            if (!face.Acknowledged) throw new InvalidOperationException("未收到目标视频窗口的渲染回执");
+            return;
+        }
+        shader!.Write(look.Value);
+        if (first)
+        {
+            Send(main, Command, Reload);
+            Send(main, Command, Clear);
+            Send(main, Command, Enable);
+            return;
+        }
+        if (!IsWindowVisible(surface) || !IsChild(main, surface))
+            throw new InvalidOperationException("视频窗口已变化");
+        Redraw.Batch(
+            () => Send(surface, SetRedraw, 0),
+            () => Send(main, Command, TogglePassThrough),
+            () => Resume(surface),
+            () => RedrawWindow(surface, 0, 0, 0x485)); // invalidate, erase, frame and children
+    }
+
+    private void Resume(nint surface)
+    {
+        try { Send(surface, SetRedraw, 1); }
+        catch (TimeoutException)
+        {
+            CheckOwner(surface);
+            PostMessageW(surface, SetRedraw, 1, 0);
+            throw;
+        }
+    }
+
+    public void Reset() => Reset(false);
+
+    private void Reset(bool keepModel)
+    {
+        try
+        {
+            if (face != null)
+            {
+                try
+                {
+                    // As long as precise mode remains selected, clear all
+                    // session data but keep the already prepared model warm.
+                    if (keepModel && !face.Basic) face.Clear();
+                    else
+                    {
+                        var old = face;
+                        face = null;
+                        old.Dispose();
+                    }
+                }
+                finally
+                {
+                    if (bound.HasValue && !Exited) Repaint(bound.Value.Surface);
+                }
+            }
+            else if (!Installed && bound != null && !Exited)
+            {
+                CheckPair();
+                Send(main, Command, Clear);
+            }
+        }
+        finally
+        {
+            bound = null;
+            shader?.Restore();
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+    private delegate bool EnumWindow(nint handle, nint param);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(nint h, EnumWindow callback, nint data);
+    [DllImport("user32.dll")] private static extern nint GetParent(nint h);
+    [DllImport("user32.dll")] private static extern bool IsChild(nint parent, nint h);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint h);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint h);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(nint h, out Rect rect);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint h, out uint owner);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(nint h, StringBuilder text, int count);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(nint h, StringBuilder text, int count);
+    [DllImport("user32.dll")] private static extern nint SendMessageTimeoutW(nint h, uint msg, nint wp, nint lp, uint flags, uint ms, out nint result);
+    [DllImport("user32.dll")] private static extern bool PostMessageW(nint h, uint msg, nint wp, nint lp);
+    [DllImport("user32.dll")] private static extern bool RedrawWindow(nint h, nint rect, nint region, uint flags);
+}
