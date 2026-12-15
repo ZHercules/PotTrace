@@ -1,0 +1,57 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="PotTrace · 组件管理"
+ Width="552" SizeToContent="Height" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+ Background="#202124" Foreground="#E3E5E8" FontFamily="Microsoft YaHei UI" FontSize="14">
+ <Window.Resources>
+  <Style TargetType="CheckBox">
+   <Setter Property="Foreground" Value="#ECF1F5"/><Setter Property="Margin" Value="0,6"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/>
+   <Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="#98A4AE"/></Trigger></Style.Triggers>
+  </Style>
+  <Style TargetType="Button">
+   <Setter Property="Padding" Value="13,7"/><Setter Property="Margin" Value="4,0"/>
+   <Setter Property="Foreground" Value="#DAE8F1"/><Setter Property="Background" Value="#323942"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border CornerRadius="4" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#476279"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.42"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+ </Window.Resources>
+ <StackPanel Margin="24">
+  <TextBlock Name="TitleText" FontSize="21" Foreground="#90DFE9" FontWeight="SemiBold"/>
+  <TextBlock Name="Target" Margin="0,6,0,0" Foreground="#B6C4D1" TextWrapping="Wrap"/>
+  <TextBlock Name="Current" Margin="0,8,0,12" TextWrapping="Wrap"/>
+  <Border Background="#292C30" CornerRadius="6" Padding="16,10">
+   <StackPanel>
+    <CheckBox IsEnabled="False" IsChecked="True" Content="播放统计　·　历史、观看汇总与快捷键"/>
+    <CheckBox Name="Beauty" Content="基础美颜　·　磨皮、提亮、肤色"/>
+    <CheckBox Name="Face" Margin="22,6" Content="精准面部　·　网格、五官、手动精修"/>
+    <CheckBox Name="Body" Margin="44,6" Content="美体　·　小头、瘦身、腿型、磨皮和美白"/>
+    <CheckBox Name="Person" Margin="44,6" Content="人物同步　·　仅在本次影片内记忆手动精修"/>
+   </StackPanel>
+  </Border>
+  <TextBlock Name="Hint" Foreground="#B6C4D1" Margin="0,12,0,8" TextWrapping="Wrap" LineHeight="22"/>
+  <StackPanel Name="ResourcesPanel">
+   <DockPanel>
+    <Button DockPanel.Dock="Right" Name="Browse" Content="选择资源目录"/>
+    <TextBox Name="Assets" Background="#292C30" BorderBrush="#596776" Foreground="#EEF3F5" Padding="6" VerticalContentAlignment="Center"/>
+   </DockPanel>
+   <CheckBox Name="Online" Content="允许按需下载缺少的 AI 资源并校验 SHA-256"/>
+  </StackPanel>
+  <TextBlock Name="Notice" Foreground="#B6C4D1" FontSize="12" TextWrapping="Wrap" LineHeight="19"
+    Text="选用 AI 即同意 MediaPipe 可能向 Google 发送性能和使用指标。影片画面和人物特征在本机处理。"/>
+  <TextBlock Margin="0,10,0,16" Foreground="#B6C4D1" FontSize="12" Text="应用将按勾选结果安装或修复，取消勾选会移除对应功能。保留播放历史。"/>
+  <DockPanel>
+   <Button DockPanel.Dock="Left" Name="Remove" Content="卸载全部"/>
+   <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+    <Button Name="Undo" Content="回退上一版"/>
+    <Button IsCancel="True" Content="取消"/>
+    <Button Name="Apply" Background="#385973" Content="应用更改"/>
+   </StackPanel>
+  </DockPanel>
+ </StackPanel>
+</Window>

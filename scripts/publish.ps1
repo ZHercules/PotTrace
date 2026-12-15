@@ -1,5 +1,8 @@
 ﻿param(
- [string]$Version='0.2.1',
+ [string]$Version='0.3.0',
+ [ValidateSet('Standard','Studio','All')][string]$Product='All',
+ [string]$ReShadeInclude,
+ [string]$OfflineSetup,
  [ValidateSet('Both','Lite','Full')][string]$Edition='Both'
 )
 $ErrorActionPreference='Stop'
@@ -7,15 +10,22 @@ $repo=Split-Path $PSScriptRoot -Parent
 if($Version -notmatch '^\d+\.\d+\.\d+([-a-z0-9.]*)?$'){throw 'Invalid version'}
 $editions=@('Lite','Full') | Where-Object {$Edition -eq 'Both' -or $_ -eq $Edition}
 $base=Join-Path $repo "artifacts\v$Version-win11-x64-potplayer-dev"
-foreach($kind in $editions){
- $path="$base-$($kind.ToLowerInvariant())"
- foreach($output in $path,($path+'.zip'),($path+'.zip.sha256')){
-  if(Test-Path -LiteralPath $output){throw "Package output already exists: $output"}
+$plans=foreach($productName in 'Standard','Studio'){
+ if($Product -ne 'All' -and $Product -ne $productName){continue}
+ foreach($kind in $editions){
+  if($productName -eq 'Studio' -and $kind -eq 'Full' -and !$OfflineSetup){
+   if($Product -eq 'Studio' -and $Edition -eq 'Full'){throw 'Studio Full requires -OfflineSetup'}
+   continue
+  }
+  $path="$base-$($productName.ToLowerInvariant())-$($kind.ToLowerInvariant())"
+  foreach($output in $path,($path+'.zip'),($path+'.zip.sha256')){
+   if(Test-Path -LiteralPath $output){throw "Package output already exists: $output"}
+  }
+  [pscustomobject]@{Path=$path;Kind=$kind;Product=$productName}
  }
 }
 
-function Publish-PotTraceEdition([string]$Kind){
- $package="$base-$($Kind.ToLowerInvariant())"
+function Publish-PotTraceEdition([string]$Kind,[string]$ProductName,[string]$Package){
  $app=Join-Path $package 'app'
  $plugin=Join-Path $package 'plugin'
  $full=$Kind -eq 'Full'
@@ -29,15 +39,51 @@ function Publish-PotTraceEdition([string]$Kind){
  New-Item -ItemType Directory -Path $plugin -Force | Out-Null
  Copy-Item -LiteralPath 'out\collector\Release\PotTrace.Collector.ax','out\native\Release\PotTrace.Bridge.dll','plugin\PlaybackStatistics - PotTrace.as' -Destination $plugin
  Copy-Item -LiteralPath 'out\deps\directshow-baseclasses\LICENSE' -Destination (Join-Path $app 'DirectShow-baseclasses-LICENSE.txt')
- Copy-Item -LiteralPath 'packaging\Install.ps1','packaging\Uninstall.ps1','packaging\QuickSetup.ps1','packaging\CollectorConfig.ps1','packaging\快速安装.cmd','packaging\快速卸载.cmd' -Destination $package
+ Copy-Item -LiteralPath 'packaging\Components.ps1','packaging\Rollback.ps1','packaging\Manager.ps1','packaging\Manager.xaml','packaging\组件管理.cmd','packaging\Install.ps1','packaging\Uninstall.ps1','packaging\QuickSetup.ps1','packaging\CollectorConfig.ps1','packaging\快速安装.cmd','packaging\快速卸载.cmd' -Destination $package
  Copy-Item -LiteralPath 'docs\installation.md' -Destination (Join-Path $package '安装说明.md')
  Copy-Item -LiteralPath 'docs\stable-validation.md' -Destination (Join-Path $package '验收记录.md')
 
  Get-ChildItem $app -Filter '*.pdb' -File | ForEach-Object {Remove-Item -LiteralPath $_.FullName}
- $files=Get-ChildItem $app,$plugin -File -Recurse | ForEach-Object {
+ $sources=@($app,$plugin)
+ if($ProductName -eq 'Studio'){
+  $studio=Join-Path $package 'studio'
+  $output=Join-Path $repo "out\studio-panel-$Kind"
+  $panelArgs=$arguments.Clone()
+  $panelArgs[1]='probes/BeautyProbe/Preview'
+  $panelArgs[$panelArgs.IndexOf($app)]=$output
+  & "$PSScriptRoot\dotnet.ps1" -Arguments $panelArgs
+  if($LASTEXITCODE){throw 'Studio panel publish failed'}
+  [void][IO.Directory]::CreateDirectory($studio)
+  # Two apphosts share the same .NET Desktop + SQLite runtime in the active version.
+  foreach($file in Get-ChildItem -LiteralPath $output -File -Recurse){
+   $relative=$file.FullName.Substring($output.Length+1)
+   if($file.Extension -eq '.pdb'){continue}
+   if($relative -like 'PotTrace.BeautyPreview.*'){Copy-Item -LiteralPath $file.FullName -Destination $studio}
+   elseif(!(Test-Path -LiteralPath "$app\$relative") -or (Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath "$app\$relative").Hash){
+    throw "Panel dependency not shared by core: $relative"
+   }
+  }
+  foreach($name in 'PotTrace.FaceHost.exe','PotTrace.StudioStart.dll','PotTraceFace.addon64'){
+   Copy-Item -LiteralPath "out\beauty\Release\$name" -Destination $studio
+  }
+  $catalogArgs=@($studio,$ReShadeInclude)
+  if($full){$catalogArgs+=@('--offline-setup',$OfflineSetup)}
+  & python "$PSScriptRoot\studio-assets.py" @catalogArgs
+  if($LASTEXITCODE){throw 'Studio resource catalog failed'}
+  $sources+=$studio
+ }
+ foreach($folder in $sources){
+  $scriptPath=Join-Path $folder 'PlaybackStatistics - PotTrace.as'
+  if(!(Test-Path -LiteralPath $scriptPath)){continue}
+  $label=if($folder -eq $plugin){'Standard'}else{'Studio'}
+  $scriptText=[IO.File]::ReadAllText($scriptPath).Replace('return "0.1.0";','return "'+$Version+'";')
+  $scriptText=$scriptText.Replace('Local playback history and statistics',"PotTrace $label - Local playback history and statistics")
+  [IO.File]::WriteAllText($scriptPath,$scriptText,[Text.UTF8Encoding]::new($false))
+ }
+ $files=Get-ChildItem -LiteralPath $sources -File -Recurse | ForEach-Object {
   @{Path=$_.FullName.Substring($package.Length+1).Replace('\','/');Sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}
  }
- @{CaptureBackend='DirectShow';Version=$Version;Edition=$Kind;Files=@($files)} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $package 'manifest.json') -Encoding UTF8
+ @{Product=$ProductName;Channel='dev';CaptureBackend='DirectShow';Version=$Version;Edition=$Kind;Files=@($files)} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $package 'manifest.json') -Encoding UTF8
  & python "$PSScriptRoot\check-package-paths.py" $package
  if($LASTEXITCODE -ne 0){throw "$Kind release path check failed"}
 
@@ -52,9 +98,12 @@ function Publish-PotTraceEdition([string]$Kind){
 Push-Location $repo
 try{
  & "$PSScriptRoot\build.ps1" -Configuration Release
- foreach($kind in $editions){Publish-PotTraceEdition $kind}
- if($Edition -eq 'Both'){
-  & python "$repo\tests\packaging\verify_editions.py" $Version
-  if($LASTEXITCODE -ne 0){throw 'Dual package verification failed'}
+ if($plans.Product -contains 'Studio'){
+  if(!$ReShadeInclude -or !(Test-Path -LiteralPath '.tools\beauty-runtime\onnxruntime_c_api.h')){throw 'Provide -ReShadeInclude and prepare the pinned model dependencies first.'}
+  $ReShadeInclude=(Resolve-Path -LiteralPath $ReShadeInclude).Path
+  & "$PSScriptRoot\test-beauty.ps1" -ReShadeInclude $ReShadeInclude
  }
+ foreach($plan in $plans){Publish-PotTraceEdition $plan.Kind $plan.Product $plan.Path}
+ & python "$repo\tests\packaging\verify_editions.py" $Version --packages $plans.Path
+ if($LASTEXITCODE -ne 0){throw 'Package verification failed'}
 }finally{Pop-Location}

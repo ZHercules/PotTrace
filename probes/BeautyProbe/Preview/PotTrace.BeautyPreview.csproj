@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Match the full host's Desktop runtime facades when both apphosts share a directory. -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" Condition="'$(SelfContained)' == 'true'" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <EmbeddedResource Include="../../../native/PotTrace.Beauty/Beauty.hlsl" LogicalName="Beauty.hlsl" />
+    <InternalsVisibleTo Include="PotTrace.BeautyPreview.Tests" />
+  </ItemGroup>
+</Project>

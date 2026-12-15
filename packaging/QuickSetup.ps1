@@ -1,9 +1,10 @@
 ﻿param(
- [Parameter(Mandatory=$true)][ValidateSet('Install','Uninstall')][string]$Action,
+ [Parameter(Mandatory=$true)][ValidateSet('Install','Uninstall','Manage','Rollback')][string]$Action,
  [Parameter(Position=0)][AllowEmptyString()][string]$PotPlayerPath
 )
 $ErrorActionPreference='Stop'
-if(-not $PotPlayerPath){
+$interactive=!$PotPlayerPath
+if($interactive){
  Add-Type -AssemblyName System.Windows.Forms
  $picker=New-Object System.Windows.Forms.OpenFileDialog
  try{
@@ -18,9 +19,24 @@ if(-not $PotPlayerPath){
   $PotPlayerPath=Split-Path -Parent $picker.FileName
  }finally{$picker.Dispose()}
 }
+$options=@{}
+if($Action -eq 'Manage' -or ($interactive -and $Action -eq 'Install')){
+ . "$PSScriptRoot\Components.ps1"
+ . "$PSScriptRoot\CollectorConfig.ps1"
+ . "$PSScriptRoot\Manager.ps1"
+ $manifest=Get-Content -LiteralPath "$PSScriptRoot\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+ $record="$PotPlayerPath\Extension\Playback\Statistics\pottrace-install.json"
+ $state=if(Test-Path -LiteralPath $record){Get-Content -LiteralPath $record -Raw -Encoding UTF8 | ConvertFrom-Json}
+ $options=Show-ComponentManager $PotPlayerPath $manifest $state
+ if(!$options){return}
+ $Action=$options.Action
+ $options.Remove('Action')
+}
 if($Action -eq 'Install'){
- & "$PSScriptRoot\Install.ps1" -PotPlayerPath $PotPlayerPath -QuickShortcut
+ & "$PSScriptRoot\Install.ps1" -PotPlayerPath $PotPlayerPath -QuickShortcut @options
  Write-Output '按 Ctrl+Alt+Shift+H 或在开始菜单选择「PotTrace 播放统计」打开窗口。'
+}elseif($Action -eq 'Rollback'){
+ & "$PSScriptRoot\Rollback.ps1" -PotPlayerPath $PotPlayerPath
 }else{
  & "$PSScriptRoot\Uninstall.ps1" -PotPlayerPath $PotPlayerPath
 }

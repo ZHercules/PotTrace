@@ -1,0 +1,198 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
+
+namespace PotTrace.BeautyPreview;
+
+internal enum PreviewAction { None, Panel, Toggle, Original, Restore }
+
+internal sealed class PreviewKeys
+{
+    public bool Active { get; private set; }
+    public bool Holding { get; private set; }
+
+    public static uint Bind(char key, Func<uint, bool> register)
+    {
+        if (register(3)) return 3; // Control + Alt
+        // Control + Alt + Shift + B is reserved for playback statistics.
+        return key != 'B' && register(7) ? 7u : 0u;
+    }
+
+    public static string Caption(char key, uint modifiers) => modifiers switch
+    {
+        3 => $"Ctrl + Alt + {key}",
+        7 => $"Ctrl + Alt + Shift + {key}",
+        _ => "已被占用"
+    };
+
+    public static bool ShouldShow(bool visible, bool minimized) => !visible || minimized;
+
+    public PreviewAction Update(bool active, bool chordDown)
+    {
+        Active = active;
+        if (!Holding || (active && chordDown)) return PreviewAction.None;
+        Holding = false;
+        return PreviewAction.Restore;
+    }
+
+    public PreviewAction Press(int key)
+    {
+        if (!Active) return PreviewAction.None;
+        if (key == 'M') return PreviewAction.Panel;
+        if (key == 'B') return PreviewAction.Toggle;
+        if (key != 'O' || Holding) return PreviewAction.None;
+        Holding = true;
+        return PreviewAction.Original;
+    }
+}
+
+// A message-only window keeps the three shortcuts available while the panel
+// is closed. Registrations are released when the foreground window changes.
+internal sealed class PreviewSession : IDisposable
+{
+    private const uint NoRepeat = 0x4000;
+    private readonly TestPlayer player;
+    private readonly EventWaitHandle show;
+    private readonly PreviewKeys keys = new();
+    private readonly HwndSource sink;
+    private readonly Dictionary<int,uint> registered = [];
+    private readonly DispatcherTimer tick = new() { Interval = TimeSpan.FromMilliseconds(25) };
+    private readonly ForegroundCallback focus;
+    private readonly nint focusHook;
+    private PreviewWindow? panel;
+    private nint panelHandle;
+    private string hint = "切回播放器或面板后启用快捷键";
+    private bool exiting;
+
+    public PreviewSession(TestPlayer player, EventWaitHandle show)
+    {
+        this.player = player;
+        this.show = show;
+        sink = new HwndSource(new HwndSourceParameters("PotTrace.PreviewKeys")
+        {
+            ParentWindow = new IntPtr(-3), WindowStyle = 0
+        });
+        sink.AddHook(Receive);
+        focus = (_, _, _, _, _, _, _) => Update();
+        focusHook = SetWinEventHook(3, 3, 0, focus, 0, 0, 0); // EVENT_SYSTEM_FOREGROUND
+        tick.Tick += (_, _) =>
+        {
+            if (player.Exited)
+            {
+                exiting = true;
+                tick.Stop();
+                Release();
+                if (panel == null) Application.Current.Shutdown();
+                else panel.Close();
+                return;
+            }
+            Update();
+            if (show.WaitOne(0)) ShowPanel();
+        };
+        tick.Start();
+        Update();
+    }
+
+    private bool Foreground()
+    {
+        nint window = GetForegroundWindow();
+        return window != 0 && (window == player.Main || window == panelHandle);
+    }
+
+    private void Update()
+    {
+        if (exiting) return;
+        bool active = Foreground();
+        bool changed = active != keys.Active;
+        bool held = active && keys.Holding && GetAsyncKeyState('O') < 0 &&
+                    GetAsyncKeyState(0x11) < 0 && GetAsyncKeyState(0x12) < 0 &&
+                    (registered.GetValueOrDefault('O') != 7 || GetAsyncKeyState(0x10) < 0);
+        if (keys.Update(active, held) == PreviewAction.Restore)
+            panel?.ShortcutCompare(false);
+        if (!changed) return;
+        if (!active) { Release(); return; }
+        string Bind(char key)
+        {
+            uint modifiers = PreviewKeys.Bind(key, mask => RegisterHotKey(sink.Handle, key, NoRepeat | mask, key));
+            if (modifiers != 0) registered.Add(key, modifiers);
+            return PreviewKeys.Caption(key, modifiers);
+        }
+        hint = $"显示 / 隐藏面板　{Bind('M')}\n开启 / 关闭美颜　{Bind('B')}\n按住查看原画　　{Bind('O')}";
+        panel?.ShowKeyStatus(hint);
+    }
+
+    private nint Receive(nint hwnd, int message, nint wp, nint lp, ref bool handled)
+    {
+        if (message != 0x312 || exiting || !registered.TryGetValue((int)wp, out var modifiers)) return 0;
+        handled = true;
+        if (!Foreground() || ((long)lp & 0xffff) != modifiers || ((long)lp >> 16) != (int)wp) return 0;
+        switch (keys.Press((int)wp))
+        {
+            case PreviewAction.Panel:
+                if (panel == null || PreviewKeys.ShouldShow(panel.IsVisible, panel.WindowState == WindowState.Minimized))
+                    ShowPanel();
+                else
+                {
+                    SetForegroundWindow(player.Main);
+                    panel.Hide();
+                }
+                break;
+            case PreviewAction.Toggle:
+                GetPanel().ToggleEffect();
+                break;
+            case PreviewAction.Original:
+                panel?.ShortcutCompare(true);
+                break;
+        }
+        return 0;
+    }
+
+    private PreviewWindow GetPanel()
+    {
+        if (panel != null) return panel;
+        panel = new PreviewWindow(player);
+        panel.ShowKeyStatus(hint);
+        panel.SourceInitialized += (sender, _) => panelHandle = new WindowInteropHelper((Window)sender!).Handle;
+        panel.Closed += (_, _) =>
+        {
+            panel = null;
+            panelHandle = 0;
+            if (exiting) Application.Current.Shutdown();
+        };
+        return panel;
+    }
+
+    public void ShowPanel()
+    {
+        if (exiting) return;
+        var window = GetPanel();
+        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+        window.Show();
+        window.Activate();
+    }
+
+    private void Release()
+    {
+        foreach (var key in registered.Keys) UnregisterHotKey(sink.Handle, key);
+        registered.Clear();
+    }
+
+    public void Dispose()
+    {
+        exiting = true;
+        tick.Stop();
+        if (focusHook != 0) UnhookWinEvent(focusHook);
+        Release();
+        sink.Dispose();
+    }
+
+    private delegate void ForegroundCallback(nint hook, uint type, nint hwnd, int obj, int child, uint thread, uint time);
+    [DllImport("user32.dll")] private static extern nint SetWinEventHook(uint min, uint max, nint dll, ForegroundCallback callback, uint process, uint thread, uint flags);
+    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(nint hook);
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] private static extern bool UnregisterHotKey(nint hwnd, int id);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+}
