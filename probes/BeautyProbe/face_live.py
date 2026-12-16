@@ -1,4 +1,4 @@
-"""Manual, visible EVR verification. No captured image is saved."""
+"""Manual, visible EVR / D3D11 verification. No captured image is saved."""
 import argparse
 import ctypes
 import json
@@ -20,7 +20,10 @@ from PIL import ImageGrab, ImageChops, ImageStat
 from pywinauto import Application
 
 
-def fixture(clip, fps, distant=False, sideways=False, person=False, body=False):
+# Leave room for a delayed statistics callback before the first sweep.
+LEAD_SECONDS=8
+
+def fixture(clip, fps, distant=False, sideways=False, person=False, body=False, soak=False):
     require(digest((ROOT/".tools/beauty-runtime/astronaut.png").read_bytes()) == PORTRAIT, "fixture mismatch")
     portrait=("[0:v]crop=384:216:'32+if(between(t,10,14),14*sin(PI*(t-10)),0)':12,"
               "scale=1280:720:flags=bicubic[f];")
@@ -45,6 +48,9 @@ def fixture(clip, fps, distant=False, sideways=False, person=False, body=False):
         portrait=("[0:v]scale=-2:720,pad=1440:720:(ow-iw)/2:0,"
                   "crop=1280:720:'80+if(between(t,10,14),70*sin(PI*(t-10)),0)':0[f];")
     switch="[f]drawbox=c=gray:t=fill:enable='between(t,15,17)'[cut];"
+    if soak:
+        portrait=portrait.replace("between(t,10,14)","gte(t,10)")
+        switch="[f]null[cut];"
     if person:
         from models import PERSON
         second=ROOT/".tools/beauty-runtime/grace_hopper.jpg"
@@ -55,12 +61,19 @@ def fixture(clip, fps, distant=False, sideways=False, person=False, body=False):
                 "[a][b]hstack[pair];[one][g]overlay=enable='between(t,15,17)'[different];"
                 "[different]drawbox=c=gray:t=fill:enable='between(t,17,18)'[back];"
                 "[back][pair]overlay=enable='between(t,21,25)'[cut];")
+    # Keep the reference portrait in one GOP. With x264's default key
+    # interval, frame 250 changes the stationary face enough to look like
+    # an effect. The independent frame counter must still advance.
+    lead=0 if body or person or soak else LEAD_SECONDS
+    if lead:
+        switch+=f"[cut]tpad=start_mode=clone:start_duration={lead}[padded];"
     subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-nostdin", "-n", "-loop", "1",
                     "-framerate", str(fps), "-i", str(source),
                     "-f", "lavfi", "-i", f"testsrc2=size=160x64:rate={fps}",
                     *extra,"-filter_complex", portrait+switch+
-                    "[cut][1:v]overlay=0:650,format=yuv420p",
-                    "-t", "40", "-preset", "veryfast",
+                    ("[padded]" if lead else "[cut]")+"[1:v]overlay=0:650,format=yuv420p",
+                    *(["-g",str(20*fps)] if lead else []),
+                    "-t", "85" if soak else "40", "-preset", "veryfast",
                     "-crf", "12", "-color_primaries", "bt709", "-colorspace", "bt709", "-color_trc",
                     "bt709", str(clip)], check=True)
 
@@ -113,7 +126,7 @@ def until(f, seconds=8):
 
 
 def run(folder, case, clip, pause_first=False, blocks=False, distant=False, retouch=False, sideways=False, person=False,
-        change_movie=False, body=False):
+        change_movie=False, body=False, soak=False, fps=30, hotkey=False):
     folder=folder.resolve(strict=True)
     case=case.resolve(strict=True)
     plugin=folder/"Extension/Playback/Statistics"
@@ -124,26 +137,37 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
     require(panel_dir.resolve(strict=True).is_relative_to(case), "panel outside isolated test case")
     pane=panel_dir/"PotTrace.BeautyPreview.exe"
     db=case/"Data/pottrace.db"
+    ini=exe.with_suffix(".ini")
+    registry=studio and record.get("RegistryBackend") is True
     require(folder.parent.parent==OUT and case.parent==OUT and case.name.startswith("beauty-")
             and folder.parent.name.startswith("installed-collector-")
-            and digest((folder/"PotPlayer64.dll").read_bytes()) ==
-            "a8db6c0503449a5e83c3f053aa1e1671a23c06c33a1f36a5ec4e92cde6d23d12"
-            and "[PotTraceFixture]" in exe.with_suffix(".ini").read_text(encoding="utf-16")
-            and digest((plugin/"ReShade64.dll").read_bytes()) == RUNTIME
-            and Path(record["DataRoot"])
-            == case/"Data", "test fixture required")
+            and digest((plugin/"ReShade64.dll").read_bytes())==RUNTIME
+            and Path(record["DataRoot"])==case/"Data","test fixture required")
+    if registry:
+        import winreg
+        require(not ini.exists() and Path(record["Player"])==folder and
+                digest((folder/"PotPlayer64.dll").read_bytes())==
+                "b72fdfe269df2062502897e752a0e83a5db938975a62d8f31d441f7d3e83461e","D3D11 test copy required")
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r"Software\DAUM\PotPlayer64") as key:
+            require(Path(winreg.QueryValueEx(key,"ProgramPath")[0])==exe,"wrong registered player")
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r"Software\DAUM\PotPlayerMini64\Settings") as key:
+            require(winreg.QueryValueEx(key,"VideoRen2")== (15,winreg.REG_DWORD),"expected D3D11")
+    else:
+        require(digest((folder/"PotPlayer64.dll").read_bytes())==
+                "a8db6c0503449a5e83c3f053aa1e1671a23c06c33a1f36a5ec4e92cde6d23d12" and
+                "[PotTraceFixture]" in ini.read_text(encoding="utf-16"),"EVR test fixture required")
     require(not any((p.info["name"] or "").lower() in ("potplayermini64.exe","potplayer64.exe",
                 "pottrace.beautypreview.exe","pottrace.facehost.exe","pottrace.exe")
                 for p in psutil.process_iter(["name"])), "close players and panels first")
-    ini=exe.with_suffix(".ini")
     require(ini.resolve()==ini,"unexpected fixture INI redirect")
-    saved_ini=ini.read_bytes()
+    saved_ini=None if registry else ini.read_bytes()
     ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     player=subprocess.Popen([str(exe),str(clip),"/new","/seek=0"], cwd=folder,
                             env=dict(os.environ, WEBVIEW2_USER_DATA_FOLDER=str(case/"webview")))
     pid=player.pid
     h=panel=mem=None
     owned_clips=[clip.name]
+    lead=0 if body or person or soak or blocks else LEAD_SECONDS*1000
 
     def state():
         require(player.poll() is None and win32process.GetWindowThreadProcessId(h)[1]==pid and
@@ -166,7 +190,15 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
 
     try:
         h=until(lambda:next((e["hwnd"] for e in windows(pid) if e["cls"]=="PotPlayer64"),None))
-        until(lambda:clip.name in gui.GetWindowText(h) and state()[0]==2 and active())
+        try:
+            until(lambda:clip.name in gui.GetWindowText(h) and state()[0]==2)
+            if not pause_first:
+                until(lambda:active(),12)
+                print("Session ready at",state(),flush=True)
+        except RuntimeError:
+            print("Binding timeout",state(),[Path(m.path).name for m in psutil.Process(pid).memory_maps()
+                    if Path(m.path).name.startswith(("PotTrace", "ReShade"))],flush=True)
+            raise
         modules={Path(m.path) for m in psutil.Process(pid).memory_maps()}
         require(all(path in modules for path in (plugin/"PotTrace.Collector.ax",plugin/"PotTrace.Bridge.dll",
                 plugin/"ReShade64.dll",folder/"PotTraceFace.addon64")), "test components missing")
@@ -181,10 +213,29 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
                 time.sleep(.1)
                 samples.append(state())
             paused_at=samples[-1]
+            try:
+                until(lambda:active(),12)
+            except RuntimeError:
+                print("No confirmed statistics session while paused",paused_at,flush=True)
+                raise
             require(all(s[0]==1 for s in samples) and len(set(samples[-5:]))==1,
                     "pause clock did not settle before opening the panel")
             print("Pause transition before panel launch",samples[0],paused_at,flush=True)
-        if studio:
+        if hotkey:
+            # Exercise the actual registration and listener without pressing
+            # system-wide keys that could reach an unrelated foreground app.
+            require(studio,"packaged Studio required")
+            sink=until(lambda:gui.FindWindowEx(-3,0,None,"PotTrace.PreviewKeys"),3)
+            owner=win32process.GetWindowThreadProcessId(sink)[1]
+            require(Path(psutil.Process(owner).exe())==pane,"wrong shortcut listener")
+            until(lambda:gui.GetForegroundWindow()==h,2)
+            time.sleep(.1)
+            state()
+            # Only one modifier mask can be registered at a time. The
+            # listener rejects the other, including on a busy desktop.
+            for mask in (3,7):
+                gui.PostMessage(sink,0x312,ord("M"),(ord("M")<<16)|mask)
+        elif studio:
             # The listener must have started through the actual packaged extension.
             import win32event
             event=win32event.OpenEvent(2,False,"Local\\PotTrace.Studio."+panel_dir.name)
@@ -204,6 +255,10 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
                   "BrushTool":"ComboBox","EditCount":"Text","EditHint":"Text","PersonLegend":"Text"}.get(key,"Slider")
             return window.child_window(auto_id=key,control_type=kind,found_index=0).wrapper_object()
         time.sleep(.35)
+        if hotkey:
+            hint=window.child_window(auto_id="KeyHint",control_type="Text").wrapper_object().window_text()
+            print("Active panel shortcut",hint.splitlines()[0],flush=True)
+            require(" + M" in hint,"panel shortcut unavailable")
         button=control("SwitchEffect")
         if not blocks:
             control("Precise").toggle()
@@ -221,9 +276,13 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
             sliders["SmallHead"].SetValue(100)
         children=[]
         def add(child,_):
-            if gui.IsWindowVisible(child) and gui.GetClassName(child).startswith("Afx:") and gui.GetClientRect(child)[2]>=160:
+            parent=gui.GetParent(child)
+            if (gui.IsWindowVisible(child) and gui.GetClassName(child).startswith("Afx:") and
+                    (parent==h or (gui.GetParent(parent)==h and gui.GetClassName(parent)=="AfxWnd140su")) and
+                    gui.GetClientRect(child)[2]>=160 and gui.GetClientRect(child)[3]>=90):
                 children.append(child)
         gui.EnumChildWindows(h,add,None)
+        require(len(children)==1,"ambiguous player surface")
         surface=children[0]
         gui.SetWindowPos(h,-1,0,0,0,0,0x43)
         until(lambda:state()[1]>=5800)
@@ -232,7 +291,7 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
         box=(x,y,x+w,y+t) if blocks else (x+w//3,y+t//5,x+w*2//3,y+t*4//5)
         if body:
             box=(x+w//5,y+t//8,x+4*w//5,y+t*93//100)
-        print("Video surface",w,t,"panel ready",flush=True)
+        print("Video surface",w,t,"panel ready at",state(),flush=True)
         base=image()
         results=[]
         until(lambda:button.is_enabled())
@@ -291,7 +350,9 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
         def measure(label,expected,begin):
             def changed():
                 value=difference(base,image())
-                if (expected and value>.01) or (not expected and value<.007):
+                # A small inter-frame compression residual alone is not
+                # evidence of a visible effect on a stationary subject.
+                if (expected and value>.05) or (not expected and value<.007):
                     return (value,round((time.perf_counter()-begin)*1000,1))
             try:
                 delta,elapsed=until(changed,1)
@@ -300,7 +361,7 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
                 raise
             require(elapsed<=1000, "response over 1 second")
             results.append([label,elapsed,delta])
-            print(label,elapsed,delta,flush=True)
+            print(label,elapsed,delta,state(),flush=True)
 
         if body:
             def pose_status(): return struct.unpack_from("<i",mem,15796)[0]
@@ -348,6 +409,64 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
         measure("firstPausedStart" if pause_first else "start",True,start)
         mesh=control("Mesh")
         require(mesh.get_toggle_state()==0,"mesh must default to off")
+        if soak:
+            # Three uninterrupted motion intervals, separated by same-frame
+            # checks. Never accept a change in the clip as proof of a slider.
+            stats=[]
+            def stamp():
+                return ImageGrab.grab(bbox=(x+w//100,y+t*92//100,x+w//10,y+t*98//100),
+                                      all_screens=True).tobytes()
+            for cycle in range(3):
+                sliders["Smooth"].SetValue(100)
+                sliders["Slim"].SetValue(60)
+                sliders["Eyes"].SetValue(45)
+                until(lambda:header()[0]==1,1)
+                send(h,0x400,0x5007,2)
+                until(lambda:state()[0]==2 and header()[0]==1,2)
+                initial=header()
+                started=time.perf_counter()
+                position=state()[1]
+                previous=initial[3]
+                for _ in range(20):
+                    time.sleep(1)
+                    now=header()
+                    require(state()[0]==2 and now[1]==1 and now[3]>previous,"stalled preview")
+                    previous=now[3]
+                elapsed=time.perf_counter()-started
+                advance=state()[1]-position
+                total=now[17]-initial[17]
+                rendered=now[3]-initial[3]
+                late=now[4]-initial[4]
+                report=dict(seconds=round(elapsed,2),advance=advance,total=total,rendered=rendered,late=late)
+                print("Motion interval",cycle+1,report,flush=True)
+                stats.append(report)
+                require(abs(advance-elapsed*1000)<800 and total>=.90*elapsed*fps and
+                        rendered>=.95*total,"sustained preview missed frame budget")
+                send(h,0x400,0x5007,1)
+                until(lambda:state()[0]==1,2)
+                time.sleep(1.1)
+                frozen=state()
+                # A tracked moving face and a fresh paused detection can
+                # differ slightly. Check the independent frame stamp across
+                # the transition, then compare to the unprocessed frame.
+                mark=stamp()
+                for key in ("Smooth","Eyes","Slim"):
+                    sliders[key].SetValue(0)
+                until(lambda:header()[0]==6,1)
+                time.sleep(.1)
+                base=image()
+                start=time.perf_counter()
+                sliders["Lift"].SetValue(100)
+                measure("pausedLift",True,start)
+                start=time.perf_counter()
+                sliders["Lift"].SetValue(0)
+                measure("pausedRestore",False,start)
+                require(state()==frozen and stamp()==mark,"pause moved during sustained preview")
+            until(lambda:active() and active()["IsValid"],2)
+            played=active()["PlayedMs"]
+            time.sleep(.8)
+            require(active()["PlayedMs"]==played and abs(played-frozen[1])<100,"statistics drift")
+            return dict(values=results,intervals=stats,played=played,position=frozen[1])
         if retouch:
             sliders["Smooth"].SetValue(0)
             measure("neutral",False,time.perf_counter())
@@ -450,9 +569,9 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
             if person: until(lambda:word(124)==track,1)
             send(h,0x400,0x5007,2)
             until(lambda:state()[0]==2)
-            until(lambda:state()[1]>=10000)
+            until(lambda:state()[1]>=10000+lead,8+LEAD_SECONDS)
             checks=0
-            while state()[1]<14000:
+            while state()[1]<14000+lead:
                 require(word(152)==track and word(752)==track and word(156)==1,"edit lost during movement")
                 checks+=1
                 time.sleep(.1)
@@ -470,9 +589,22 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
                 until(lambda:word(748)==0 and word(156)==1,1.1)
                 require(not mem[15760] and word(15764)==ord("A"),"stale label or lost target on empty frame")
                 until(lambda:state()[1]>=18000,2)
-                until(lambda:word(124)>0 and word(124)!=track and word(752)==track and word(156)==1,1)
+                def restored_target():
+                    # The worker updates person state before the renderer
+                    # publishes the hit map. An empty map may still have old
+                    # ids in unused slots. Only inspect a complete new frame.
+                    seq=word(744)
+                    if seq%2 or word(748)!=1 or word(40)!=1:
+                        return False
+                    identity=word(124)
+                    target=word(752)
+                    letters=(mem[15760],word(15764))
+                    if word(744)!=seq or identity<=0 or identity==track or target!=track:
+                        return False
+                    require(letters==(ord("A"),ord("A")) and word(156)==1,"restored a different target")
+                    return True
+                until(restored_target,1)
                 restored=state()[1]-18000
-                require(mem[15760]==ord("A") and word(15764)==ord("A"),"restored a different letter")
                 print("A -> B -> empty -> A, labeled B samples",other_letter,flush=True)
                 if change_movie:
                     mesh.toggle()
@@ -513,7 +645,7 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
                 print("Different person skipped",excluded,"same person restored ms",restored,"clear restored pixels",flush=True)
                 return dict(values=results,followSamples=checks,excluded=excluded,restored=restored)
             until(lambda:word(152)==0 and word(156)==0,3)
-            until(lambda:state()[1]>=17500,4)
+            until(lambda:state()[1]>=17500+lead,4)
             require(checks>=10 and word(152)==0 and word(156)==0,"edit revived after cut")
             print("Face followed through motion and edits cleared on cut",checks,flush=True)
             return dict(values=results,followSamples=checks,delta=delta)
@@ -555,7 +687,7 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
         effects=("Lift",) if light_only else ("Smooth","Lift","Slim","SmallFace","Eyes")
         for phase in (("paused",) if pause_first else ("playing","paused")):
             if phase=="paused" and not pause_first:
-                until(lambda:state()[1]>=17500)
+                until(lambda:state()[1]>=17500+lead)
                 send(h,0x400,0x5007,1)
                 until(lambda:state()[0]==1)
                 time.sleep(1.1)
@@ -582,14 +714,15 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
                     toggle_mesh(phase,False)
                     toggle_mesh("beforeMotion",True)
                     sliders[key].SetValue(80)
-                    until(lambda:state()[1]>=10000)
+                    until(lambda:state()[1]>=10000+lead,8+LEAD_SECONDS)
                     initial=header()
+                    print("Motion start",state(),flush=True)
                     # The player clock and desktop presentation need not be in
                     # phase. Sample throughout the sweep to measure full travel.
                     centers=[]
                     chin_edges=[]
                     deadline=time.perf_counter()+5
-                    while state()[1]<13900 and time.perf_counter()<deadline:
+                    while state()[1]<13900+lead and time.perf_counter()<deadline:
                         frame=ImageGrab.grab(bbox=(x,y+t//4,x+w,y+t//2),all_screens=True)
                         lines=cyan(frame)
                         if lines.histogram()[255]>100:
@@ -597,7 +730,7 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
                             centers.append((bounds[0]+bounds[2])//2)
                             if sideways: chin_edges.append(bounds[0])
                         time.sleep(.1)
-                    until(lambda:state()[1]>=14000)
+                    until(lambda:state()[1]>=14000+lead)
                     current=header()
                     motion=dict(completed=current[17]-initial[17],processed=current[3]-initial[3],
                                 late=current[4]-initial[4],meshCenters=centers)
@@ -707,7 +840,7 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
             gui.SetWindowPos(h,-2,0,0,0,0,0x13)
             gui.PostMessage(h,0x10,0,0)
             print("Test player exit",player.wait(8))
-        if player.poll() is not None and ini.resolve()==ini and ini.stat().st_size==0:
+        if saved_ini and player.poll() is not None and ini.resolve()==ini and ini.stat().st_size==0:
             require(not any((p.info["name"] or "").lower()=="potplayermini64.exe"
                             for p in psutil.process_iter(["name"])),"test INI empty with player running")
             temp=ini.with_suffix(".ini.restore")
@@ -731,6 +864,8 @@ if __name__=="__main__":
     fixture_kind.add_argument("--retouch",action="store_true")
     fixture_kind.add_argument("--person",action="store_true")
     fixture_kind.add_argument("--body",action="store_true")
+    fixture_kind.add_argument("--soak",action="store_true",help="three 20 second motion and pause cycles")
+    parser.add_argument("--hotkey",action="store_true",help="open via targeted Ctrl+Alt+M notification")
     parser.add_argument("--change-movie",action="store_true")
     args=parser.parse_args()
     if args.change_movie and not args.person:
@@ -741,8 +876,8 @@ if __name__=="__main__":
     if args.chroma_blocks:
         block_fixture(clip,args.fps)
     else:
-        fixture(clip,args.fps,args.distant,args.sideways,args.person,args.body)
-    result=run(args.folder,args.case,clip,args.pause_first or args.retouch or args.person or args.body,args.chroma_blocks,args.distant,
-               args.retouch or args.person,args.sideways,args.person,args.change_movie,args.body)
+        fixture(clip,args.fps,args.distant,args.sideways,args.person,args.body,args.soak)
+    result=run(args.folder,args.case,clip,args.pause_first or args.retouch or args.person or args.body or args.soak,args.chroma_blocks,args.distant,
+               args.retouch or args.person,args.sideways,args.person,args.change_movie,args.body,args.soak,args.fps,args.hotkey)
     (lab/"measure.json").write_text(json.dumps(result))
     print(lab.name,result)

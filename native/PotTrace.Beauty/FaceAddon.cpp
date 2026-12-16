@@ -1,53 +1,15 @@
-// Optional ReShade add-on for the 1.7.22859 EVR pipeline.
-// Only work on the player's own D3D9 video swap chain, inside Present.
+// Only the bound player video swap chain is eligible for processing, inside Present.
 #include "FaceMesh.h"
 #include <d3d9.h>
 #include <reshade.hpp>
 #include "FaceShader.h"
 #include "BasicShader.h"
-#include "FaceTopology.h"
+#include "Preview11.h"
 
 using namespace pottrace::beauty;
 using namespace pottrace::beauty::preview;
 namespace api=reshade::api;
 namespace {
-struct Vertex { float x,y,z,rhw; DWORD color; };
-
-// Tiny 5 x 7 capitals rendered with the existing mesh state. No font,
-// texture or device resources need to survive a player resize or reset.
-bool drawLetter(IDirect3DDevice9* d,const RECT& r,Vertex (&vertices)[meshPoints],char letter,bool selected) {
-    if (letter<'A' || letter>'Z') return true;
-    static constexpr unsigned char glyphs[26][7]={
-        {14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{15,16,16,16,16,16,15},
-        {30,17,17,17,17,17,30},{31,16,16,30,16,16,31},{31,16,16,30,16,16,16},
-        {15,16,16,23,17,17,15},{17,17,17,31,17,17,17},{14,4,4,4,4,4,14},
-        {7,2,2,2,2,18,12},{17,18,20,24,20,18,17},{16,16,16,16,16,16,31},
-        {17,27,21,21,17,17,17},{17,25,21,21,19,17,17},{14,17,17,17,17,17,14},
-        {30,17,17,30,16,16,16},{14,17,17,17,21,18,13},{30,17,17,30,20,18,17},
-        {15,16,16,14,1,1,30},{31,4,4,4,4,4,4},{17,17,17,17,17,17,14},
-        {17,17,17,17,17,10,4},{17,17,17,21,21,27,17},{17,17,10,4,10,17,17},
-        {17,17,10,4,4,4,4},{31,1,2,4,8,16,31}
-    };
-    float top=vertices[10].y;
-    for (auto id:ovalIds) top=std::min(top,vertices[id].y);
-    float center=(vertices[33].x+vertices[263].x)*.5f;
-    float unit=std::clamp(std::round((r.bottom-r.top)/360.f),2.f,5.f);
-    float x=std::clamp(std::round(center-5.5f*unit),r.left+2.f,r.right-11*unit-2)-.5f;
-    float y=std::clamp(std::round(top-13*unit),r.top+2.f,r.bottom-11*unit-2)-.5f;
-    unsigned n=0;
-    auto box=[&](float l,float t,float w,float h,DWORD color) {
-        const Vertex a{l,t,0,1,color},b{l+w,t,0,1,color},c{l,t+h,0,1,color},e{l+w,t+h,0,1,color};
-        for (auto p:{a,b,c,b,e,c}) vertices[n++]=p;
-    };
-    static_assert(meshPoints>=6*(2+5*7));
-    box(x-1,y-1,11*unit+2,11*unit+2,0xee11171c);
-    box(x,y,11*unit,11*unit,selected?0xffffcf70:0xff80e5f4);
-    for (int row=0;row<7;++row) for (int col=0;col<5;++col)
-        if (glyphs[letter-'A'][row]&(16>>col))
-            box(x+(col+3)*unit,y+(row+2)*unit,unit,unit,0xff11171c);
-    return SUCCEEDED(d->DrawPrimitiveUP(D3DPT_TRIANGLELIST,n/3,vertices,sizeof(Vertex)));
-}
-
 // Final overlay inside the same saved D3D9 state as the video pass. Never
 // put lines into the analysis thumbnail or beauty sampling texture.
 bool drawMeshes(IDirect3DDevice9* d,const RECT& r,Channel& c,Settings s,unsigned tw,unsigned th) {
@@ -68,36 +30,11 @@ bool drawMeshes(IDirect3DDevice9* d,const RECT& r,Channel& c,Settings s,unsigned
         FAILED(d->SetRenderState(D3DRS_COLORWRITEENABLE,7)) ||
         FAILED(d->SetScissorRect(&r)) || FAILED(d->SetRenderState(D3DRS_SCISSORTESTENABLE,TRUE))) return false;
     d->SetRenderState(D3DRS_ANTIALIASEDLINEENABLE,TRUE);
-    Vertex vertices[meshPoints];
-    const float sx=float(r.right-r.left)/tw,sy=float(r.bottom-r.top)/th;
-    for (LONG face=0;face<count;++face) {
-        auto& mesh=c.meshes[face];
-        for (unsigned i=0;i<meshPoints;++i) {
-            auto p=mesh[i];
-            if (!(p.x>=-.5f*tw && p.x<1.5f*tw && p.y>=-.5f*th && p.y<1.5f*th)) return false;
-            p=displayPoint(p,c,tw,th,s);
-            if (c.job.flags&2) c.hit.points[face][i]={p.x/tw,p.y/th};
-            vertices[i]={r.left+p.x*sx-.5f,r.top+p.y*sy-.5f,0,1,0};
-        }
-        // Reduce opacity on distant faces where neighboring lines cluster.
-        float span=std::hypot(vertices[33].x-vertices[263].x,vertices[33].y-vertices[263].y);
-        DWORD alpha=DWORD(std::clamp(span*.65f,52.f,118.f));
-        if (c.job.opacity) alpha=DWORD(std::clamp(c.job.opacity,10L,100L)*255/100);
-        const DWORD color=c.job.tint==1?0x00ffcf70:c.job.tint==2?0x00ffffff:0x002ce0f9;
-        for (auto& v:vertices) v.color=(alpha<<24)|color;
-        if (FAILED(d->DrawIndexedPrimitiveUP(D3DPT_LINELIST,0,meshPoints,UINT(std::size(faceEdges)/2),
-            faceEdges,D3DFMT_INDEX16,vertices,sizeof(Vertex)))) return false;
-        if (c.job.thick) {
-            for (auto& v:vertices) {v.x+=.8f;v.y+=.8f;}
-            if (FAILED(d->DrawIndexedPrimitiveUP(D3DPT_LINELIST,0,meshPoints,UINT(std::size(faceEdges)/2),
-                faceEdges,D3DFMT_INDEX16,vertices,sizeof(Vertex)))) return false;
-        }
-        if (c.job.flags&4) {
-            char letter=c.letters.visible[face];
-            if (!drawLetter(d,r,vertices,letter,letter==c.letters.selected)) return false;
-        }
-    }
-    return true;
+    return overlayGeometry([&](const Vertex* points,unsigned n,bool lines) {
+        if (!lines) return SUCCEEDED(d->DrawPrimitiveUP(D3DPT_TRIANGLELIST,n/3,points,sizeof(Vertex)));
+        return SUCCEEDED(d->DrawIndexedPrimitiveUP(D3DPT_LINELIST,0,n,UINT(std::size(faceEdges)/2),
+            faceEdges,D3DFMT_INDEX16,points,sizeof(Vertex)));
+    },r,c,s,tw,th);
 }
 
 struct __declspec(uuid("7A12733B-36F1-47F8-A066-5846FA64D2D7")) Surfaces {
@@ -180,7 +117,8 @@ struct __declspec(uuid("7A12733B-36F1-47F8-A066-5846FA64D2D7")) Surfaces {
         return !(c.job.flags&1) || drawMeshes(d,r,c,s,tw,th);
     }
 };
-Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,Surfaces& gpu,Link& link,LONG64 cmd,Settings settings) {
+template<class GPU>
+Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,GPU& gpu,Link& link,LONG64 cmd,Settings settings) {
     auto& c=*link.c;
     if (InterlockedCompareExchange(&c.state,Busy,Busy)==Busy) return Late;
     const auto revision=LONG(cmd>>revisionShift);
@@ -194,21 +132,37 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
         c.job.edits.eyes=settings.eyes;
         settings.slim=settings.eyes=100;
     }
-    auto device=reinterpret_cast<IDirect3DDevice9*>(chain->get_device()->get_native());
-    auto back=reinterpret_cast<IDirect3DSurface9*>(chain->get_current_back_buffer().handle);
-    D3DSURFACE_DESC desc{};
-    if (!back || FAILED(back->GetDesc(&desc)) ||
-        (desc.Format!=D3DFMT_X8R8G8B8 && desc.Format!=D3DFMT_A8R8G8B8)) return Unsupported;
-    RECT rect{0,0,LONG(desc.Width),LONG(desc.Height)};
+    constexpr bool dx11=std::is_same_v<GPU,Preview11>;
+    using Device=std::conditional_t<dx11,ID3D11Device,IDirect3DDevice9>;
+    using Back=std::conditional_t<dx11,ID3D11Texture2D,IDirect3DSurface9>;
+    auto device=reinterpret_cast<Device*>(chain->get_device()->get_native());
+    auto back=reinterpret_cast<Back*>(chain->get_current_back_buffer().handle);
+    if (!device || !back) return Unsupported;
+    RECT rect{};
     if (src) rect={src->left,src->top,src->right,src->bottom};
-    if (rect.left<0 || rect.top<0 || rect.right>LONG(desc.Width) || rect.bottom>LONG(desc.Height) ||
-        rect.right-rect.left<160 || rect.bottom-rect.top<90) return Unsupported;
-    if (!gpu.init(device,rect.right-rect.left,rect.bottom-rect.top,desc.Format)) return DeviceError;
+    if constexpr(dx11) {
+        // PotPlayer uses a monitor-sized buffer and renders to its top left.
+        // DXGI may supply no source/destination rectangle on windowed Present.
+        if (chain->get_color_space()!=api::color_space::srgb ||
+            (!src && !GetClientRect(static_cast<HWND>(chain->get_hwnd()),&rect))) return Unsupported;
+        if (!gpu.prepare(device,back,rect)) return Unsupported;
+    } else {
+        D3DSURFACE_DESC desc{};
+        if (FAILED(back->GetDesc(&desc)) ||
+            (desc.Format!=D3DFMT_X8R8G8B8 && desc.Format!=D3DFMT_A8R8G8B8)) return Unsupported;
+        if (!src) rect={0,0,LONG(desc.Width),LONG(desc.Height)};
+        if (rect.left<0 || rect.top<0 || rect.right>LONG(desc.Width) || rect.bottom>LONG(desc.Height) ||
+            rect.right-rect.left<160 || rect.bottom-rect.top<90) return Unsupported;
+        if (!gpu.init(device,rect.right-rect.left,rect.bottom-rect.top,desc.Format)) return DeviceError;
+    }
     if (c.job.flags==8) {
         if (c.command!=cmd || c.online!=1 || c.jobShape.active() || settings.slim || settings.eyes) return Late;
         return gpu.draw(device,back,rect,c,settings)?Rendered:DeviceError;
     }
-    if (!gpu.shrink(device,back,rect,c)) return DeviceError;
+    if constexpr(dx11) {
+        auto status=gpu.shrink(device,back,rect,c);
+        if (status!=Rendered) return status;
+    } else if (!gpu.shrink(device,back,rect,c)) return DeviceError;
     c.width=gpu.tw; c.height=gpu.th;
     c.meshRequested=(cmd&meshFlag)!=0;
     LONG frame=c.frame==LONG_MAX?1:c.frame+1;
@@ -216,7 +170,7 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
     ResetEvent(link.reply.h);
     InterlockedExchange(&c.state,Busy);
     SetEvent(link.request.h);
-    // EVR owns the incoming frame. Never use results from another Present.
+    // The player owns the incoming frame. Never use results from another Present.
     if (WaitForSingleObject(link.reply.h,c.paused?75:24)!=WAIT_OBJECT_0) return Late;
     if (c.state==Empty) return NoFace;
     if (c.state==Failed) return Unavailable;
@@ -240,13 +194,15 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
 }
 void init(api::swapchain* chain,bool) {
     if (chain->get_device()->get_api()==api::device_api::d3d9) chain->create_private_data<Surfaces>();
+    if (chain->get_device()->get_api()==api::device_api::d3d11) chain->create_private_data<Preview11>();
 }
 void destroy(api::swapchain* chain,bool) {
     if (chain->get_device()->get_api()==api::device_api::d3d9) chain->destroy_private_data<Surfaces>();
+    if (chain->get_device()->get_api()==api::device_api::d3d11) chain->destroy_private_data<Preview11>();
 }
-void present(api::command_queue*,api::swapchain* chain,const api::rect* src,const api::rect* dest,uint32_t,const api::rect*) try {
-    if (chain->get_device()->get_api()!=api::device_api::d3d9) return;
-    auto gpu=chain->get_private_data<Surfaces>();
+template<class GPU>
+void previewFrame(api::swapchain* chain,const api::rect* src,const api::rect* dest) {
+    auto gpu=chain->get_private_data<GPU>();
     if (!gpu) return;
     static const auto created=start(GetCurrentProcess());
     Link link(name(GetCurrentProcessId(),created));
@@ -265,7 +221,8 @@ void present(api::command_queue*,api::swapchain* chain,const api::rect* src,cons
     Status status=Original;
     if (settings) status=process(chain,src,dest,*gpu,link,cmd,*settings);
     else if (gpu->source) *gpu={};
-    if (!settings || status==NoFace || status==Unavailable) {
+    if (status==Unsupported || status==DeviceError) *gpu={};
+    if (!settings || status==NoFace || status==Unavailable || status==Unsupported || status==DeviceError) {
         InterlockedIncrement(&c->hit.sequence);
         c->hit.count=0;
         c->hit.letters={};
@@ -283,6 +240,11 @@ void present(api::command_queue*,api::swapchain* chain,const api::rect* src,cons
         c->displayedMeshes=status==Rendered && (c->job.flags&1)?c->meshCount:0;
         InterlockedExchange(&c->ack,LONG(cmd>>revisionShift));
     }
+}
+void present(api::command_queue*,api::swapchain* chain,const api::rect* src,const api::rect* dest,uint32_t,const api::rect*) try {
+    auto backend=chain->get_device()->get_api();
+    if (backend==api::device_api::d3d9) previewFrame<Surfaces>(chain,src,dest);
+    else if (backend==api::device_api::d3d11) previewFrame<Preview11>(chain,src,dest);
 } catch (...) { /* keep the player's own frame */ }
 }
 extern "C" __declspec(dllexport) const char* NAME="PotTrace Face Preview";

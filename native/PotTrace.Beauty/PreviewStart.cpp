@@ -48,8 +48,18 @@ extern "C" __declspec(dllexport) int WINAPI PotTrace_StartPreview() try {
 #ifdef POTTRACE_STUDIO
     const auto config = player / L"Extension/Playback/Statistics/pottrace-bridge.ini";
     if (exe.filename()!=L"PotPlayerMini64.exe" || !regular(config) ||
-        !regular(player/L"PotPlayerMini64.ini") || !regular(player/L"PotTraceFace.addon64") ||
+        !regular(player/L"PotTraceFace.addon64") ||
         GetPrivateProfileIntW(L"PotTrace",L"Studio",0,config.c_str())!=1) return 0;
+    const auto collector=config.parent_path()/L"pottrace-collector.ini";
+    if (!regular(collector)) return 0;
+    GetPrivateProfileStringW(L"PotTrace",L"ProfileBackend",L"",buffer,ARRAYSIZE(buffer),collector.c_str());
+    const bool registry=std::wstring_view(buffer)==L"Registry";
+    if (registry) {
+        if (GetFileAttributesW((player/L"PotPlayerMini64.ini").c_str())!=INVALID_FILE_ATTRIBUTES) return 0;
+        DWORD renderer=0,bytes=sizeof(renderer);
+        if (RegGetValueW(HKEY_CURRENT_USER,L"Software\\DAUM\\PotPlayerMini64\\Settings",L"VideoRen2",
+                RRF_RT_REG_DWORD,nullptr,&renderer,&bytes)!=ERROR_SUCCESS || renderer!=15) return 0;
+    } else if (!regular(player/L"PotPlayerMini64.ini")) return 0;
     const auto length=GetPrivateProfileStringW(L"PotTrace",L"HostPath",L"",buffer,ARRAYSIZE(buffer),config.c_str());
     if (!length || length>=ARRAYSIZE(buffer)-1) return 0;
     const fs::path host(buffer);

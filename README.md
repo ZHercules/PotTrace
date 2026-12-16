@@ -2,9 +2,9 @@
 
 PotTrace 为 **Windows 11 x64 上的 PotPlayer** 提供本地播放统计和可选的实时美颜、美体。它记录每部影片打开过几次、实际看了多久，还能查看每次观看的片段和反复播放的区间。首次启用后随播放器自动运行，观看记录保存在本机 SQLite 数据库中。
 
-**已发布 v0.2.1 · 仅播放统计**　[下载 Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.2.1/v0.2.1-win11-x64-potplayer-dev-lite.zip) · [下载 Full](https://github.com/ZHercules/PotTrace/releases/download/v0.2.1/v0.2.1-win11-x64-potplayer-dev-full.zip) · [发布说明](https://github.com/ZHercules/PotTrace/releases/tag/v0.2.1) · [升级与回退](#升级与回退)
+**[下载 v0.3.1 开发版 · 兼容性修复](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.1)**
 
-**当前源码 v0.3.0-dev** 已接入统一安装器和组件管理。上面的下载链接仍指向 v0.2.1，使用 Studio 需[从源码构建](#开发与验证)。
+Studio 新增对 PotPlayer 1.7.23172.0 内置 D3D11 渲染器的支持。使用当前用户的注册表配置即可在主画面调节美颜与美体，支持播放和暂停预览。1.7.22859.0 继续支持默认 EVR 和 INI 配置。
 
 [版本选择](#版本选择) · [美颜与美体](#美颜与美体) · [兼容性](#兼容性) · [快速开始](#快速开始) · [统计规则](#统计规则) · [观看汇总](#观看汇总) · [影片管理](#影片管理) · [数据管理](#数据管理) · [常见问题](#常见问题) · [开发与验证](#开发与验证)
 
@@ -12,18 +12,18 @@ PotTrace 为 **Windows 11 x64 上的 PotPlayer** 提供本地播放统计和可�
 
 先选功能，再选运行环境。**Standard** 提供完整统计，**Studio** 在相同统计引擎和数据库上增加可选图像组件。**Lite** 依赖系统 .NET 10 Desktop Runtime x64，**Full** 自带运行时。
 
-| v0.3 开发包 | ZIP 大小约 | 包含功能 | 安装条件 |
+| v0.3.1 开发包 | ZIP 大小约 | 包含功能 | 安装条件 |
 | --- | ---: | --- | --- |
-| Standard Lite | 1.72 MiB | 精简、详细、观看汇总、热度、影片管理和快捷键 | 已安装桌面运行时 |
-| Standard Full | 66.62 MiB | 同上 | 可离线安装 |
-| Studio Lite | 2.20 MiB | 统计、基础美颜、精准面部、美体及人物同步 | 已安装桌面运行时，需导入图形库，AI 资源按选择安装 |
-| Studio Full | 144.26 MiB | 同上，附带运行时及离线组件 | 可选的本地离线构建，未公开分发 |
+| [Standard Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.3.1/v0.3.1-win11-x64-potplayer-dev-standard-lite.zip) | 1.77 MiB | 精简、详细、观看汇总、热度、影片管理和快捷键 | 已安装桌面运行时 |
+| [Standard Full](https://github.com/ZHercules/PotTrace/releases/download/v0.3.1/v0.3.1-win11-x64-potplayer-dev-standard-full.zip) | 68.87 MiB | 同上 | 可离线安装 |
+| [Studio Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.3.1/v0.3.1-win11-x64-potplayer-dev-studio-lite.zip) | 2.27 MiB | 统计、基础美颜、精准面部、美体及人物同步 | 已安装桌面运行时，需导入图形库，AI 资源按选择安装 |
+| [Studio Full](https://github.com/ZHercules/PotTrace/releases/download/v0.3.1/v0.3.1-win11-x64-potplayer-dev-studio-full.zip) | 147.89 MiB | 同上，附带运行时及离线组件 | 离线安装，包内包含图形库与模型 |
 
 表中为本次 Windows x64 构建的压缩包大小。Studio Lite 的大小不含另行导入的图形库、模型和依赖。
 
 ## 兼容性
 
-下表列出统计组件支持的播放器组合。**Studio 图像组件目前限 1.7.22859.0 默认 EVR，1.7.23172.0 内置 D3D11 仅开放统计。**版本号取自播放器目录中的 `PotPlayer64.dll` 文件版本。
+下表列出 v0.3.1 支持的组合。Studio 图像组件限本地 SDR 视频，D3D11 仅处理已绑定窗口的 8 位 BGRA／RGBA 画面。版本号取自播放器目录中的 `PotPlayer64.dll` 文件版本。
 
 | PotPlayer x64 | 渲染器 | 配置与安装条件 |
 | --- | --- | --- |
@@ -32,22 +32,17 @@ PotTrace 为 **Windows 11 x64 上的 PotPlayer** 提供本地播放统计和可�
 
 ## 快速开始
 
-已发布的 v0.2.1 提供 **Lite** 和 **Full** 两个统计包。两者使用相同的统计功能、采集器及数据格式，任选其一。GitHub 自动生成的 **Source code** 压缩包仅供源码构建使用。
-
-| 安装包 | ZIP 大小 | 如何选择 |
-| --- | ---: | --- |
-| `-dev-lite.zip` | 约 1.71 MiB | 已有 [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 时优先选择。安装器在写入前检测，缺少环境时可改用 Full。 |
-| `-dev-full.zip` | 约 66.60 MiB | 适合离线安装或不确定运行环境的电脑。自带运行时及简体中文框架语言资源。 |
+根据[版本选择](#版本选择)下载一个安装包。已安装 [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0) 的电脑可选 Lite。需要离线安装或不确定运行环境时选择 Full。GitHub 的 **Source code** 压缩包只用于源码构建。
 
 两个版本可覆盖安装到同一个播放器。旧程序文件保留至卸载，切换为 Lite 主要节省下载量。详见[安装与切换说明](docs/installation.md#选择安装包)。
 
 <details>
 <summary>校验安装包的 SHA-256</summary>
 
-在[发布页](https://github.com/ZHercules/PotTrace/releases/tag/v0.2.1)下载 ZIP 和同名的 `.zip.sha256` 文件。将两者保存在同一目录，打开 PowerShell 执行以下命令。使用 Full 时将 `lite` 改为 `full`。输出 `True` 表示校验通过。
+在[发布页](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.1)下载 ZIP 和同名的 `.zip.sha256` 文件。将两者保存在同一目录，打开 PowerShell 执行以下命令。将文件名替换为下载的实际包名。输出 `True` 表示校验通过。
 
 ```powershell
-$zip = '.\v0.2.1-win11-x64-potplayer-dev-lite.zip'
+$zip = '.\v0.3.1-win11-x64-potplayer-dev-standard-lite.zip'
 $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -eq $expected
 ```
@@ -74,7 +69,7 @@ $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 
 1. 退出播放器与 PotTrace 托盘，打开新版解压目录中的 **快速安装.cmd** 或 **组件管理.cmd**，选择目标播放器。首次默认只装统计。使用 Studio 包勾选「基础美颜」，可进一步选「精准面部」「美体」「人物同步」。
 2. Studio Lite 需选择含官方 [ReShade 6.9.0 Addon](https://reshade.me/) 安装文件的目录。安装器只校验并提取 x64 库，不运行第三方安装程序。模型支持本地导入，也可明确允许按需下载。详见[依赖与命令行示例](docs/installation.md#组件管理)。
-3. 启用播放统计扩展与采集，打开一部本地 SDR 影片。在统计窗口点击「美颜与美体」或切回播放器按 **Ctrl+Alt+M** 显示或隐藏面板。**Ctrl+Alt+B** 开关效果，按住 **Ctrl+Alt+O** 对比原画。快捷键冲突时以面板提示为准。关闭面板恢复原画。
+3. 启用播放统计扩展与采集，打开一部本地 SDR 影片。在统计窗口点击「美颜与美体」或切回播放器按 **Ctrl+Alt+M** 显示或隐藏面板。**Ctrl+Alt+B** 开关效果，按住 **Ctrl+Alt+O** 对比原画。如果 Ctrl+Alt+M 被占用，可尝试 **Ctrl+Alt+Shift+M**，以面板提示为准。关闭面板恢复原画。
 
 | 组件 | 可调节内容 |
 | --- | --- |
@@ -83,13 +78,13 @@ $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 | 美体 | 小头、瘦身、瘦腿、长腿、磨皮、美白。定位不可靠时跳过受影响的效果。 |
 | 人物同步 | 用 A、B、C 等临时代号区分人物。仅同步手动精修，滑块对全局生效。切镜后可恢复，换片清除。 |
 
-**使用边界**　美颜需要可确认的统计会话和视频窗口。请使用单个播放器实例并在标题中保留文件名。暂不支持 HDR，未验证的渲染器不会被自动切换。人脸和身体定位仍受遮挡、侧脸和快速运动影响。
+**使用边界**　美颜需要可确认的统计会话和视频窗口。请使用单个播放器实例并在标题中保留文件名。首次打开后过早暂停，可能需要等待统计连接才能启用效果。暂不支持 HDR，未验证的渲染器不会被自动切换。人脸和身体定位仍受遮挡、侧脸和快速运动影响。
 
 **隐私**　PotTrace 不将视频帧、人脸特征或精修笔画写入历史库。人物特征仅在本次影片的处理进程内使用。MediaPipe 随附的 NOTICE 说明其可能向 Google 发送性能和使用指标。安装 AI 组件前请确认接受，基础美颜与 Standard 不需要 MediaPipe。
 
 ## 升级与回退
 
-使用 v0.3 开发包时，统计窗口的「组件管理」显示当前产品、运行环境和已安装组件，并可打开原解压目录。退出播放器和托盘后，运行 **组件管理.cmd** 重新应用选择以修复缺失文件。取消基础美颜可退回 Standard。已有兼容版本时，「回退上一版」恢复上次程序、图形组件和快捷方式，保留当前数据。旧版本文件和模型会占用磁盘，完整卸载可清理。Studio 请使用新版卸载器。
+使用 v0.3.1 开发包时，统计窗口的「组件管理」显示当前产品、运行环境和已安装组件，并可打开原解压目录。退出播放器和托盘后，运行 **组件管理.cmd** 重新应用选择以修复缺失文件。取消基础美颜可退回 Standard。已有兼容版本时，「回退上一版」恢复上次程序、图形组件和快捷方式，保留当前数据。旧版本文件和模型会占用磁盘，完整卸载可清理。Studio 请使用新版卸载器。
 
 旧版数据库升级时请按以下步骤操作。
 
@@ -185,25 +180,26 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -P
 ```powershell
 python probes/BeautyProbe/models.py fetch --person
 python probes/BeautyProbe/models.py verify --person
-.\scripts\publish.ps1 -ReShadeInclude $include
-python tests/packaging/verify_editions.py 0.3.0
+.\scripts\publish.ps1 -Version 0.3.1 -ReShadeInclude $include
+python tests/packaging/verify_editions.py 0.3.1
 python scripts/check-package-paths.py --index
 ```
 
-默认生成 Standard Lite、Standard Full 和 Studio Lite，文件名形如 `v0.3.0-win11-x64-potplayer-dev-studio-lite.zip`。用 `-Product` 和 `-Edition` 限定组合。若要构建本地 Studio Full，另传 `-Product Studio -Edition Full -OfflineSetup $setup`，其中 `$setup` 指向固定版本的 ReShade Addon 安装文件。第三方运行库、模型与本地测试素材不提交 Git。打包脚本只写入本地 artifacts，检查文件清单、隐私路径、运行时、采集器一致性和 SHA-256，并为每个 ZIP 生成校验文件。
+此命令生成 Standard Lite、Standard Full 和 Studio Lite，文件名形如 `v0.3.1-win11-x64-potplayer-dev-studio-lite.zip`。用 `-Product` 和 `-Edition` 限定组合。若要同时构建 Studio Full，另传 `-OfflineSetup $setup`，其中 `$setup` 指向固定版本的 ReShade Addon 安装文件。第三方运行库、模型与本地测试素材不提交 Git。打包脚本只写入本地 artifacts，检查文件清单、隐私路径、运行时、采集器一致性和 SHA-256，并为每个 ZIP 生成校验文件。
 
-[统计包复验](tests/packaging/Verify-Release.ps1)覆盖注册表与 INI、Lite／Full 切换和卸载。[组件管理窗口复验](tests/packaging/Verify-Manager.ps1)检查选项联动。[Studio 复验](tests/packaging/Verify-Studio.ps1)使用临时播放器目录，覆盖第三方冲突、损坏资源、回退和历史保留。示例参数均指向解压后的包目录和受支持的 1.7.22859.0 文件目录。
+[统计包复验](tests/packaging/Verify-Release.ps1)覆盖注册表与 INI、Lite／Full 切换和卸载。[组件管理窗口复验](tests/packaging/Verify-Manager.ps1)检查选项联动。[Studio 复验](tests/packaging/Verify-Studio.ps1)使用临时播放器目录，覆盖第三方冲突、损坏资源、回退和历史保留。使用解压后的包目录。默认测试 1.7.22859.0 的 INI 模式，指定 1.7.23172.0 文件目录时需追加 `-Registry`，只在测试进程内重定向当前用户注册表。
 
 ```powershell
 .\tests\packaging\Verify-Manager.ps1 -Package $studio -PlayerDirectory $player
 .\tests\packaging\Verify-Studio.ps1 -Standard $standard -Studio $studio -PlayerDirectory $player -Assets $assets
 ```
 
-### v0.3 开发包验证
+### v0.3.1 开发包验证
 
 - 四种组合均检查 ZIP、SHA-256、应用与扩展版本、运行时类型、组件清单和本地路径。Standard 已在隔离的注册表和 INI 配置验证 Lite 与 Full 双向升级。
 - Studio 已验证图形组件冲突拦截、安装失败回滚、按组件安装、回退上一版、退回 Standard、卸载与历史保留。Lite 已验证模型下载和哈希检查，Full 使用包内资源。
-- 1.7.22859.0 默认 EVR 隔离副本上使用公开测试素材验证了主画面预览、暂停同帧调整、网格和精修、人物同步及美体。覆盖范围限短时 SDR 样本。长时稳定性、复杂运动、HDR 和内置 D3D11 图像处理仍待验证。
+- 1.7.22859.0 默认 EVR 隔离副本上使用公开测试素材验证了主画面预览、暂停同帧调整、网格和精修、人物同步及美体。覆盖范围限短时 SDR 样本。
+- 1.7.23172.0 内置 D3D11 的验证范围和复测步骤见[Studio 实播验证](probes/BeautyProbe/README.md#studio-内置-d3d11)。长时稳定性、复杂运动和 HDR 仍待验证。
 
 ### v0.2.1 发布验证
 
