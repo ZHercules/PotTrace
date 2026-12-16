@@ -1,6 +1,6 @@
 ﻿# Real x64 binaries, disposable directories. No playback, no shared registry keys or shortcuts.
 param([Parameter(Mandatory)][string]$Standard,[Parameter(Mandatory)][string]$Studio,
-      [Parameter(Mandatory)][string]$PlayerDirectory,[string]$Assets)
+      [Parameter(Mandatory)][string]$PlayerDirectory,[string]$Assets,[switch]$Registry)
 $ErrorActionPreference='Stop'
 function Assert-Result($ok,$reason){if(!$ok){throw $reason}}
 function Assert-Rejected([scriptblock]$operation,[string]$pattern){
@@ -22,16 +22,43 @@ function Install-Components([string]$choice){
 $null=New-Item -Path $player,$data -ItemType Directory
 foreach($file in 'PotPlayerMini64.exe','PotPlayer64.dll'){Copy-Item -LiteralPath "$PlayerDirectory\$file" -Destination $player}
 $ini="$player\PotPlayerMini64.ini"
-Set-Content $ini '[Settings]' -Encoding Unicode
-$before=(Get-FileHash $ini).Hash
+if($Registry){
+ Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class StudioTestKey{[DllImport("advapi32.dll")] public static extern int RegOverridePredefKey(IntPtr key, IntPtr replacement);}'
+ $hkcu=[IntPtr](-2147483647)
+ $realKey=[Microsoft.Win32.Registry]::CurrentUser
+ $testName="Software\PotTrace-StudioTest-"+[guid]::NewGuid().ToString('N')
+ $testKey=$realKey.CreateSubKey($testName)
+}
+try{
+if($Registry){
+ $meta=$testKey.CreateSubKey('Software\DAUM\PotPlayer64')
+ $meta.SetValue('ProgramPath',"$player\PotPlayerMini64.exe")
+ $meta.Dispose()
+ $fixtureProfile=$testKey.CreateSubKey('Software\DAUM\PotPlayerMini64')
+ $settings=$fixtureProfile.CreateSubKey('Settings')
+ $settings.SetValue('VideoRen2',15)
+ Assert-Result (([StudioTestKey]::RegOverridePredefKey($hkcu,$testKey.Handle.DangerousGetHandle())) -eq 0) 'Cannot isolate registry'
+}else{
+ Set-Content $ini '[Settings]' -Encoding Unicode
+ $before=(Get-FileHash $ini).Hash
+}
 Set-Content "$data\pottrace.db" 'original'
 Set-Content "$data\settings.json" 'original'
 Set-Content "$player\ReShade.ini" 'user-owned'
 & "$Standard\Install.ps1" -PotPlayerPath $player -InstallRoot $root -DataRoot $data
-$stats=(Get-FileHash "$plugin\PlaybackStatistics - PotTrace.as").Hash
-Add-Content $ini 'VideoRen2=15' -Encoding Unicode
-Assert-Rejected {Install-Components 'Body'} 'EVR'
-[IO.File]::WriteAllText($ini,([IO.File]::ReadAllText($ini) -replace 'VideoRen2=15\r?\n',''),[Text.Encoding]::Unicode)
+# Returning to Core activates the current package's statistics extension.
+$stats=(Get-FileHash "$Studio\plugin\PlaybackStatistics - PotTrace.as").Hash
+Assert-Result ((Get-FileHash "$plugin\PlaybackStatistics - PotTrace.as").Hash -eq
+ (Get-FileHash "$Standard\plugin\PlaybackStatistics - PotTrace.as").Hash) 'Original statistics extension mismatch'
+if($Registry){
+ $settings.SetValue('VideoRen2',1)
+ Assert-Rejected {Install-Components 'Body'} 'D3D11'
+ $settings.SetValue('VideoRen2',15)
+}else{
+ Add-Content $ini 'VideoRen2=15'  -Encoding Unicode
+ Assert-Rejected {Install-Components 'Body'} 'EVR'
+ [IO.File]::WriteAllText($ini,([IO.File]::ReadAllText($ini) -replace 'VideoRen2=15\r?\n',''),[Text.Encoding]::Unicode)
+}
 Assert-Rejected {Install-Components 'Body'} 'ReShade'
 Assert-Result ((Get-Content "$player\ReShade.ini") -eq 'user-owned') 'Changed foreign config'
 [IO.File]::Delete("$player\ReShade.ini")
@@ -83,7 +110,19 @@ foreach($path in "$player\PotTraceFace.addon64","$plugin\ReShade64.dll","$player
 Install-Components 'Face'
 & "$Studio\Uninstall.ps1" -PotPlayerPath $player
 Assert-Result (!(Test-Path $record) -and !(Test-Path "$player\PotTraceFace.addon64")) 'Did not uninstall Studio'
-Assert-Result ((Get-FileHash $ini).Hash -eq $before) 'INI changed'
+if($Registry){
+ Assert-Result (!(Test-Path -LiteralPath $ini) -and $settings.GetValue('VideoRen2') -eq 15 -and $fixtureProfile.GetSubKeyNames() -notcontains 'Override') 'Registry not restored'
+}else{Assert-Result ((Get-FileHash $ini).Hash -eq $before) 'INI changed'}
 Assert-Result ((Get-Content "$data\pottrace.db") -eq 'original' -and (Get-Content "$data\settings.json") -eq 'original') 'User data changed'
 Assert-Result (@(Get-ChildItem $root -Recurse -File).Count -eq 0) 'Left program files'
 "PASS Standard -> Studio -> rollback -> Core -> Studio -> uninstall ($case)"
+
+}finally{
+ if($Registry){
+  [void][StudioTestKey]::RegOverridePredefKey($hkcu,[IntPtr]::Zero)
+  if($settings){$settings.Dispose()}
+  if($fixtureProfile){$fixtureProfile.Dispose()}
+  $testKey.Dispose()
+  $realKey.DeleteSubKeyTree($testName,$false)
+ }
+}

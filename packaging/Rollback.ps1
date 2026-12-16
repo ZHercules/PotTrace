@@ -32,7 +32,7 @@ if($state.RegistryBackend){
 }
 $beauty=$prior.Components -contains 'Beauty'
 $currentBeauty=$state.Components -contains 'Beauty'
-if($beauty){Assert-StudioPlayer $player $profileText}
+if($beauty){Assert-StudioPlayer $player}
 Assert-StudioOwnership $player $state $beauty
 $paths=Get-ActivationPaths $player $root ($beauty -or $currentBeauty) ([bool]$state.MenuShortcut)
 if($currentBeauty -and (Get-StudioLog $player)){$paths['ReShade.log']="$player\ReShade.log"}

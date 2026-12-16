@@ -4,6 +4,18 @@ using PotTrace.BeautyPreview;
 
 public class PreviewTests
 {
+    [Theory]
+    [InlineData(true, false, 15, true)]
+    [InlineData(true, false, 1, false)]
+    [InlineData(true, true, 15, false)]
+    [InlineData(false, false, 15, false)]
+    [InlineData(false, true, null, true)]
+    [InlineData(false, true, 15, false)]
+    public void StudioRequiresMatchedRendererAndProfile(bool registry, bool ini, int? renderer, bool expected)
+    {
+        Assert.Equal(expected, TestPlayer.ValidProfile(registry, ini, renderer));
+    }
+
     [Fact]
     public void QuickRestartWaitsForOldMappingAndNeverReusesItsContents()
     {

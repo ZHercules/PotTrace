@@ -59,11 +59,34 @@ function Assert-StudioOwnership([string]$Player,$State,[bool]$Enable){
   }
  }
 }
-function Assert-StudioPlayer([string]$Player,[string]$Profile){
- if((Get-FileHash -LiteralPath "$Player\PotPlayer64.dll").Hash -ne 'A8DB6C0503449A5E83C3F053AA1E1671A23C06C33A1F36A5EC4E92CDE6D23D12' -or
-    (Get-FileHash -LiteralPath "$Player\PotPlayerMini64.exe").Hash -ne '6F0F63BEE95D6715E0656F8B0BCBCCE0CC3B27F03F012C8B8C4C34557A2E1CB7' -or
-    !$Profile -or $Profile -match '(?im)^\s*VideoRen2\s*='){
-  throw 'Studio 仅支持 1.7.22859.0 x64 的默认 EVR 配置和 UTF-16LE INI。可选择仅安装统计。'
+function Assert-StudioPlayer([string]$Player){
+ $ini=Join-Path $Player 'PotPlayerMini64.ini'
+ $exe=Join-Path $Player 'PotPlayerMini64.exe'
+ $core=(Get-FileHash -LiteralPath "$Player\PotPlayer64.dll").Hash
+ if((Get-FileHash -LiteralPath $exe).Hash -ne '6F0F63BEE95D6715E0656F8B0BCBCCE0CC3B27F03F012C8B8C4C34557A2E1CB7'){
+  throw '播放器启动程序未通过 Studio 版本检查。'
+ }
+ if($core -eq 'B72FDFE269DF2062502897E752A0E83A5DB938975A62D8F31D441F7D3E83461E' -and ![IO.File]::Exists($ini)){
+  $user=[Microsoft.Win32.Registry]::CurrentUser
+  $meta=$user.OpenSubKey('Software\DAUM\PotPlayer64')
+  $settings=$user.OpenSubKey('Software\DAUM\PotPlayerMini64\Settings')
+  try{
+   if(!$meta -or $meta.GetValue('ProgramPath') -ne $exe -or !$settings -or
+      $settings.GetValue('VideoRen2') -ne 15 -or $settings.GetValueKind('VideoRen2') -ne [Microsoft.Win32.RegistryValueKind]::DWord){
+    throw 'Studio 需要当前用户登记的 1.7.23172.0 和内置 D3D11 渲染器。'
+   }
+   return
+  }finally{
+   if($settings){$settings.Dispose()}
+   if($meta){$meta.Dispose()}
+  }
+ }
+ if($core -ne 'A8DB6C0503449A5E83C3F053AA1E1671A23C06C33A1F36A5EC4E92CDE6D23D12' -or ![IO.File]::Exists($ini)){
+  throw 'Studio 仅支持 1.7.22859.0 默认 EVR（INI）或 1.7.23172.0 内置 D3D11（注册表）。'
+ }
+ $profileText=Read-PlayerIni $ini
+ if(!$profileText -or $profileText -match '(?im)^\s*VideoRen2\s*='){
+  throw 'Studio 在 1.7.22859.0 上需要默认 EVR 配置。'
  }
 }
 function Assert-Digest([string]$Path,[string]$Hash){

@@ -12,7 +12,7 @@
  $uiUndo.IsEnabled=[bool]$State.Rollback
  $available=$Manifest.Product -eq 'Studio'
  if($available){
-  try{Assert-StudioPlayer $Player (Read-PlayerIni "$Player\PotPlayerMini64.ini")}
+  try{Assert-StudioPlayer $Player}
   catch{$available=$false}
  }
  $uiBeauty.IsEnabled=$available

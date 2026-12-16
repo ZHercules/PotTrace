@@ -1,5 +1,5 @@
 ﻿param(
- [string]$Version='0.3.0',
+ [string]$Version='0.3.1',
  [ValidateSet('Standard','Studio','All')][string]$Product='All',
  [string]$ReShadeInclude,
  [string]$OfflineSetup,
