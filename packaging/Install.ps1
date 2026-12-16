@@ -51,7 +51,7 @@ if($collector){
   if($dll.VersionInfo.FileVersion -notmatch '^1, 7, 22859, 0$'){throw '当前包已验证 PotPlayer 1.7.22859.0 / EVR，请使用匹配版本。'}
  }
 }
-if($beauty){Assert-StudioPlayer $PotPlayerPath $iniBefore}
+if($beauty){Assert-StudioPlayer $PotPlayerPath}
 $files=@($manifest.Files)
 $expectedStudio=@()
 if($product -eq 'Studio'){

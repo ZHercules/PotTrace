@@ -46,6 +46,9 @@ internal sealed class TestPlayer
         return path;
     }
 
+    internal static bool ValidProfile(bool registry, bool ini, int? renderer) =>
+        registry ? !ini && renderer == 15 : ini && renderer == null;
+
     public TestPlayer(string folder, int? startupPid = null, bool installed = false)
     {
         Installed = installed;
@@ -56,14 +59,26 @@ internal sealed class TestPlayer
         var state = manifest.RootElement;
         var data = state.GetProperty("DataRoot").GetString() ?? throw new InvalidDataException();
         Statistics = state.GetProperty("Shortcut").GetString() ?? throw new InvalidDataException();
+        bool registry = installed && state.TryGetProperty("RegistryBackend", out var backend) && backend.GetBoolean();
         if (installed)
         {
+            int? renderer = null;
+            if (registry)
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\DAUM\PotPlayerMini64\Settings");
+                renderer = key?.GetValue("VideoRen2") as int?;
+                using var meta = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\DAUM\PotPlayer64");
+                if (!string.Equals(meta?.GetValue("ProgramPath") as string, Path.Combine(folder, "PotPlayerMini64.exe"),
+                    StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("当前播放器与已登记的路径不符");
+            }
+            else if (File.Exists(ini) && File.ReadLines(ini).Any(line =>
+                line.Split('=', 2)[0].Trim().Equals("VideoRen2", StringComparison.OrdinalIgnoreCase))) renderer = -1;
             var version = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
             var components = state.GetProperty("Components").EnumerateArray().Select(v => v.GetString()).ToArray();
             if (state.GetProperty("Product").GetString() != "Studio" || !components.Contains("Beauty") ||
                 !version.Equals(state.GetProperty("ActiveDirectory").GetString(), StringComparison.OrdinalIgnoreCase) ||
                 !folder.Equals(state.GetProperty("Player").GetString(), StringComparison.OrdinalIgnoreCase) ||
-                !File.Exists(ini) || !File.Exists(Path.Combine(folder, "PotTraceFace.addon64")))
+                !ValidProfile(registry, File.Exists(ini), renderer) || !File.Exists(Path.Combine(folder, "PotTraceFace.addon64")))
                 throw new InvalidOperationException("请用组件管理器修复本播放器的 Studio 安装");
             models = Path.Combine(version, "models");
             SupportsFace = components.Contains("Face");
@@ -99,10 +114,11 @@ internal sealed class TestPlayer
         var exe = Verified(Path.Combine(folder, "PotPlayerMini64.exe"),
             "6F0F63BEE95D6715E0656F8B0BCBCCE0CC3B27F03F012C8B8C4C34557A2E1CB7");
         Verified(Path.Combine(folder, "PotPlayer64.dll"),
-            "A8DB6C0503449A5E83C3F053AA1E1671A23C06C33A1F36A5EC4E92CDE6D23D12");
+            registry ? "B72FDFE269DF2062502897E752A0E83A5DB938975A62D8F31D441F7D3E83461E"
+                     : "A8DB6C0503449A5E83C3F053AA1E1671A23C06C33A1F36A5EC4E92CDE6D23D12");
         var players = Process.GetProcessesByName("PotPlayerMini64").Where(p =>
             string.Equals(p.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (players.Length != 1) throw new InvalidOperationException("请先打开一个 1.7.22859.0 播放器");
+        if (players.Length != 1) throw new InvalidOperationException("请只打开一个匹配当前安装的播放器");
         process = players[0];
         if (startupPid.HasValue)
         {

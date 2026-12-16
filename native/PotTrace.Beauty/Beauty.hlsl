@@ -1,5 +1,18 @@
 // Full-range SDR R'G'B' after Rec.709 conversion. No temporal samples.
 #ifdef POTTRACE_EVR_PREVIEW
+#ifdef POTTRACE_DX11_ADDON
+Texture2D<float4> image : register(t0);
+Texture2D<float4> area : register(t1);
+SamplerState linearClamp : register(s0);
+cbuffer Preview : register(b0) { float4 p0, controls, shape; };
+#ifdef POTTRACE_BASIC_ADDON
+#define smoothing controls.x
+#define lift controls.y
+#define warmth controls.z
+#endif
+#define READ_AT(texture, uv) texture.SampleLevel(linearClamp,uv,0)
+#define TARGET SV_Target
+#else
 // The test player's ps_3_0 pass supplies the input size in c0.
 sampler s0 : register(s0);
 float4 p0 : register(c0);
@@ -13,6 +26,10 @@ float4 basicControls : register(c1);
 sampler area : register(s1);
 float4 controls : register(c1);
 float4 shape : register(c2);
+#endif
+#define READ_AT(texture, uv) tex2D(texture,uv)
+#define image s0
+#define TARGET COLOR
 #endif
 #define NEIGHBOR_LOOP [loop]
 #else
@@ -51,7 +68,9 @@ float skinWeight(float3 rgb, float y) {
 }
 
 float3 tap(float2 coord, float2 halfp) {
-#ifdef POTTRACE_EVR_PREVIEW
+#ifdef POTTRACE_DX11_ADDON
+    return image.SampleLevel(linearClamp,coord,0).rgb;
+#elif defined(POTTRACE_EVR_PREVIEW)
     return tex2Dlod(s0,float4(clamp(coord,halfp,1-halfp),0,0)).rgb;
 #else
     return Source.SampleLevel(LinearClamp,coord,0).rgb;
@@ -109,14 +128,21 @@ float toneCoverage(float2 uv, float2 size, float2 halfp, float3 guide) {
 #endif
 
 #ifdef POTTRACE_EVR_PREVIEW
-float4 main(float2 tex : TEXCOORD0) : COLOR {
+#ifdef POTTRACE_DX11_ADDON
+// SV_Position occupies v0 in the fullscreen VS. Derive UV from the pixel
+// center so a cropped viewport never samples outside its source texture.
+float4 main(float4 position : SV_Position) : TARGET {
+    float2 tex=(position.xy-p0.zw)/p0.xy;
+#else
+float4 main(float2 tex : TEXCOORD0) : TARGET {
+#endif
     float2 stepXY = 1.0 / p0.xy;
     float2 halfp = stepXY * 0.5;
 #ifdef POTTRACE_FACE_ADDON
-    float4 region = tex2D(area, tex);
+    float4 region = READ_AT(area, tex);
     float2 displacement = (region.ba*255.0 - 128.0)*(0.035/127.0);
     tex = clamp(tex + displacement*(region.g < 0.5 ? shape.y : shape.x), halfp, 1.0-halfp);
-    float2 maskPair = tex2D(area, tex).rg;
+    float2 maskPair = READ_AT(area, tex).rg;
     float bodyWeight = saturate((maskPair.g*255.0-128.0)/127.0);
     bool bodyPixel = bodyWeight>0 && max(shape.z,shape.w)>0 && maskPair.r==0;
     float localWeight = bodyPixel ? bodyWeight : maskPair.r;
@@ -124,7 +150,7 @@ float4 main(float2 tex : TEXCOORD0) : COLOR {
     float lift = bodyPixel ? shape.w : controls.y;
     float warmth = bodyPixel ? 0 : controls.z;
 #endif
-    float4 center = tex2D(s0, tex);
+    float4 center = READ_AT(image, tex);
     float2 uv = tex;
     float2 size = p0.xy;
 #else
