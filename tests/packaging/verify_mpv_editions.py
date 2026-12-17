@@ -1,0 +1,71 @@
+"""Verify the mpv ZIP matrix, including the installed app and runtime identity."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+from zipfile import ZipFile
+
+
+def verify(folder, version, product, edition):
+    name = f'v{version}-win11-x64-mpv-dev-{product.lower()}-{edition.lower()}'
+    path = folder / (name + '.zip')
+    expected = path.with_suffix('.zip.sha256').read_text('ascii').strip()
+    assert expected == f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}', 'Bad archive digest'
+    with ZipFile(path) as archive:
+        prefix = name + '/'
+        assert all(k.startswith(prefix) for k in archive.namelist())
+        files = {k.removeprefix(prefix) for k in archive.namelist()}
+        assert len(files) == len(archive.namelist())
+        assert {'Install.ps1', 'Install.cmd', 'manifest.json', 'README.md'} <= files
+        assert not any(k.endswith(('.pdb', '.db', '.log', '/mpv.exe', '/mpv.id')) for k in files)
+        manifest = json.loads(archive.read(prefix + 'manifest.json'))
+        assert manifest['Player'] == 'mpv'
+        payload = {f['Path']: f['Sha256'] for f in manifest['Files']}
+        assert set(payload) == {k[8:] for k in files if k.startswith('payload/')}
+        for key, digest in payload.items():
+            assert hashlib.sha256(archive.read(prefix + 'payload/' + key)).hexdigest() == digest, key
+        assert {'app/PotTrace.exe', 'portable_config/scripts/PotTrace.dll'} <= payload.keys()
+        info = json.loads(archive.read(prefix + 'payload/app/installation.json'))
+        for record in (manifest, info):
+            assert (record['Product'], record['Edition'], record['Version']) == (product, edition, version)
+        lite = edition == 'Lite'
+        studio = product == 'Studio'
+        assert info['Components'] == (['Core', 'Beauty', 'Face', 'Body', 'Person'] if studio else ['Core'])
+        for key in ('coreclr.dll', 'hostfxr.dll', 'PresentationFramework.dll'):
+            assert ('app/' + key in payload) == (not lite), key
+        for key in ('app/PotTrace.BeautyPreview.exe', 'app/PotTrace.FaceHost.exe', 'PotTraceFace.addon64',
+                    'ReShade.ini', 'portable_config/mpv.conf'):
+            assert (key in payload) == studio, key
+        for key in ('PackageResources.ps1', 'Language.ps1', 'Setup.en-US.json'):
+            assert (key in files) == lite, key
+        for program in (['PotTrace', 'PotTrace.BeautyPreview'] if studio else ['PotTrace']):
+            runtime = json.loads(archive.read(prefix + 'payload/app/' + program + '.runtimeconfig.json'))['runtimeOptions']
+            assert ('includedFrameworks' in runtime) == (not lite)
+            if lite:
+                assert any(x['name'] == 'Microsoft.WindowsDesktop.App' and x['version'].startswith('10.')
+                           for x in runtime['frameworks'])
+        assert ('app/ReShade64.dll' in payload) == (studio and not lite)
+        assert ('app/Assets.json' in payload) == (studio and lite)
+        models = {key[11:] for key in payload if key.startswith('app/models/')}
+        if lite or not studio:
+            assert not models
+        if studio:
+            if lite:
+                catalog = json.loads(archive.read(prefix + 'payload/app/Assets.json'))
+                models = {item['Name'] for item in catalog}
+            assert len(models) == 9
+            assert {'face_landmarker.task', 'pose_landmarker_lite.task',
+                    'face_recognition_sface_2021dec.onnx', 'libmediapipe.dll'} <= models
+        print(f'{name} {path.stat().st_size / 1048576:.2f} MiB OK')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('version')
+    parser.add_argument('--folder', type=Path, default=Path('artifacts'))
+    parser.add_argument('--edition', choices=('Lite', 'Full', 'Both'), default='Both')
+    options = parser.parse_args()
+    for sku in ('Standard', 'Studio'):
+        for variant in ('Lite', 'Full'):
+            if options.edition in ('Both', variant):
+                verify(options.folder, options.version, sku, variant)

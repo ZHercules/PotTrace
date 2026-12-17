@@ -152,6 +152,14 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
             require(Path(winreg.QueryValueEx(key,"ProgramPath")[0])==exe,"wrong registered player")
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r"Software\DAUM\PotPlayerMini64\Settings") as key:
             require(winreg.QueryValueEx(key,"VideoRen2")== (15,winreg.REG_DWORD),"expected D3D11")
+    elif studio and record.get("StudioRenderer") == "D3D11":
+        import configparser
+        profile = configparser.ConfigParser(interpolation=None)
+        profile.read_string(ini.read_text(encoding="utf-16"))
+        require("PotTraceFixture" in profile and profile.get("Settings", "VideoRen2") == "15" and
+                Path(record["Player"]) == folder and digest((folder/"PotPlayer64.dll").read_bytes()) ==
+                "b72fdfe269df2062502897e752a0e83a5db938975a62d8f31d441f7d3e83461e",
+                "D3D11 INI test fixture required")
     else:
         require(digest((folder/"PotPlayer64.dll").read_bytes())==
                 "a8db6c0503449a5e83c3f053aa1e1671a23c06c33a1f36a5ec4e92cde6d23d12" and

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -18,6 +19,8 @@ internal sealed class TestPlayer
     private readonly nint main;
     private readonly string directory, connectionString;
     private readonly OwnedShader? shader;
+    private readonly MemoryMappedViewAccessor? mpv;
+    public bool IsMpv => mpv != null;
     public bool Installed { get; }
     public bool SupportsBody { get; }
     private readonly string models;
@@ -30,24 +33,76 @@ internal sealed class TestPlayer
     public HitFrame? Frame => bound.HasValue ? face?.ReadFrame() : null;
     public void PrepareFace()
     {
-        if (!SupportsFace) throw new InvalidOperationException("未安装精准面部组件");
+        if (!SupportsFace) throw new InvalidOperationException(L.T("未安装精准面部组件"));
         face ??= new FacePreview(process, main, models);
     }
     private (string Title, string Session, long Duration, nint Surface)? bound;
     public bool Exited => process.HasExited;
     public nint Main => main;
+    public string SettingsPath { get; }
+    public bool D3D11 { get; }
     public string Statistics { get; }
 
     private static string Verified(string path, string hash)
     {
-        if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) throw new IOException("组件文件路径异常");
+        if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) throw new IOException(L.T("组件文件路径异常"));
         using var file = File.OpenRead(path);
-        if (Convert.ToHexString(SHA256.HashData(file)) != hash) throw new IOException("组件文件版本不匹配");
+        if (Convert.ToHexString(SHA256.HashData(file)) != hash) throw new IOException(L.T("组件文件版本不匹配"));
         return path;
     }
 
     internal static bool ValidProfile(bool registry, bool ini, int? renderer) =>
         registry ? !ini && renderer == 15 : ini && renderer == null;
+
+    internal static bool ValidIni(string text, bool modern)
+    {
+        try { return new PotTrace.Compatibility.StudioProfile(text).Matches(modern); }
+        catch (InvalidDataException) { return false; }
+    }
+
+    private static bool MatchesIni(string path, bool modern)
+    {
+        if (!File.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) return false;
+        var bytes = File.ReadAllBytes(path);
+        return bytes.Length >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe &&
+            ValidIni(new UnicodeEncoding(false, true, true).GetString(bytes, 2, bytes.Length - 2), modern);
+    }
+
+    // The mpv plugin owns the media token. A mutable window title and the
+    // history database cannot establish the identity of a paused video.
+    public static string MpvId() => "mpv-" + Guid.ParseExact(
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "mpv.id")).Trim(), "N").ToString("N");
+
+    public TestPlayer(int pid, string folder)
+    {
+        Installed = D3D11 = true;
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        directory = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+        connectionString = "";
+        SettingsPath = Path.Combine(root, "Data", "settings.json");
+        Statistics = Path.Combine(directory, "PotTrace.exe");
+        L.SetLanguage(L.ReadPreference(SettingsPath));
+        models = Path.Combine(directory, "models");
+        SupportsFace = File.Exists(Path.Combine(models, "face_landmarker.task")) &&
+            File.Exists(Path.Combine(directory, "PotTrace.FaceHost.exe"));
+        SupportsBody = SupportsFace && File.Exists(Path.Combine(models, "pose_landmarker_lite.task"));
+        process = Process.GetProcessById(pid);
+        if (!directory.Equals(Path.Combine(root, "app"), StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(process.MainModule?.FileName, Path.Combine(root, "mpv.exe"), StringComparison.OrdinalIgnoreCase) ||
+            !File.Exists(Path.Combine(root, "PotTraceFace.addon64")))
+            throw new InvalidOperationException(L.T("播放器已更换"));
+        var name = FormattableString.Invariant($@"Local\PotTrace.Mpv.{pid}.{process.StartTime.ToFileTimeUtc()}");
+        using var file = MemoryMappedFile.OpenExisting(name, MemoryMappedFileRights.ReadWrite);
+        mpv = file.CreateViewAccessor(0, 12);
+        while (!process.HasExited)
+        {
+            process.Refresh();
+            main = process.MainWindowHandle;
+            if (main != 0 && Class(main) == "mpv") break;
+            Thread.Sleep(80);
+        }
+        CheckOwner(main);
+    }
 
     public TestPlayer(string folder, int? startupPid = null, bool installed = false)
     {
@@ -58,8 +113,13 @@ internal sealed class TestPlayer
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(plugin, "pottrace-install.json")));
         var state = manifest.RootElement;
         var data = state.GetProperty("DataRoot").GetString() ?? throw new InvalidDataException();
+        SettingsPath = Path.Combine(data, "settings.json");
+        L.SetLanguage(L.ReadPreference(SettingsPath));
         Statistics = state.GetProperty("Shortcut").GetString() ?? throw new InvalidDataException();
         bool registry = installed && state.TryGetProperty("RegistryBackend", out var backend) && backend.GetBoolean();
+        bool modern = registry || (installed && state.TryGetProperty("StudioRenderer", out var marker) &&
+            marker.GetString() == "D3D11");
+        D3D11 = modern;
         if (installed)
         {
             int? renderer = null;
@@ -69,17 +129,17 @@ internal sealed class TestPlayer
                 renderer = key?.GetValue("VideoRen2") as int?;
                 using var meta = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\DAUM\PotPlayer64");
                 if (!string.Equals(meta?.GetValue("ProgramPath") as string, Path.Combine(folder, "PotPlayerMini64.exe"),
-                    StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("当前播放器与已登记的路径不符");
+                    StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException(L.T("当前播放器与已登记的路径不符"));
             }
-            else if (File.Exists(ini) && File.ReadLines(ini).Any(line =>
-                line.Split('=', 2)[0].Trim().Equals("VideoRen2", StringComparison.OrdinalIgnoreCase))) renderer = -1;
+            if (registry ? !ValidProfile(true, File.Exists(ini), renderer) : !MatchesIni(ini, modern))
+                throw new InvalidOperationException(L.T("配置来源或渲染器已改变，请在组件管理中重新检测。"));
             var version = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
             var components = state.GetProperty("Components").EnumerateArray().Select(v => v.GetString()).ToArray();
             if (state.GetProperty("Product").GetString() != "Studio" || !components.Contains("Beauty") ||
                 !version.Equals(state.GetProperty("ActiveDirectory").GetString(), StringComparison.OrdinalIgnoreCase) ||
                 !folder.Equals(state.GetProperty("Player").GetString(), StringComparison.OrdinalIgnoreCase) ||
-                !ValidProfile(registry, File.Exists(ini), renderer) || !File.Exists(Path.Combine(folder, "PotTraceFace.addon64")))
-                throw new InvalidOperationException("请用组件管理器修复本播放器的 Studio 安装");
+                !File.Exists(Path.Combine(folder, "PotTraceFace.addon64")))
+                throw new InvalidOperationException(L.T("请用组件管理器修复本播放器的 Studio 安装"));
             models = Path.Combine(version, "models");
             SupportsFace = components.Contains("Face");
             SupportsBody = components.Contains("Body");
@@ -97,7 +157,7 @@ internal sealed class TestPlayer
                 !File.ReadLines(Path.Combine(plugin, "pottrace-bridge.ini")).Any(line => line.StartsWith("Channel=beauty22859-")) ||
                 data != Path.Combine(test.FullName, "Data") ||
                 Statistics != Path.Combine(test.FullName, "Programs", "PotTrace", "播放统计.lnk"))
-                throw new InvalidOperationException("未找到配套的测试统计配置");
+                throw new InvalidOperationException(L.T("未找到配套的测试统计配置"));
             models = Path.Combine(root.Parent!.FullName, ".tools", "beauty-runtime");
             SupportsFace = File.Exists(Path.Combine(folder, "PotTraceFace.addon64"));
             SupportsBody = true;
@@ -114,15 +174,15 @@ internal sealed class TestPlayer
         var exe = Verified(Path.Combine(folder, "PotPlayerMini64.exe"),
             "6F0F63BEE95D6715E0656F8B0BCBCCE0CC3B27F03F012C8B8C4C34557A2E1CB7");
         Verified(Path.Combine(folder, "PotPlayer64.dll"),
-            registry ? "B72FDFE269DF2062502897E752A0E83A5DB938975A62D8F31D441F7D3E83461E"
+            modern ? "B72FDFE269DF2062502897E752A0E83A5DB938975A62D8F31D441F7D3E83461E"
                      : "A8DB6C0503449A5E83C3F053AA1E1671A23C06C33A1F36A5EC4E92CDE6D23D12");
         var players = Process.GetProcessesByName("PotPlayerMini64").Where(p =>
             string.Equals(p.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (players.Length != 1) throw new InvalidOperationException("请只打开一个匹配当前安装的播放器");
+        if (players.Length != 1) throw new InvalidOperationException(L.T("请只打开一个匹配当前安装的播放器"));
         process = players[0];
         if (startupPid.HasValue)
         {
-            if (process.Id != startupPid) throw new InvalidOperationException("播放器已更换");
+            if (process.Id != startupPid) throw new InvalidOperationException(L.T("播放器已更换"));
             var deadline = Environment.TickCount64 + 10000;
             while (!process.HasExited && Environment.TickCount64 < deadline)
             {
@@ -133,7 +193,7 @@ internal sealed class TestPlayer
         }
         main = process.MainWindowHandle;
         CheckOwner(main);
-        if (Class(main) != "PotPlayer64") throw new InvalidOperationException("未找到测试主窗口");
+        if (Class(main) != "PotPlayer64") throw new InvalidOperationException(L.T("未找到测试主窗口"));
         directory = Path.Combine(folder, "PxShader");
         if (installed) return;
         CheckPair();
@@ -146,7 +206,7 @@ internal sealed class TestPlayer
     {
         if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint) ||
             Directory.GetFiles(directory, "*.txt").Length != 2)
-            throw new InvalidOperationException("测试着色器列表发生变化");
+            throw new InvalidOperationException(L.T("测试着色器列表发生变化"));
         Verified(Path.Combine(directory, "PotTraceCalibrationB.txt"),
             "BDD42462F4690F64C35BABD177F8A15BD31F020E2177D50FEA0C227ADD43E00D");
     }
@@ -161,25 +221,25 @@ internal sealed class TestPlayer
             WHERE json_extract(Payload,'$.EndedUtc') IS NULL LIMIT 2
             """;
         using var reader = command.ExecuteReader();
-        if (!reader.Read()) throw new InvalidOperationException("请先打开影片并等待统计连接");
+        if (!reader.Read()) throw new InvalidOperationException(L.T("请先打开影片并等待统计连接"));
         var session = reader.GetString(0);
         var name = Path.GetFileName(reader.GetString(1));
         if (name.Length == 0 || !title.Contains(name, StringComparison.OrdinalIgnoreCase) || reader.Read())
-            throw new InvalidOperationException("无法唯一确认当前影片");
+            throw new InvalidOperationException(L.T("无法唯一确认当前影片"));
         return session;
     }
 
     private void CheckOwner(nint window)
     {
         if (Exited || GetWindowThreadProcessId(window, out var owner) == 0 || owner != process.Id)
-            throw new InvalidOperationException("播放器已断开");
+            throw new InvalidOperationException(L.T("播放器已断开"));
     }
 
     private long Send(nint window, uint message, int value)
     {
         CheckOwner(window);
         if (SendMessageTimeoutW(window, message, value, 0, 3, 400, out var result) == 0)
-            throw new TimeoutException("播放器响应超时");
+            throw new TimeoutException(L.T("播放器响应超时"));
         return result;
     }
 
@@ -202,23 +262,42 @@ internal sealed class TestPlayer
                 matches.Add(child);
             return true;
         }, 0);
-        if (matches.Count != 1) throw new InvalidOperationException("无法唯一确认视频窗口");
+        if (matches.Count != 1) throw new InvalidOperationException(L.T("无法唯一确认视频窗口"));
         CheckOwner(matches[0]);
         return matches[0];
     }
 
     public void Check(bool refresh = true)
     {
+        if (mpv != null)
+        {
+            CheckOwner(main);
+            var currentToken = mpv.ReadInt32(0);
+            if (currentToken == 0 || IsIconic(main) || !IsWindowVisible(main))
+                throw new InvalidOperationException(L.T("mpv 视频窗口未就绪"));
+            long token = Math.Abs((long)currentToken);
+            if (bound.HasValue && bound.Value.Duration != token)
+                throw new InvalidOperationException(L.T("影片或视频窗口已变化"));
+            paused = currentToken < 0;
+            bound = ("mpv", "", token, main);
+            mpv.Write(4, (int)token);
+            if (refresh && face != null)
+            {
+                face.Pulse(paused);
+                if (paused && face.Retry) Repaint(main);
+            }
+            return;
+        }
         var state = Send(main, Query, 0x5006);
         if (IsIconic(main) || !IsWindowVisible(main) || state is not (1 or 2))
-            throw new InvalidOperationException("请保持影片可见");
+            throw new InvalidOperationException(L.T("请保持影片可见"));
         paused = state == 1;
         var duration = Send(main, Query, 0x5002);
         var title = new StringBuilder(1024);
         GetWindowTextW(main, title, title.Capacity);
         var current = (title.ToString(), Session(title.ToString()), duration, Surface());
         if (duration <= 0 || (bound != null && bound != current))
-            throw new InvalidOperationException("影片或视频窗口已变化");
+            throw new InvalidOperationException(L.T("影片或视频窗口已变化"));
         bound = current;
         if (refresh && face != null)
         {
@@ -230,6 +309,7 @@ internal sealed class TestPlayer
     private void Repaint(nint surface)
     {
         CheckOwner(surface);
+        if (mpv != null) { mpv.Write(8, 1); return; }
         if (IsChild(main, surface)) RedrawWindow(surface, 0, 0, 0x485);
     }
 
@@ -253,9 +333,9 @@ internal sealed class TestPlayer
             face!.Pulse(paused);
             face.Set(look.Value);
             if (paused) Repaint(surface);
-            var deadline = Environment.TickCount64 + 180;
+            var deadline = Environment.TickCount64 + (IsMpv ? 650 : 180);
             while (!face.Acknowledged && Environment.TickCount64 < deadline) Thread.Sleep(3);
-            if (!face.Acknowledged) throw new InvalidOperationException("未收到目标视频窗口的渲染回执");
+            if (!face.Acknowledged) throw new InvalidOperationException(L.T("未收到目标视频窗口的渲染回执"));
             return;
         }
         shader!.Write(look.Value);
@@ -267,7 +347,7 @@ internal sealed class TestPlayer
             return;
         }
         if (!IsWindowVisible(surface) || !IsChild(main, surface))
-            throw new InvalidOperationException("视频窗口已变化");
+            throw new InvalidOperationException(L.T("视频窗口已变化"));
         Redraw.Batch(
             () => Send(surface, SetRedraw, 0),
             () => Send(main, Command, TogglePassThrough),
@@ -319,6 +399,7 @@ internal sealed class TestPlayer
         }
         finally
         {
+            mpv?.Write(4, 0);
             bound = null;
             shader?.Restore();
         }

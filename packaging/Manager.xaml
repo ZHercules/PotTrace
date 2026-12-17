@@ -1,5 +1,5 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="PotTrace · 组件管理"
- Width="552" SizeToContent="Height" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
+ Width="680" SizeToContent="Height" ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen"
  Background="#202124" Foreground="#E3E5E8" FontFamily="Microsoft YaHei UI" FontSize="14">
  <Window.Resources>
   <Style TargetType="CheckBox">
@@ -21,13 +21,40 @@
    </ControlTemplate></Setter.Value></Setter>
   </Style>
  </Window.Resources>
- <StackPanel Margin="24">
-  <TextBlock Name="TitleText" FontSize="21" Foreground="#90DFE9" FontWeight="SemiBold"/>
-  <TextBlock Name="Target" Margin="0,6,0,0" Foreground="#B6C4D1" TextWrapping="Wrap"/>
+ <ScrollViewer VerticalScrollBarVisibility="Auto">
+ <StackPanel Margin="22">
+  <DockPanel>
+   <ComboBox Name="LanguageChoice" DockPanel.Dock="Right" Width="116" Height="28" VerticalContentAlignment="Center"
+    AutomationProperties.Name="Language / 语言">
+    <ComboBoxItem Content="简体中文"/><ComboBoxItem Content="English"/>
+   </ComboBox>
+   <TextBlock Name="TitleText" FontSize="21" Foreground="#90DFE9" FontWeight="SemiBold" TextWrapping="Wrap"/>
+  </DockPanel>
+  <DockPanel Margin="0,6,0,0">
+   <Button DockPanel.Dock="Right" Name="Reselect" Padding="10,4" Content="重选播放器"/>
+   <TextBlock Name="Target" VerticalAlignment="Center" Foreground="#B6C4D1" TextWrapping="Wrap"/>
+  </DockPanel>
   <TextBlock Name="Current" Margin="0,8,0,12" TextWrapping="Wrap"/>
+  <Border Background="#252C33" CornerRadius="6" Padding="13,10" Margin="0,0,0,10">
+   <StackPanel>
+    <TextBlock Name="Summary" Foreground="#90DFE9" FontWeight="SemiBold" TextWrapping="Wrap"/>
+    <TextBlock Name="Blocker" Foreground="#FFD69E" TextWrapping="Wrap" Margin="0,4,0,0"/>
+    <Expander Name="Details" Header="兼容性检测明细" Foreground="#C1D5E5" Margin="0,6">
+     <TextBox Name="DetailsText" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0"
+      VerticalScrollBarVisibility="Auto" MaxHeight="170" Padding="8,5" Margin="0,6,0,0"
+      Background="#1F2429" Foreground="#E1E9ED" FontSize="13"/>
+    </Expander>
+    <WrapPanel>
+     <Button Name="Refresh" Content="重新检测"/>
+     <Button Name="Export" Content="导出诊断报告"/>
+     <Button Name="Repair" Content="修复渲染器…"/>
+     <Button Name="Restore" Content="撤销修复…"/>
+    </WrapPanel>
+   </StackPanel>
+  </Border>
   <Border Background="#292C30" CornerRadius="6" Padding="16,10">
    <StackPanel>
-    <CheckBox IsEnabled="False" IsChecked="True" Content="播放统计　·　历史、观看汇总与快捷键"/>
+    <CheckBox Name="Core" IsEnabled="False" IsChecked="True" Content="播放统计　·　历史、观看汇总与快捷键"/>
     <CheckBox Name="Beauty" Content="基础美颜　·　磨皮、提亮、肤色"/>
     <CheckBox Name="Face" Margin="22,6" Content="精准面部　·　网格、五官、手动精修"/>
     <CheckBox Name="Body" Margin="44,6" Content="美体　·　小头、瘦身、腿型、磨皮和美白"/>
@@ -44,14 +71,15 @@
   </StackPanel>
   <TextBlock Name="Notice" Foreground="#B6C4D1" FontSize="12" TextWrapping="Wrap" LineHeight="19"
     Text="选用 AI 即同意 MediaPipe 可能向 Google 发送性能和使用指标。影片画面和人物特征在本机处理。"/>
-  <TextBlock Margin="0,10,0,16" Foreground="#B6C4D1" FontSize="12" Text="应用将按勾选结果安装或修复，取消勾选会移除对应功能。保留播放历史。"/>
+  <TextBlock Name="ApplyNote" TextWrapping="Wrap" Margin="0,10,0,16" Foreground="#B6C4D1" FontSize="12" Text="应用将按勾选结果安装或修复，取消勾选会移除对应功能。保留播放历史。"/>
   <DockPanel>
    <Button DockPanel.Dock="Left" Name="Remove" Content="卸载全部"/>
    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
     <Button Name="Undo" Content="回退上一版"/>
-    <Button IsCancel="True" Content="取消"/>
+    <Button Name="Cancel" IsCancel="True" Content="取消"/>
     <Button Name="Apply" Background="#385973" Content="应用更改"/>
    </StackPanel>
   </DockPanel>
  </StackPanel>
+ </ScrollViewer>
 </Window>

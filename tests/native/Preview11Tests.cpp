@@ -71,6 +71,9 @@ int main() {
         CHECK((sample(100,100)&0xff00)>(skin&0xff00));
         reset();
         std::fill_n(c.regions,gpu.tw*gpu.th,0x8000ff80u);
+        // A valid body mask can outlive the last visible face.
+        c.job.flags=7;
+        c.meshCount=0;
         c.jobShape.white=100;
         CHECK(gpu.draw(device.Get(),back.Get(),r,c,Settings{0,0,0,true}));
         CHECK((sample(100,100)&0xff00)>(skin&0xff00));

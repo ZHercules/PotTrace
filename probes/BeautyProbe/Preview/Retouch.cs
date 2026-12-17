@@ -62,9 +62,9 @@ internal sealed record HitFrame(nint Surface, int[] Tracks, int Left, int Top, i
     public int SelectedLetter { get; init; }
     public string Legend()
     {
-        var visible = Letters.Select(code => code is >= 65 and <= 90 ? ((char)code).ToString() : "待确认");
-        string text = Tracks.Length == 0 ? "当前画面无可用人脸" : $"当前画面  {string.Join(" · ", visible)}";
-        return SelectedLetter is >= 'A' and <= 'Z' ? $"{text}     精修目标  {(char)SelectedLetter}" : text;
+        var visible = Letters.Select(code => code is >= 65 and <= 90 ? ((char)code).ToString() : L.T("待确认"));
+        string text = Tracks.Length == 0 ? L.T("当前画面无可用人脸") : L.F($"当前画面  {string.Join(" · ", visible)}");
+        return SelectedLetter is >= 'A' and <= 'Z' ? L.F($"{text}     精修目标  {(char)SelectedLetter}") : text;
     }
 
     public Point Vertex(int face, int index, double width, double height)

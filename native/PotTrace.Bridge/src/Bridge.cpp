@@ -6,7 +6,7 @@
 #include <deque>
 #include <mutex>
 #include <atomic>
-#include "../include/BridgeSupport.h"
+#include "../include/PipeTransport.h"
 #include "../include/GraphTimeline.h"
 #include "../include/GraphPacket.h"
 #include "../include/PlaybackIdentity.h"
@@ -16,10 +16,6 @@
 
 namespace {
 using namespace pottrace;
-std::wstring wide(std::string_view s){int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),static_cast<int>(s.size()),nullptr,0);std::wstring r(n,L'\0');if(n)MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),r.data(),n);return r;}
-std::string utf8(std::wstring_view s){int n=WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0,nullptr,nullptr);std::string r(n,'\0');if(n)WideCharToMultiByte(CP_UTF8,0,s.data(),static_cast<int>(s.size()),r.data(),n,nullptr,nullptr);return r;}
-std::string guid(){GUID g;CoCreateGuid(&g);wchar_t value[40];StringFromGUID2(g,value,40);return utf8(std::wstring_view(value+1,36));}
-std::string utc(){SYSTEMTIME t;GetSystemTime(&t);char s[40];sprintf_s(s,"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds);return s;}
 std::string shiftedUtc(const std::string& stamp,int64_t deltaMs){
  if(!deltaMs)return stamp;SYSTEMTIME t{};
  if(sscanf_s(stamp.c_str(),"%hu-%hu-%huT%hu:%hu:%hu.%huZ",&t.wYear,&t.wMonth,&t.wDay,&t.wHour,&t.wMinute,&t.wSecond,&t.wMilliseconds)!=7)return stamp;
@@ -27,25 +23,19 @@ std::string shiftedUtc(const std::string& stamp,int64_t deltaMs){
  ft.dwLowDateTime=ticks.LowPart;ft.dwHighDateTime=ticks.HighPart;FileTimeToSystemTime(&ft,&t);
  char value[40];sprintf_s(value,"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds);return value;
 }
-std::wstring sid(){HANDLE token=nullptr;if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return {};DWORD n=0;GetTokenInformation(token,TokenUser,nullptr,0,&n);std::vector<char> b(n);GetTokenInformation(token,TokenUser,b.data(),n,&n);CloseHandle(token);LPWSTR text=nullptr;if(!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(b.data())->User.Sid,&text))return {};std::wstring r=text;LocalFree(text);return r;}
 struct Raw {std::string text;ULONGLONG at;std::string stamp;};
 struct GraphRaw {GraphFact fact;std::string stamp;uint64_t lossSerial=0;};
-struct Out {long long seq;std::string json;};
 struct GraphRetirement {std::atomic<uint64_t> binding{0};uint64_t at=0;};
-struct State {
+struct State : Transport {
  PlaybackIdentity item;bool confirmCallbackPath=false;
  PlaybackWarmup warmup;
  std::atomic<uint64_t> firstCallback{0},firstReady{0},firstMatched{0};
- std::atomic<bool> stop=false,suppressed=false,pluginDisabled=false,scriptKnown=false;std::mutex rawGate,outGate;
+ std::atomic<bool> pluginDisabled=false,scriptKnown=false;std::mutex rawGate;
  std::deque<Raw> raw;size_t rawBytes=0;bool rawGap=false;
  MpscQueue<GraphRaw,4096> graphRaw;std::atomic<size_t> graphBytes{0};GraphTimeline timeline;uint64_t graphEpoch=0;
  std::atomic<uint64_t> graphLoss{0};uint64_t graphHandledLoss=0;
  GraphRetirement retirements[16];
- bool graphMode=false,collectorMode=false,positionKnown=true,durationKnown=true;
- bool rateKnown=true,rateEstimated=false;uint64_t rateWindowFrom=0;
- std::deque<Out> outgoing;size_t outBytes=0;bool outGap=false;
- std::wstring folder,exe,data,channel,pipe;std::string instance=guid(),epoch,path;
- long long seq=0,pos=0,duration=0,ratePos=0;ULONGLONG last=0,rateAt=0;double rate=1;int warmSamples=0;std::string playState="Unknown";bool active=false;HWND hwnd=nullptr;
+ long long ratePos=0;ULONGLONG last=0,rateAt=0;int warmSamples=0;bool active=false;HWND hwnd=nullptr;
 };
 State* state=nullptr;std::mutex initGate;
 #ifdef _DEBUG
@@ -61,23 +51,6 @@ bool query(HWND h,WPARAM key,long long& value);
 #else
 bool query(HWND h,WPARAM key,long long& value){DWORD_PTR result=0;if(!h||!SendMessageTimeoutW(h,WM_USER,key,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,80,&result))return false;value=static_cast<LONG_PTR>(result);return true;}
 #endif
-void emit(State& s,std::string kind,ULONGLONG now,const std::string& stamp,bool gap=false){
- if(s.suppressed)return;
- std::lock_guard lock(s.outGate);
- if(s.outGap){gap=true;s.outGap=false;}
- long long seq=++s.seq;
- std::string j="{\"protocolVersion\":1,\"instanceId\":"+quote(s.instance)+",\"mediaEpoch\":"+(s.epoch.empty()?"null":quote(s.epoch))+",\"sequence\":"+std::to_string(seq)+",\"kind\":"+quote(kind)+",\"observedAtUtc\":"+quote(stamp)+",\"monotonicMs\":"+std::to_string(now)+",\"sourcePath\":"+(s.path.empty()?"null":quote(s.path))+",\"positionMs\":"+(s.positionKnown?std::to_string(std::max(0LL,s.pos)):"null")+",\"durationMs\":"+(s.durationKnown?std::to_string(std::max(0LL,s.duration)):"null")+",\"state\":"+quote(s.playState)+",\"rate\":"+(s.rateKnown?std::to_string(s.rate):"null")+",\"rateIsEstimated\":"+(s.rateEstimated?"true":"false")+",\"rateWindowStartMs\":"+(s.rateWindowFrom?std::to_string(s.rateWindowFrom):"null")+",\"quality\":"+quote(gap?"Gap":s.graphMode?"Observed":"Estimated")+"}";
- if(s.outgoing.size()>=4096||s.outBytes+j.size()>8*1024*1024){s.outGap=true;return;}
-#ifdef _DEBUG
- // Explicit fixture diagnostics only; normal builds never write event traces.
- wchar_t tracePath[32768];
- if(GetEnvironmentVariableW(L"POTTRACE_TEST_EVENT_TRACE",tracePath,32768)>0){
-  HANDLE trace=CreateFileW(tracePath,FILE_APPEND_DATA,FILE_SHARE_READ,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
-  if(trace!=INVALID_HANDLE_VALUE){auto line=j+"\n";DWORD written;WriteFile(trace,line.data(),static_cast<DWORD>(line.size()),&written,nullptr);CloseHandle(trace);}
- }
-#endif
- s.outBytes+=j.size();s.outgoing.push_back({seq,std::move(j)});
-}
 void sample(State& s,ULONGLONG now){
  if(s.graphMode)return;
  if(!s.hwnd||!IsWindow(s.hwnd))EnumWindows(findWindow,reinterpret_cast<LPARAM>(&s.hwnd));
@@ -187,45 +160,6 @@ void observe(State* p){auto& s=*p;EnumWindows(findWindow,reinterpret_cast<LPARAM
   Sleep(20);
  }
 }
-bool transfer(HANDLE pipe,bool write,void* data,DWORD length){
- auto bytes=static_cast<char*>(data);while(length){OVERLAPPED ov{};ov.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);DWORD count=0;
-  BOOL ok=write?WriteFile(pipe,bytes,length,&count,&ov):ReadFile(pipe,bytes,length,&count,&ov);
-  if(!ok&&GetLastError()==ERROR_IO_PENDING){if(WaitForSingleObject(ov.hEvent,2000)!=WAIT_OBJECT_0){CancelIoEx(pipe,&ov);WaitForSingleObject(ov.hEvent,INFINITE);CloseHandle(ov.hEvent);return false;}ok=GetOverlappedResult(pipe,&ov,&count,FALSE);}
-  CloseHandle(ov.hEvent);if(!ok||count==0)return false;bytes+=count;length-=count;
- }return true;
-}
-bool send(HANDLE pipe,std::string json){DWORD len=static_cast<DWORD>(json.size());return transfer(pipe,true,&len,4)&&transfer(pipe,true,json.data(),len);}
-bool receive(HANDLE pipe,std::string& json){DWORD len=0;if(!transfer(pipe,false,&len,4)||len==0||len>1024*1024)return false;json.resize(len);return transfer(pipe,false,json.data(),len);}
-std::wstring ini(const std::wstring& file,const wchar_t* key,const wchar_t* fallback=L""){wchar_t value[32768];GetPrivateProfileStringW(L"PotTrace",key,fallback,value,32768,file.c_str());return value;}
-bool launch(State& s){if(s.exe.empty())return false;std::wstring args=L"\""+s.exe+L"\" --background --channel "+s.channel;if(s.collectorMode)args+=L" --collector";if(!s.data.empty())args+=L" --data-dir \""+s.data+L"\"";STARTUPINFOW si{};si.cb=sizeof(si);si.dwFlags=STARTF_USESHOWWINDOW;si.wShowWindow=SW_HIDE;PROCESS_INFORMATION pi{};
- if(!CreateProcessW(s.exe.c_str(),args.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi))return false;CloseHandle(pi.hThread);CloseHandle(pi.hProcess);return true;}
-void transport(State* p){auto& s=*p;auto file=s.folder+L"\\pottrace-bridge.ini";s.exe=ini(file,L"HostPath");s.data=ini(file,L"DataDirectory");s.channel=ini(file,L"Channel",L"main");
- if(s.channel.empty()||s.channel.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")!=std::wstring::npos)return;
- DWORD session=0;ProcessIdToSessionId(GetCurrentProcessId(),&session);s.pipe=L"\\\\.\\pipe\\PotTrace."+sid()+L"."+std::to_wstring(session)+L"."+s.channel;
- std::deque<ULONGLONG> launches;ULONGLONG retryAt=0;
- while(!s.stop){
-  if(s.graphMode&&s.suppressed){Sleep(100);continue;}
-  HANDLE pipe=CreateFileW(s.pipe.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr);
-  if(pipe==INVALID_HANDLE_VALUE){auto now=GetTickCount64();while(!launches.empty()&&now-launches.front()>=60000)launches.pop_front();if(!s.suppressed&&now>=retryAt&&launches.size()<3){launch(s);launches.push_back(now);retryAt=now+(launches.size()==1?1000:launches.size()==2?5000:15000);}Sleep(250);continue;}
-  std::string response;bool ok=send(pipe,"{\"version\":1,\"type\":\"Hello\",\"instanceId\":"+quote(s.instance)+",\"processId\":"+std::to_string(GetCurrentProcessId())+"}")&&receive(pipe,response);
-  if(ok&&!s.graphMode)s.suppressed=false;
-  while(ok&&!s.stop){
-   DWORD available=0;if(!PeekNamedPipe(pipe,nullptr,0,nullptr,&available,nullptr))break;
-   if(available){if(!receive(pipe,response))break;if(response.find("UserExit")!=std::string::npos){s.suppressed=true;break;}}
-   std::vector<Out> batch;size_t batchBytes=0;{std::lock_guard lock(s.outGate);for(auto& item:s.outgoing){if(!batchFits(batchBytes,batch.size(),item.json.size()))break;batchBytes+=item.json.size();batch.push_back(item);}}
-   if(batch.empty()){Sleep(50);continue;}
-   std::string frame="{\"version\":1,\"type\":\"Events\",\"instanceId\":"+quote(s.instance)+",\"events\":[";
-   for(size_t i=0;i<batch.size();i++){if(i)frame+=',';frame+=batch[i].json;}frame+="]}";
-   ok=send(pipe,std::move(frame))&&receive(pipe,response);if(!ok)break;
-   if(response.find("UserExit")!=std::string::npos){s.suppressed=true;break;}
-   auto at=response.find("\"ackSequence\":");if(at==std::string::npos){ok=false;break;}
-   long long ack=0;try{ack=std::stoll(response.substr(at+14));}catch(...){ok=false;break;}
-   {std::lock_guard lock(s.outGate);while(!s.outgoing.empty()&&s.outgoing.front().seq<=ack){s.outBytes-=s.outgoing.front().json.size();s.outgoing.pop_front();}}
-   Sleep(200);
-  }
-  CancelIoEx(pipe,nullptr);CloseHandle(pipe);Sleep(250);
- }
-}
 DWORD WINAPI observeEntry(void* value){observe(static_cast<State*>(value));return 0;}
 DWORD WINAPI transportEntry(void* value){transport(static_cast<State*>(value));return 0;}
 }
@@ -238,7 +172,7 @@ extern "C" __declspec(dllexport) int32_t PotTrace_Initialize(const uint8_t* byte
  state->collectorMode=ini(state->folder+L"\\pottrace-bridge.ini",L"CaptureBackend")==L"Collector";
  if(state->graphMode&&state->collectorMode){
   auto config=LoadCollectorConfig(std::filesystem::path(state->folder)/L"PotTrace.Collector.ax");
-  state->confirmCallbackPath=config.valid&&config.registryProfile;
+  state->confirmCallbackPath=config.valid&&config.confirmPlaybackPath;
   if(state->confirmCallbackPath)state->item.enable(ReadCapturePolicy(config.policy).allowed()&&IsPlayerPluginEnabled(config));
  }
  // CreateThread does not wait for the thread's CRT startup handshake. Waiting
