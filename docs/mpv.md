@@ -1,13 +1,19 @@
 # PotTrace for mpv
 
-[English](#english)
+[English](#english) · [下载 v0.3.2 开发版 / Download v0.3.2](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.2)
 
 适配 Windows 11 x64 上的 mpv 0.42.0。需要带 C 插件支持的完整版。Studio 使用 D3D11、gpu-next 和 8 位 SDR 输出，建议一次只打开一个 Studio 视频窗口。此版本为开发预览，未验证 HDR、其他渲染器和长时间连续播放。
 
-| 版本 | 功能 |
-| --- | --- |
-| Standard Full | 自带 .NET 桌面运行时，精简和详细统计、影片管理、观看汇总、片段热度、中英文和深色模式 |
-| Studio Full | 包含 Standard 功能，另有基础美颜、精准面部、网格精修、人物同步和美体，附带本地模型 |
+| 版本 | 功能 | 安装条件 |
+| --- | --- | --- |
+| Standard Lite | 精简和详细统计、影片管理、观看汇总、片段热度、中英文和深色模式 | .NET 10 Desktop Runtime x64 |
+| Standard Full | 与 Standard Lite 相同 | 自带运行时，可离线安装 |
+| Studio Lite | 包含 Standard 功能，另有基础美颜、精准面部、网格精修、人物同步和美体 | .NET 10 Desktop Runtime x64、外部图形库及模型 |
+| Studio Full | 与 Studio Lite 相同 | 自带运行时、图形库和模型，可离线安装 |
+
+Lite 缩小的是安装包下载体积。两个 Lite 包都要求安装 [Windows x64 的 .NET 10 桌面运行时](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。安装前会实际启动运行时检测，缺失时可改用 Full。四个包都需要本机已有的 mpv 程序。
+
+**Studio Lite 资源**　准备一个目录，放入 `ReShade_Setup_6.9.0_Addon.exe` 或匹配的 `ReShade64.dll`。安装器仅提取并校验固定版本的图形库。可将 `payload/app/Assets.json` 列出的九个模型及依赖文件放在同一目录。双击安装时若有缺失，输入 Y 才会下载。离线用户也可使用 PotPlayer Studio Full 解压后的 `studio/offline` 目录。命令行安装时用 `-AssetDirectory` 指定资源目录，只有加上 `-DownloadModels` 才允许联网补齐缺失资源。安装前须确认 MediaPipe 指标说明。
 
 ## 使用
 
@@ -24,7 +30,13 @@ Studio 仅在当前影片内保留用于人物同步的特征，只同步手动�
 
 ## English
 
-This development preview targets a C-plugin-enabled mpv 0.42.0 x64 on Windows 11. Standard Full includes the .NET desktop runtime, local history, session details, library management, heatmaps, bilingual UI and dark mode. Studio Full also includes face and body effects, mesh editing, within-film person matching and offline models. Use one Studio window at a time. Studio uses gpu-next with D3D11 and 8-bit SDR. HDR, other renderers and extended playback have not been validated.
+This development preview targets a C-plugin-enabled mpv 0.42.0 x64 on Windows 11. Standard includes local history, session details, library management, heatmaps, bilingual UI and dark mode. Studio adds face and body effects, mesh editing and within-film person matching.
+
+**Lite and Full** are available for both products. Lite requires the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Full includes the runtime and, for Studio, all offline graphics and model resources. All four packages require an existing copy of mpv.
+
+**Studio Lite** requires a folder containing the pinned `ReShade_Setup_6.9.0_Addon.exe` or `ReShade64.dll`. Setup extracts the library without running the ReShade installer. Place all nine files listed in `payload/app/Assets.json` in the same folder for offline setup, or confirm the download of missing dependencies. You can reuse the `studio/offline` folder of PotPlayer Studio Full. From PowerShell, specify `-AssetDirectory` and optionally `-DownloadModels`. All imported resources are verified before activation.
+
+Use one Studio window at a time. Studio uses gpu-next with D3D11 and 8-bit SDR. HDR, other renderers and extended playback have not been validated.
 
 1. Extract a package and run `Install.cmd`. Select the folder containing mpv or enter the path to `mpv.exe`. Setup creates a new `PotTrace-mpv-Standard` or `PotTrace-mpv-Studio` folder inside it. Existing folders are never overwritten.
 2. Open local movies with the **new** `mpv.exe`. This copy has its own `portable_config`, scripts and settings. Keep configuration and automatic script loading enabled. Original file associations and PotPlayer settings stay intact.
@@ -38,8 +50,11 @@ Each installation has its own ID and `Data` directory. Use the File menu to back
 ## 构建与验证 / Build and test
 
 ```powershell
-./scripts/publish-mpv.ps1 -Product Standard
-./scripts/publish-mpv.ps1 -Product Studio -ReShadeInclude <sdk-include> -OfflineSetup <addon-setup>
+# Build all four packages and check their contents.
+./scripts/publish-mpv.ps1 -Version 0.3.2 -Product All -Edition Both -ReShadeInclude $include -OfflineSetup $setup
+python tests/packaging/verify_mpv_editions.py 0.3.2
+# Alternatively, build just the two Lite packages without offline assets.
+./scripts/publish-mpv.ps1 -Version 0.3.2 -Product All -Edition Lite -ReShadeInclude $include
 python probes/Mpv/verify_history.py out/mpv-test <clip-a> <clip-b>
 powershell.exe -STA -File probes/Mpv/Verify-Studio.ps1 -Directory out/mpv-test -Video <portrait-clip>
 powershell.exe -STA -File probes/Mpv/Verify-Studio.ps1 -Directory out/mpv-test -Video <pose-clip> -BodyFixture

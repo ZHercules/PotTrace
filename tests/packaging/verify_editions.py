@@ -23,7 +23,7 @@ def verify(path, version, edition, product):
         require(manifest.get("Product") == product and manifest.get("Channel") == "dev", "Wrong product")
         require({"Install.cmd", "Manage.cmd", "Check.cmd", "Uninstall.cmd", "Language.ps1", "Setup.en-US.json",
                  "README.md", "README_EN.md", "兼容性检测.cmd", "Compatibility.ps1", "ReleaseVersion.cs", "StudioProfile.cs", "GraphicsProbe.cs", "RendererRepair.ps1",
-                 "Manager.ps1", "Manager.xaml", "Components.ps1", "Rollback.ps1", "组件管理.cmd"} <= files, "Missing setup")
+                 "Manager.ps1", "Manager.xaml", "Components.ps1", "PackageResources.ps1", "Rollback.ps1", "组件管理.cmd"} <= files, "Missing setup")
         extras = {n for n in files if n.startswith("studio/")}
         if product == "Studio":
             require({"studio/PotTraceFace.addon64", "studio/PotTrace.StudioStart.dll", "studio/PotTrace.FaceHost.exe",

@@ -1,4 +1,4 @@
-"""Assemble a self-contained Windows payload. Never bundle a player's binaries or data."""
+"""Assemble a Lite or Full Windows payload. Never bundle a player's binaries or data."""
 import argparse
 import json
 from pathlib import Path
@@ -11,6 +11,7 @@ from hashlib import sha256
 parser = argparse.ArgumentParser()
 parser.add_argument('destination', type=Path)
 parser.add_argument('--product', choices=['Standard', 'Studio'], required=True)
+parser.add_argument('--edition', choices=['Lite', 'Full'], required=True)
 parser.add_argument('--version', required=True)
 parser.add_argument('--assets', type=Path)
 args = parser.parse_args()
@@ -19,17 +20,22 @@ package = args.destination
 root = package / 'payload'
 if package.exists() or package.with_name(package.name + '.zip').exists():
     raise FileExistsError(package)
+full = args.edition == 'Full'
+host = out / f'mpv-host-{args.edition}'
+for name in ('coreclr.dll', 'hostfxr.dll', 'PresentationFramework.dll'):
+    if (host / name).exists() != full:
+        raise ValueError(f'Wrong runtime payload for {args.edition}: {name}')
 app = root / 'app'
 config = root / 'portable_config'
 (config / 'scripts').mkdir(parents=True)
 copy2(out / 'mpv-build/Release/PotTrace.dll', config / 'scripts')
-copytree(out / 'mpv-host', app, ignore=lambda _, items: [s for s in items if s.endswith('.pdb')])
+copytree(host, app, ignore=lambda _, items: [s for s in items if s.endswith('.pdb')])
 components = ['Core']
 if args.product == 'Studio':
     components.extend(['Beauty', 'Face', 'Body', 'Person'])
     assets = args.assets or out / 'mpv-assets'
     native = out / 'beauty/Release'
-    panel = out / 'mpv-panel'
+    panel = out / f'mpv-panel-{args.edition}'
     for item in panel.rglob('*'):
         if not item.is_file() or item.suffix == '.pdb':
             continue
@@ -41,29 +47,35 @@ if args.product == 'Studio':
     copy2(native / 'MpvFace.addon64', root / 'PotTraceFace.addon64')
     copy2(assets / 'ReShade.ini', root)
     copy2(assets / 'ReShade-LICENSE.md', app)
-    copy2(assets / 'offline/ReShade64.dll', app)
-    models = app / 'models'
-    models.mkdir()
-    for item in json.loads((assets / 'Assets.json').read_text('ascii')):
-        path = assets / 'offline' / item['Name']
-        if sha256(path.read_bytes()).hexdigest().lower() != item['Hash'].lower():
-            raise ValueError(path.name)
-        copy2(path, models)
+    if full:
+        copy2(assets / 'offline/ReShade64.dll', app)
+        models = app / 'models'
+        models.mkdir()
+        for item in json.loads((assets / 'Assets.json').read_text('ascii')):
+            path = assets / 'offline' / item['Name']
+            if sha256(path.read_bytes()).hexdigest().lower() != item['Hash'].lower():
+                raise ValueError(path.name)
+            copy2(path, models)
+    else:
+        copy2(assets / 'Assets.json', app)
     (config / 'mpv.conf').write_text(
         'vo=gpu-next\ngpu-api=d3d11\ngpu-context=d3d11\nd3d11-output-mode=window\n'
         'd3d11-output-format=rgba8\nd3d11-output-csp=srgb\n', encoding='ascii')
 (app / 'installation.json').write_text(json.dumps(dict(Product=args.product, Version=args.version,
-    Edition='Full', Components=components, Package='')), encoding='ascii')
+    Edition=args.edition, Components=components, Package='')), encoding='ascii')
 
 repo = out.parent
 for script in ('Install.ps1', 'Install.cmd'):
     copy2(repo / 'packaging/mpv' / script, package)
+if not full:
+    for script in ('PackageResources.ps1', 'Language.ps1', 'Setup.en-US.json'):
+        copy2(repo / 'packaging' / script, package)
 copy2(repo / 'docs/mpv.md', package / 'README.md')
 copy2(repo / 'docs/mpv.md', root / 'README.md')
 files = [dict(Path=item.relative_to(root).as_posix(), Sha256=sha256(item.read_bytes()).hexdigest())
          for item in sorted(root.rglob('*')) if item.is_file()]
 (package / 'manifest.json').write_text(json.dumps(dict(Player='mpv', Version=args.version,
-    Product=args.product, Files=files), indent=2), encoding='ascii')
+    Product=args.product, Edition=args.edition, Files=files), indent=2), encoding='ascii')
 subprocess.run([sys.executable, repo / 'scripts/check-package-paths.py', package], check=True)
 archive = package.with_name(package.name + '.zip')
 with ZipFile(archive, 'x', compression=ZIP_DEFLATED, compresslevel=6) as z:

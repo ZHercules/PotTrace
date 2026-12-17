@@ -14,7 +14,7 @@ Describe 'Windows PowerShell entry points' {
         {& $verifier -SourceDirectory $source -ManifestPath $manifest} | Should Throw
     }
     It 'parses installer and publishing scripts without encoding errors' {
-        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','packaging\Components.ps1','packaging\Compatibility.ps1','packaging\RendererRepair.ps1','packaging\Manager.ps1','packaging\QuickSetup.ps1','packaging\Rollback.ps1','scripts\publish.ps1')) {
+        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','packaging\Components.ps1','packaging\Compatibility.ps1','packaging\RendererRepair.ps1','packaging\Manager.ps1','packaging\QuickSetup.ps1','packaging\Rollback.ps1','scripts\publish.ps1','packaging\PackageResources.ps1','packaging\mpv\Install.ps1','scripts\publish-mpv.ps1')) {
             $tokens=$null;$parseErrors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repo $relative),[ref]$tokens,[ref]$parseErrors)
             @($parseErrors).Count | Should Be 0

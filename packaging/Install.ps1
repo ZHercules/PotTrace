@@ -86,24 +86,7 @@ if($edition -ne 'Legacy'){
  }
 }
 if($edition -eq 'Lite'){
- # Use the same Windows apphost as the player. PATH may point to a different SDK or architecture.
- $probe=New-Object System.Diagnostics.Process
- try{
-  $probe.StartInfo.FileName=Join-Path $PackagePath 'app\PotTrace.exe'
-  $probe.StartInfo.WorkingDirectory=Join-Path $PackagePath 'app'
-  $probe.StartInfo.Arguments='--check-runtime'
-  $probe.StartInfo.UseShellExecute=$false
-  $probe.StartInfo.CreateNoWindow=$true
-  $probe.StartInfo.EnvironmentVariables['DOTNET_DISABLE_GUI_ERRORS']='1'
-  if(-not $probe.Start()){throw (Get-SetupText '无法启动检测程序')}
-  if(-not $probe.WaitForExit(15000)){
-   $probe.Kill()
-   throw (Get-SetupText '运行环境检测超时')
-  }
-  if($probe.ExitCode -ne 0){throw (Get-SetupText '检测退出码 {0}' $($probe.ExitCode))}
- }catch{
-  throw (Get-SetupText 'PotTrace Lite 未能启动（{0}）。请安装或修复 .NET 10 Desktop Runtime x64 后重试，或直接使用自带运行时的 Full 完整版。微软下载页 https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0' $($_.Exception.Message))
- }finally{$probe.Dispose()}
+ Assert-LiteRuntime "$PackagePath\app"
 }
 $pluginDir=Join-Path $PotPlayerPath 'Extension\Playback\Statistics'
 $ownership=Join-Path $pluginDir 'pottrace-install.json'

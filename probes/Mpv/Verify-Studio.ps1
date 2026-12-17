@@ -33,7 +33,25 @@ function Show-State([string]$Step) {
         $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face5.$($player.Id).$created")
         $view=$map.CreateViewAccessor(0,15800,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
         try {
-            $status="status={0} rendered={1} meshes={2} identity={3} body={4} ack={5} letter={6} flags={7}" -f $view.ReadInt32(40),$view.ReadInt32(52),$view.ReadInt32(120),$view.ReadInt32(124),$view.ReadInt32(15796),$view.ReadInt32(84),$view.ReadByte(15760),$view.ReadInt32(132)
+            # FaceHost clears poseStatus while analysing the next frame.
+            # Read a single completed generation, not the previous Present
+            # mixed with in-progress tracking. Keep all result checks below.
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            do {
+                $frame=$view.ReadInt32(64)
+                $seq=$view.ReadInt32(744)
+                $busy=$view.ReadInt32(80) -eq 1
+                [Threading.Thread]::MemoryBarrier()
+                $snapshot="status={0} rendered={1} meshes={2} identity={3} body={4} ack={5} letter={6} flags={7}" -f $view.ReadInt32(40),$view.ReadInt32(52),$view.ReadInt32(120),$view.ReadInt32(124),$view.ReadInt32(15796),$view.ReadInt32(84),$view.ReadByte(15760),$view.ReadInt32(132)
+                [Threading.Thread]::MemoryBarrier()
+                if(!$busy -and $view.ReadInt32(80) -ne 1 -and $view.ReadInt32(76) -eq $frame -and
+                   $view.ReadInt32(64) -eq $frame -and ($seq -band 1) -eq 0 -and $view.ReadInt32(744) -eq $seq){
+                    $status=$snapshot
+                    break
+                }
+                Start-Sleep -Milliseconds 2
+            }while($timer.ElapsedMilliseconds -lt 500)
+            if($status -eq 'no channel'){throw "No complete frame at $Step"}
         }finally{$view.Dispose();$map.Dispose()}
     }catch [IO.FileNotFoundException]{}
     Write-Output "$Step $feedback $status"
