@@ -158,7 +158,8 @@ struct __declspec(uuid("488A49C1-F60C-45E6-ABB2-913821A736DE")) Preview11 {
         commands->UpdateSubresource(constants.Get(),0,nullptr,values,0,0);
         commands->PSSetConstantBuffers(0,1,constants.GetAddressOf());
         pass(target.Get(),{float(r.left),float(r.top),float(w),float(h),0,1},skinOnly?basic.Get():face.Get());
-        if (c.job.flags&1) {
+        // A body-only frame still needs the skin pass, with no overlay.
+        if ((c.job.flags&1) && c.meshCount!=0) {
             commands->VSSetConstantBuffers(0,1,constants.GetAddressOf());
             commands->VSSetShader(overlay.Get(),nullptr,0);
             commands->PSSetShader(tint.Get(),nullptr,0);

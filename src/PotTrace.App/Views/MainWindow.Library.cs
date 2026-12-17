@@ -49,7 +49,7 @@ public partial class MainWindow
         var primary = sources.FirstOrDefault(s => s.IsPrimary) ?? sources.FirstOrDefault();
         if (primary is null) return;
         string original = Path.GetFileName(primary.Path);
-        if (sources.Count > 1) original += $"（另有 {sources.Count - 1} 个来源）";
+        if (sources.Count > 1) original += L.F($"（另有 {sources.Count - 1} 个来源）");
         var dialog = new RenameMovieWindow(row.FileName, original) { Owner = this };
         if (dialog.ShowDialog() != true) return;
         await library.RenameAsync(row.MovieKey, dialog.DisplayName, default);

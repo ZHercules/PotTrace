@@ -23,7 +23,7 @@ internal readonly record struct Look(int Smooth, int Lift, int Tone, bool Precis
     public string Shader(string neutral)
     {
         if (Precise || Slim != 0 || Eyes != 0 || Mesh || Edit != null || Shape != default)
-            throw new InvalidOperationException("精准模式需要独立的面部分区通道");
+            throw new InvalidOperationException(L.T("精准模式需要独立的面部分区通道"));
         if (Smooth is < 0 or > 100 || Lift is < 0 or > 100 || Tone is < -50 or > 50)
             throw new ArgumentOutOfRangeException(nameof(Look));
         if (this == default) return neutral;
@@ -93,7 +93,7 @@ internal sealed class OwnedShader
     {
         if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint) ||
             !File.ReadAllBytes(path).AsSpan().SequenceEqual(Encoding.ASCII.GetBytes(last)))
-            throw new InvalidOperationException("测试着色器已被外部修改");
+            throw new InvalidOperationException(L.T("测试着色器已被外部修改"));
         if (last == next) return;
         var temp = Path.Combine(Path.GetDirectoryName(path)!, Path.GetRandomFileName());
         using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))

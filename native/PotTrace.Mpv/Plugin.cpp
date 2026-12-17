@@ -1,0 +1,198 @@
+#define MPV_CPLUGIN_DYNAMIC_SYM
+#include <client.h>
+#include "PipeTransport.h"
+#include "Samples.h"
+#include "Surface.h"
+#include <filesystem>
+#include <fstream>
+#include <thread>
+#include <chrono>
+
+namespace {
+namespace fs=std::filesystem;
+using namespace pottrace::mpv;
+
+std::string property(mpv_handle* h,const char* key) {
+    auto raw=mpv_get_property_string(h,key);
+    if (!raw) return {};
+    std::string result(raw);
+    mpv_free(raw);
+    return result;
+}
+bool flag(mpv_handle* h,const char* key) {
+    int value=0;
+    return mpv_get_property(h,key,MPV_FORMAT_FLAG,&value)>=0 && value!=0;
+}
+double number(mpv_handle* h,const char* key,double fallback) {
+    double value=0;
+    return mpv_get_property(h,key,MPV_FORMAT_DOUBLE,&value)>=0 && std::isfinite(value)?value:fallback;
+}
+long long ms(double seconds) {
+    return std::llround(std::clamp(seconds,0.,1e12)*1000);
+}
+long long now() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+void startPanel(const fs::path& root) {
+    auto program=root/L"app/PotTrace.BeautyPreview.exe";
+    std::wstring args=L"\""+program.wstring()+L"\" --mpv \""+root.wstring()+L"\" --listen "+
+        std::to_wstring(GetCurrentProcessId());
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(program.c_str(),args.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,
+                       nullptr,program.parent_path().c_str(),&si,&pi)) {
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    }
+}
+
+// A separate mpv script thread owns sampling. Writes and startup retries run
+// on the bounded pipe sender so a cold WPF start cannot delay playback.
+class Playback {
+    mpv_handle* h;
+    Transport& wire;
+    Surface* surface;
+    Sampler sampler;
+    LONG generation=0;
+    bool seeking=false, refresh=false;
+    long long next=0;
+    void push(const Sample& s) {
+        wire.pos=s.position;
+        wire.rate=s.rate;
+        wire.playState=s.state;
+        emit(wire,std::string(s.kind),s.at,utc(),s.gap);
+    }
+    void close(bool eof=false) {
+        if (surface) InterlockedExchange(&surface->current,0);
+        if (auto end=sampler.close(now(),eof)) {
+            push(*end);
+            wire.path.clear(); wire.epoch.clear(); wire.playState="Unknown";
+            wire.durationKnown=wire.positionKnown=false;
+            emit(wire,"Snapshot",now(),utc());
+        }
+        seeking=false;
+    }
+    void open() {
+        close();
+        const auto path=property(h,"path");
+        if (path.empty() || path.find("://")!=std::string::npos ||
+            property(h,"current-tracks/video/id").empty() || flag(h,"current-tracks/video/image") ||
+            flag(h,"current-tracks/video/albumart")) return;
+        auto file=fs::path(wide(path));
+        if (file.empty()) return;
+        if (file.is_relative()) file=fs::path(wide(property(h,"working-directory")))/file;
+        file=file.lexically_normal();
+        if (!file.is_absolute() || file.native().starts_with(L"\\\\") ||
+            file.native().find(L':',2)!=std::wstring::npos) return;
+        const auto at=now();
+        const auto duration=number(h,"duration",-1);
+        wire.durationKnown=duration>0;
+        wire.duration=ms(duration);
+        // file-loaded starts dwell, playback-restart supplies the first
+        // playable clock anchor. GPU startup can take hundreds of ms.
+        wire.positionKnown=false;
+        wire.path=utf8(file.native());
+        wire.epoch=guid();
+        ++generation;
+        const bool paused=flag(h,"pause");
+        if (surface) InterlockedExchange(&surface->current,paused?-generation:generation);
+        push(sampler.open(at,ms(number(h,"time-pos",0)),number(h,"speed",1),paused));
+        next=at+100;
+    }
+    void restarted() {
+        if (wire.epoch.empty() || wire.positionKnown) { next=0; return; }
+        const auto at=now();
+        auto anchor=sampler.open(at,ms(number(h,"time-pos",0)),number(h,"speed",1),flag(h,"pause"));
+        anchor.kind="Snapshot";
+        wire.positionKnown=true;
+        seeking=false;
+        push(anchor);
+        next=at+100;
+    }
+    void sample(long long at) {
+        next=at+100;
+        if (wire.epoch.empty()) return;
+        const auto paused=flag(h,"pause");
+        if (surface) InterlockedExchange(&surface->current,paused?-generation:generation);
+        if (!wire.positionKnown) return;
+        const auto pos=number(h,"time-pos",-1);
+        if (pos<0 || flag(h,"seeking")) return;
+        const auto rate=number(h,"speed",1);
+        if (auto s=sampler.tick(at,ms(pos),rate,paused,flag(h,"paused-for-cache"),seeking)) push(*s);
+        seeking=false;
+    }
+public:
+    Playback(mpv_handle* handle,Transport& sender,Surface* view):h(handle),wire(sender),surface(view){}
+    void run() {
+        for (auto key:{"pause","speed","paused-for-cache"})
+            mpv_observe_property(h,1,key,MPV_FORMAT_NONE);
+        emit(wire,"InstanceStarted",now(),utc());
+        for (;;) {
+            auto event=mpv_wait_event(h,surface?0.025:0.05);
+            switch(event->event_id) {
+                case MPV_EVENT_SHUTDOWN: close(); return;
+                case MPV_EVENT_START_FILE:
+                case MPV_EVENT_QUEUE_OVERFLOW: close(); break;
+                case MPV_EVENT_FILE_LOADED: open(); break;
+                case MPV_EVENT_END_FILE: close(event->data &&
+                    static_cast<mpv_event_end_file*>(event->data)->reason==MPV_END_FILE_REASON_EOF); break;
+                case MPV_EVENT_SEEK: seeking=true; break;
+                case MPV_EVENT_PLAYBACK_RESTART: restarted(); break;
+                case MPV_EVENT_PROPERTY_CHANGE: next=0; break;
+                default: break;
+            }
+            auto at=now();
+            if (at>=next) sample(at);
+            if (surface && InterlockedExchange(&surface->redraw,0) && surface->current<0) {
+                // A transparent OSD change requests a new Present without
+                // seeking, unpausing, or replacing another script's overlay.
+                refresh=!refresh;
+                const char* args[]={"osd-overlay","0","ass-events",
+                    refresh?"{\\alpha&HFF&}1":"{\\alpha&HFF&}2",nullptr};
+                mpv_command(h,args);
+            }
+        }
+    }
+};
+}
+
+extern "C" __declspec(dllexport) int mpv_open_cplugin(mpv_handle *h) try {
+    if (!mpv_wait_event || !mpv_get_property || !mpv_get_property_string || !mpv_free ||
+        !mpv_observe_property || !mpv_command) return -1;
+    wchar_t buf[32768]{};
+    const auto n=GetModuleFileNameW(nullptr,buf,ARRAYSIZE(buf));
+    if (!n || n>=ARRAYSIZE(buf) || _wcsicmp(fs::path(buf).filename().c_str(),L"mpv.exe")) return -1;
+    const auto root=fs::path(buf).parent_path();
+    const auto app=root/L"app";
+    std::string id;
+    std::ifstream(app/L"mpv.id")>>id;
+    if (id.size()!=32 || id.find_first_not_of("0123456789abcdef")!=id.npos ||
+        !fs::is_regular_file(app/L"PotTrace.exe")) return -1;
+    Transport wire;
+    wire.channel=L"mpv-"+wide(id);
+    wire.exe=(app/L"PotTrace.exe").wstring();
+    wire.graphMode=true;
+    wire.pollMs=35;
+    wire.positionKnown=wire.durationKnown=false;
+    SurfaceLink link(true);
+    Surface* surface=nullptr;
+    if (link.view && fs::is_regular_file(root/L"PotTraceFace.addon64") &&
+        fs::is_regular_file(root/L"ReShade.ini") && fs::is_regular_file(app/L"PotTrace.BeautyPreview.exe") &&
+        LoadLibraryExW((app/L"ReShade64.dll").c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+        surface=link.view;
+        startPanel(root);
+    }
+    std::thread sender([&]{ try { transport(&wire); } catch (...) { wire.stop=true; } });
+    int result=0;
+    try { Playback(h,wire,surface).run(); } catch (...) { result=-1; }
+    // Wait briefly for the final acknowledgement only on shutdown.
+    const auto deadline=now()+400;
+    while (!wire.stop && !wire.suppressed && now()<deadline) {
+        {std::lock_guard guard(wire.outGate); if (wire.outgoing.empty()) break;}
+        Sleep(5);
+    }
+    wire.stop=true;
+    sender.join();
+    return result;
+} catch (...) { return -1; }

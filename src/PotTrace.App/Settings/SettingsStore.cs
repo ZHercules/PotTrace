@@ -4,6 +4,7 @@ using System.Text.Json;
 namespace PotTrace.App.Settings;
 public sealed record CaptureSettings(CaptureMode Mode=CaptureMode.Simple,bool RecordingPaused=false,bool Enabled=true,string Theme="Dark",string[]? ExcludedDirectories=null,int HotKeyModifiers=3,int HotKey=0x48)
 {
+    public string Language { get; init; } = "auto";
     public bool CompactClock { get; init; } = true;
     public bool CompactHeat { get; init; } = true;
 }

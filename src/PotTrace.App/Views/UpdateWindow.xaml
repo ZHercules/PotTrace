@@ -1,0 +1,38 @@
+<Window x:Class="PotTrace.App.Views.UpdateWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:loc="clr-namespace:PotTrace.Localization" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="{loc:Tr 'PotTrace · 检查更新'}" Width="502" SizeToContent="Height"
+        ShowInTaskbar="False" WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
+        Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}"
+        FontFamily="Microsoft YaHei UI" FontSize="13">
+    <StackPanel Margin="22,18,22,20">
+        <TextBlock x:Name="Headline" Text="{loc:Tr '正在检查更新…'}" FontSize="19" FontWeight="SemiBold"
+                   Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,14"/>
+        <Border Style="{StaticResource Surface}" Padding="14,12">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="90"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <TextBlock Text="{loc:Tr '本机版本'}" Foreground="{DynamicResource MutedBrush}"/>
+                <TextBlock x:Name="Current" Grid.Column="1" TextWrapping="Wrap"/>
+                <TextBlock Grid.Row="1" Text="{loc:Tr 'GitHub 版本'}" Foreground="{DynamicResource MutedBrush}" Margin="0,9,0,0"/>
+                <TextBlock x:Name="Published" Grid.Row="1" Grid.Column="1" Margin="0,9,0,0" TextWrapping="Wrap"/>
+            </Grid>
+        </Border>
+        <TextBlock x:Name="Details" TextWrapping="Wrap" LineHeight="21" Margin="0,12,0,4"/>
+        <TextBlock Text="{loc:Tr '仅手动查询公开发布信息，不上传播放记录，也不会自动下载安装包。'}"
+                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,14"/>
+        <DockPanel>
+            <Button x:Name="Retry" Content="{loc:Tr '重新检查'}" Click="RetryClick" IsEnabled="False"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="OpenRelease" Content="{loc:Tr '查看发布页'}" Click="OpenReleaseClick"/>
+                <Button IsCancel="True" MinWidth="70" Content="{loc:Tr '关闭'}"/>
+            </StackPanel>
+        </DockPanel>
+    </StackPanel>
+</Window>

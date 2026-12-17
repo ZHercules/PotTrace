@@ -60,16 +60,16 @@ public partial class MovieManagerWindow : Window
         int groups = selected.Select(x => x.Source.MovieKey).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         long opens = selected.Sum(x => x.Source.OpenCount);
         string played = MainWindow.Duration(selected.Sum(x => x.Source.PlayedMs));
-        Before.Text = $"合并前 · 全部日期 · {groups} 部影片中的 {selected.Length} 个勾选来源 · 有效打开 {opens} 次 · 实际播放 {played}";
-        After.Text = selected.Length == 0 ? "请勾选来源以预览合并。" :
-            $"合并后 · {NameInput.Text.Trim()} · {selected.Length} 个来源 · 有效打开 {opens} 次 · 实际播放 {played}";
+        Before.Text = L.F($"合并前 · 全部日期 · {groups} 部影片中的 {selected.Length} 个勾选来源 · 有效打开 {opens} 次 · 实际播放 {played}");
+        After.Text = selected.Length == 0 ? L.T("请勾选来源以预览合并。") :
+            L.F($"合并后 · {NameInput.Text.Trim()} · {selected.Length} 个来源 · 有效打开 {opens} 次 · 实际播放 {played}");
         int unverified = selected.Count(x => x.Fingerprint == null);
         var shared = selected.Where(x => x.Fingerprint != null)
             .GroupBy(x => x.Fingerprint, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).ToArray();
         string comparison = selected.Where(x => x.Length.HasValue).Select(x => x.Length).Distinct().Take(2).Count() > 1
-            ? "文件大小有差异。 " : "";
-        Heat.Text = comparison + (shared.Length == 0 ? "各来源独立统计热度" :
-            $"{shared.Sum(g => g.Count())} 个来源可按 {shared.Length} 组相同内容叠加热度") + $" · 未经验证 {unverified} 个";
+            ? L.T("文件大小有差异。 ") : "";
+        Heat.Text = comparison + (shared.Length == 0 ? L.T("各来源独立统计热度") :
+            L.F($"{shared.Sum(g => g.Count())} 个来源可按 {shared.Length} 组相同内容叠加热度")) + L.F($" · 未经验证 {unverified} 个");
         bool idle = operation == null;
         var current = Highlighted;
         Verify.IsEnabled = idle && selected.Length > 0;
@@ -175,12 +175,12 @@ public partial class MovieManagerWindow : Window
         for (int index = 0; index < selected.Length; index++)
         {
             var row = selected[index];
-            string label = $"校验 {index + 1}/{selected.Length} · {row.FileName}";
+            string label = L.F($"校验 {index + 1}/{selected.Length} · {row.FileName}");
             Status.Text = label;
             var progress = new Progress<long>(bytes =>
             {
                 if (!ct.IsCancellationRequested && operation?.Token == ct)
-                    Status.Text = $"{label} · 已读取 {bytes / 1048576d:N1} MiB";
+                    Status.Text = L.F($"{label} · 已读取 {bytes / 1048576d:N1} MiB");
             });
             string? digest = await SourceFingerprint.VerifyAsync(row.Source.Path, row.Id, ct, progress);
             var observed = await Task.Run(() => SourceFingerprint.Inspect(row.Source.Path, row.Id), ct);
@@ -188,7 +188,7 @@ public partial class MovieManagerWindow : Window
         }
         ct.ThrowIfCancellationRequested();
         foreach (var result in results) result.Row.Stage(result.Version, result.Digest);
-        Status.Text = $"已校验 {selected.Length} 个来源，可核对结果后保存。";
+        Status.Text = L.F($"已校验 {selected.Length} 个来源，可核对结果后保存。");
         return null;
     });
 
@@ -204,7 +204,7 @@ public partial class MovieManagerWindow : Window
             row.ApplyInspection(observed);
             changed |= expected != row.Fingerprint;
         }
-        if (changed) Status.Text = "来源版本或可用状态已变化，请核对更新后的热度预览并再次确认。";
+        if (changed) Status.Text = L.T("来源版本或可用状态已变化，请核对更新后的热度预览并再次确认。");
         return !changed;
     }
 
@@ -241,8 +241,8 @@ public partial class MovieManagerWindow : Window
     private async void DetachClick(object sender, RoutedEventArgs e)
     {
         if (Highlighted is not { } row) return;
-        if (MessageBox.Show(this, $"从「{row.Source.DisplayName}」解除此来源的关联？\n{row.Label}\n作用于全部日期，保留该来源的播放历史。",
-            "解除来源关联", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        if (MessageBox.Show(this, L.F($"从「{row.Source.DisplayName}」解除此来源的关联？\n{row.Label}\n作用于全部日期，保留该来源的播放历史。"),
+            L.T("解除来源关联"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         await RunAsync(async ct => await Task.Run(() => library.DetachAsync(row.Id, ct), ct));
     }
 
@@ -257,7 +257,7 @@ public partial class MovieManagerWindow : Window
             string? folder = Path.GetDirectoryName(path);
             if (selectFile ? !File.Exists(path) : !Directory.Exists(folder))
             {
-                Status.Text = selectFile ? "文件已离线或不可读。" : "文件夹已离线或不可读。";
+                Status.Text = selectFile ? L.T("文件已离线或不可读。") : L.T("文件夹已离线或不可读。");
                 return;
             }
             var start = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
@@ -274,18 +274,18 @@ public partial class MovieManagerWindow : Window
         using var cancel = new CancellationTokenSource();
         operation = cancel;
         SourcePanel.IsEnabled = EditPanel.IsEnabled = false;
-        CloseButton.Content = "取消操作";
+        CloseButton.Content = L.T("取消操作");
         Status.Text = "";
         RefreshPreview();
         string? result = null;
         try { result = await action(cancel.Token); }
-        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { Status.Text = "操作已取消。"; }
-        catch (Exception error) { Status.Text = $"操作未完成：{error.Message}"; }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { Status.Text = L.T("操作已取消。"); }
+        catch (Exception error) { Status.Text = L.F($"操作未完成：{error.Message}"); }
         finally
         {
             operation = null;
             SourcePanel.IsEnabled = EditPanel.IsEnabled = true;
-            CloseButton.Content = "关闭";
+            CloseButton.Content = L.T("关闭");
             RefreshPreview();
         }
         if (result != null)

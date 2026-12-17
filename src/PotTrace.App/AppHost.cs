@@ -17,6 +17,13 @@ public partial class App
     private Window? window;
     private System.Windows.Forms.NotifyIcon? tray;
     private string dataDirectory="";
+#if POTTRACE_MPV
+    public bool IsMpv => true;
+#else
+    public bool IsMpv => false;
+#endif
+    public string StudioId {get; private set;} = new DirectoryInfo(AppContext.BaseDirectory).Name;
+    private string TrayText => L.T("PotTrace 播放统计") + (IsMpv ? " · mpv" : "");
     private bool stopping;
     private CapturePolicyStore? capturePolicy;
     private readonly SemaphoreSlim settingsGate=new(1,1);
@@ -28,7 +35,8 @@ public partial class App
     public CaptureSettings Settings {get;private set;}=new();
     public SettingsStore SettingsStore {get;private set;}=null!;
     public PlaybackEvent? Latest {get;private set;}
-    public string Status {get;private set;}="等待 PotPlayer 连接";
+    public string Status {get=>L.T(statusKey);private set=>statusKey=value;}
+    private string statusKey="等待 PotPlayer 连接";
     public int PlayerCount=>lifetime.PlayerCount;
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -36,12 +44,21 @@ public partial class App
         // Never open the database or contact an existing statistics process here.
         if (e.Args is ["--check-runtime"]) { Shutdown(0); return; }
         base.OnStartup(e);
+        L.SetLanguage("auto");
         string Arg(string key,string fallback){int index=Array.IndexOf(e.Args,key);return index>=0&&index+1<e.Args.Length?e.Args[index+1]:fallback;}
-        dataDirectory=Path.GetFullPath(Arg("--data-dir",Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PotTrace")));
+        dataDirectory=IsMpv ? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","Data")) :
+            Path.GetFullPath(Arg("--data-dir",Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PotTrace")));
         try
         {
             Directory.CreateDirectory(dataDirectory);
-            instance=new(Arg("--channel","main"));
+            if (IsMpv)
+            {
+                // Dedicated build. Never fall back to PotPlayer, even if the marker is missing.
+                var id = Guid.ParseExact(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"mpv.id")).Trim(),"N");
+                StudioId = $"mpv-{id:N}";
+                Status = "等待 mpv 连接";
+            }
+            instance=new(IsMpv ? StudioId : Arg("--channel","main"));
             if(!instance.IsOwner)
             {
                 if(!e.Args.Contains("--background"))
@@ -58,7 +75,10 @@ public partial class App
             }
             if(e.Args.Contains("--exit")){Shutdown();return;}
             SettingsStore=new(Path.Combine(dataDirectory,"settings.json"));Settings=await SettingsStore.LoadAsync(default);
-            capturePolicy=CapturePolicyStore.ForBackend(Path.Combine(dataDirectory,"capture-policy.json"),e.Args.Contains("--collector"));
+            if (IsMpv && !File.Exists(Path.Combine(dataDirectory,"settings.json")))
+                Settings = new(CaptureMode.Detailed, HotKey: 0x50);
+            L.SetLanguage(Settings.Language);
+            capturePolicy=CapturePolicyStore.ForBackend(Path.Combine(dataDirectory,"capture-policy.json"),!IsMpv && e.Args.Contains("--collector"));
             if(capturePolicy is not null)
             {
                 var policy=await capturePolicy.LoadAsync(default);
@@ -82,20 +102,40 @@ public partial class App
             {Dispatcher.BeginInvoke(new Action(async ()=>{if(command=="Show")ShowHistory();else if(command=="Exit")await StopAsync(true);}));return Task.CompletedTask;});
             server.Error+=ex=>{Status="采集连接异常，请查看诊断日志";Log(ex);};server.Start();
             hotkey=new(ShowHistory);hotkey.Register(Settings.HotKeyModifiers,Settings.HotKey);
-            tray=new(){Icon=System.Drawing.SystemIcons.Application,Text="PotTrace 播放统计",Visible=true};
-            var menu=new System.Windows.Forms.ContextMenuStrip();menu.Items.Add("播放统计",null,(_,_)=>ShowHistory());
-            menu.Items.Add("暂停 / 恢复统计",null,async (_,_)=>
+            tray=new(){Icon=System.Drawing.SystemIcons.Application,Text=TrayText,Visible=true};
+            var menu=new System.Windows.Forms.ContextMenuStrip();menu.Items.Add(L.T("播放统计"),null,(_,_)=>ShowHistory());
+            menu.Items.Add(L.T("暂停 / 恢复统计"),null,async (_,_)=>
             {
                 try{await SaveSettingsAsync(Settings with {Enabled=true,RecordingPaused=Settings.Enabled&&!Settings.RecordingPaused});}
-                catch(Exception ex){Log(ex);System.Windows.MessageBox.Show("统计开关未能保存，请重试。","PotTrace");}
+                catch(Exception ex){Log(ex);System.Windows.MessageBox.Show(L.T("统计开关未能保存，请重试。"),"PotTrace");}
             });
-            menu.Items.Add("退出 PotTrace",null,async (_,_)=>await StopAsync(true));tray.ContextMenuStrip=menu;tray.DoubleClick+=(_,_)=>ShowHistory();
+            menu.Items.Add(L.T("退出 PotTrace"),null,async (_,_)=>await StopAsync(true));tray.ContextMenuStrip=menu;tray.DoubleClick+=(_,_)=>ShowHistory();
             if(!e.Args.Contains("--background"))ShowHistory();
             timer=new DispatcherTimer(TimeSpan.FromMilliseconds(500),DispatcherPriority.Background,async (_,_)=>{if(lifetime.ShouldExit)await StopAsync(false);},Dispatcher);timer.Start();
         }
         catch(Exception ex)
-        {Log(ex);if(!e.Args.Contains("--background"))System.Windows.MessageBox.Show("PotTrace 启动失败。数据已保留。\n"+ex.Message,"PotTrace");Shutdown(1);}
+        {Log(ex);if(!e.Args.Contains("--background"))System.Windows.MessageBox.Show(L.T("PotTrace 启动失败。数据已保留。\n")+ex.Message,"PotTrace");Shutdown(1);}
     }
+    public async Task SaveLanguageAsync(string preference)
+    {
+        await settingsGate.WaitAsync();
+        try
+        {
+            var updated = Settings with { Language = preference };
+            await SettingsStore.SaveAsync(updated, default);
+            Settings = updated;
+            L.SetLanguage(preference);
+            if (tray?.ContextMenuStrip is { } menu)
+            {
+                tray.Text = TrayText;
+                menu.Items[0].Text = L.T("播放统计");
+                menu.Items[1].Text = L.T("暂停 / 恢复统计");
+                menu.Items[2].Text = L.T("退出 PotTrace");
+            }
+        }
+        finally { settingsGate.Release(); }
+    }
+
     public async Task SaveChartModesAsync(bool clock, bool heat)
     {
         await settingsGate.WaitAsync();
@@ -112,7 +152,7 @@ public partial class App
         await settingsGate.WaitAsync();
         try
         {
-        settings = settings with { CompactClock = Settings.CompactClock, CompactHeat = Settings.CompactHeat };
+        settings = settings with { CompactClock = Settings.CompactClock, CompactHeat = Settings.CompactHeat, Language = Settings.Language };
         if(capturePolicy is not null)
         {
             await capturePolicy.UpdateAsync(settings.Enabled,settings.RecordingPaused,default);

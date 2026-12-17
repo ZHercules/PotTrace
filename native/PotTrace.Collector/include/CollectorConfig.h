@@ -44,14 +44,20 @@ public:
  void update(CapturePolicy policy,bool pluginEnabled) noexcept{bool next=policy.allowed()&&pluginEnabled&&!suppressed;if(enabled.exchange(next)!=next)++change;}
  void suppress() noexcept{suppressed=true;if(enabled.exchange(false))++change;}
 };
-struct CollectorConfig {bool valid=false;std::wstring bridge,policy,playerIni;bool registryProfile=false;};
+struct CollectorConfig {bool valid=false;std::wstring bridge,policy,playerIni;bool registryProfile=false,confirmPlaybackPath=false;};
 inline std::wstring ReadCollectorIni(const std::wstring& file,const wchar_t* section,const wchar_t* key){wchar_t value[32768]{};GetPrivateProfileStringW(section,key,L"",value,32768,file.c_str());return value;}
+// D3D11 can lack a verifiable window regardless of where player settings live.
+// Older registry installations predate the explicit confirmation flag.
+inline bool UsePlaybackPath(bool registry,const std::wstring& file){
+ return registry||ReadCollectorIni(file,L"PotTrace",L"ConfirmPlaybackPath")==L"1";
+}
 inline CollectorConfig LoadCollectorConfig(const std::filesystem::path& modulePath){
  CollectorConfig c;auto file=(modulePath.parent_path()/L"pottrace-collector.ini").wstring();
  c.bridge=ReadCollectorIni(file,L"PotTrace",L"BridgePath");c.policy=ReadCollectorIni(file,L"PotTrace",L"PolicyPath");c.playerIni=ReadCollectorIni(file,L"PotTrace",L"PlayerIni");
  wchar_t exe[32768]{};GetModuleFileNameW(nullptr,exe,32768);auto expected=std::filesystem::path(exe);expected.replace_extension(L".ini");
  c.valid=IsAbsoluteLocalPath(c.bridge)&&IsAbsoluteLocalPath(c.policy)&&IsAbsoluteLocalPath(c.playerIni)&&_wcsicmp(expected.c_str(),c.playerIni.c_str())==0;
  c.registryProfile=ReadCollectorIni(file,L"PotTrace",L"ProfileBackend")==L"Registry";
+ c.confirmPlaybackPath=UsePlaybackPath(c.registryProfile,file);
  if(c.registryProfile){
   wchar_t registered[32768]{};DWORD size=sizeof(registered);
   auto result=RegGetValueW(HKEY_CURRENT_USER,L"Software\\DAUM\\PotPlayer64",L"ProgramPath",RRF_RT_REG_SZ,nullptr,registered,&size);

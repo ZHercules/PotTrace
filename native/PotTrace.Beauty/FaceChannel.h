@@ -47,7 +47,7 @@ struct Channel {
     EditControl job;
     Letters letters;
     ShapeSettings jobShape;
-    LONG reserved;
+    LONG rendererApi; // 9 or 11, only after a Present on the bound video surface
 
     void clearMeshes() {
         meshCount=0;
@@ -60,6 +60,7 @@ struct Channel {
         return state==Ready && done==id && frame==id && command==expected;
     }
 };
+static_assert(offsetof(Channel,rendererApi)==sizeof(Channel)-sizeof(LONG));
 static_assert(offsetof(Channel,meshCount)==112 && offsetof(Channel,displayedMeshes)==120 && offsetof(Channel,person)==124 &&
               offsetof(Channel,control)==128 && sizeof(EditControl)==616 && offsetof(Channel,hit)==744 &&
               offsetof(Channel,hit)+offsetof(HitMap,letters)==15760 && sizeof(Letters)==8 &&

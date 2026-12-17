@@ -36,6 +36,7 @@ public partial class MainWindow:Window
     public MainWindow(App host)
     {
         this.host=host;repository=new(host.Database);library=new(host.Database);vm=new((scope,ct)=>Task.Run(()=>repository.GetMoviesAsync(scope,ct),ct),host.Settings.Mode);InitializeComponent();
+        UpdateLanguageMenu();
         ShowProduct();
         Overview.SegmentSelected += ShowSegment;
         Overview.SetModes(host.Settings.CompactClock, host.Settings.CompactHeat);
@@ -53,7 +54,7 @@ public partial class MainWindow:Window
         Closed+=(_,_)=>{statusTimer.Stop();refreshTimer.Stop();detailRead?.Cancel();};
     }
     private async Task Run(Func<Task> operation)
-    {try{await operation();}catch(Exception ex){MessageBox.Show(this,ex.Message,"操作未完成",MessageBoxButton.OK,MessageBoxImage.Warning);}}
+    {try{await operation();}catch(Exception ex){MessageBox.Show(this,ex.Message,L.T("操作未完成"),MessageBoxButton.OK,MessageBoxImage.Warning);}}
     private async Task RefreshAsync()
     {
         if(refreshing){refreshAgain=true;return;}
@@ -83,14 +84,14 @@ public partial class MainWindow:Window
         }
         finally {preserveSelection=false;}
         EmptyText.Visibility=vm.Movies.Count==0?Visibility.Visible:Visibility.Collapsed;
-        SummaryText.Text=$"本页 {vm.Movies.Count} 部 · {vm.Movies.Sum(x=>x.OpenCount)} 次";PageText.Text=$"第 {page+1} 页";
+        SummaryText.Text=L.F($"本页 {vm.Movies.Count} 部 · {vm.Movies.Sum(x=>x.OpenCount)} 次");PageText.Text=L.F($"第 {page+1} 页");
         UpdateStatus(refreshName:true);
         await LoadSelectedMovieAsync();
     }
     private void UpdateStatus(bool refreshName=false)
     {
-        PauseButton.Content=!host.Settings.Enabled?"启用统计":host.Settings.RecordingPaused?"恢复统计":"暂停统计";
-        StatusText.Text=$"{(!host.Settings.Enabled?"统计已关闭":host.Settings.RecordingPaused?"统计已暂停":host.PlayerCount==0?"等待 PotPlayer 连接":host.Status)}  ·  {host.PlayerCount} 个播放器  ·  {(host.Settings.Mode==CaptureMode.Simple?"精简":"详细")}采集  ·  时长按实际播放时间累计";
+        PauseButton.Content=!host.Settings.Enabled?L.T("启用统计"):host.Settings.RecordingPaused?L.T("恢复统计"):L.T("暂停统计");
+        StatusText.Text=L.F($"{(!host.Settings.Enabled?L.T("统计已关闭"):host.Settings.RecordingPaused?L.T("统计已暂停"):host.PlayerCount==0?(host.IsMpv?L.T("等待 mpv 连接"):L.T("等待 PotPlayer 连接")):host.Status)}  ·  {host.PlayerCount} 个播放器  ·  {(host.Settings.Mode==CaptureMode.Simple?L.T("精简"):L.T("详细"))}采集  ·  时长按实际播放时间累计");
         var latest=host.Latest;
         Guid? id=latest?.SourcePath is {} path ? MovieIdentity.SourceId(path,latest.SourceVersion) : null;
         if(currentSource!=id || (refreshName && id.HasValue))
@@ -100,7 +101,14 @@ public partial class MainWindow:Window
             long request=++currentNameRequest;
             if(id is {} source)_=ResolveCurrentNameAsync(source,request);
         }
-        CurrentText.Text=latest?.SourcePath is {} file?$"当前：{currentName??Path.GetFileName(file)}  ·  {latest.State}  ·  位置与倍速使用采样估算":"首次启用：PotPlayer → 选项 → 扩展功能 → 播放统计 → 勾选 PotTrace";
+        if (host.IsMpv && host.PlayerCount==0) latest=null;
+        CurrentText.Text=host.IsMpv && latest?.SourcePath is null
+            ? L.T("请用随附的 mpv.exe 打开本地视频，播放统计将自动启动。")
+            : latest?.SourcePath is {} file
+                ? host.IsMpv
+                    ? L.F($"当前：{currentName??Path.GetFileName(file)}  ·  {latest.State}  ·  mpv")
+                    : L.F($"当前：{currentName??Path.GetFileName(file)}  ·  {latest.State}  ·  位置与倍速使用采样估算")
+                : L.T("首次启用：PotPlayer → 选项 → 扩展功能 → 播放统计 → 勾选 PotTrace");
         CurrentText.ToolTip=latest?.SourcePath;
         var active=host.Writer.Activity.FirstOrDefault(x=>x.InstanceId==latest?.InstanceId && x.MediaEpoch==latest.MediaEpoch);if(active is not null)CurrentText.Text+="  ·  "+MainViewModel.SessionStatus(active);
     }
@@ -150,7 +158,7 @@ public partial class MainWindow:Window
             if(generation!=detailGeneration)return;
             Guid? selectedSession=(Sessions.SelectedItem as SessionRow)?.Record.SessionId;
             details=snapshot;
-            var choices=new List<SourceRow>{new(null,"全部来源")};
+            var choices=new List<SourceRow>{new(null,L.T("全部来源"))};
             choices.AddRange(snapshot.Sources.Select(x=>new SourceRow(x.SourceId,x.Path)));
             loading=true;
             try
@@ -221,7 +229,7 @@ public partial class MainWindow:Window
     {
         if(details is null || Sessions.SelectedItem is not SessionRow row){ClearSession();return;}
         var segments=details.Segments.Where(x=>x.SessionId==row.Record.SessionId).OrderBy(x=>x.Order).ToArray();
-        Notice.Text=MainViewModel.DetailNotice(row.Record)+$"  短片段合计：{Duration(row.Record.ShortPlayedMs)}";
+        Notice.Text=MainViewModel.DetailNotice(row.Record)+L.F($"  短片段合计：{Duration(row.Record.ShortPlayedMs)}");
         Segments.ItemsSource=segments.Select(x=>new SegmentRow(x)).ToArray();Timeline.SetSegments(segments);
         var heat=HeatmapBuilder.Build(details.Segments.Where(x=>x.SourceId==row.Record.SourceId));
         Heat.SetHeat(heat);
@@ -254,8 +262,33 @@ public partial class MainWindow:Window
             Timeline.Width=TimelineViewport.ViewportWidth*Zoom.Value;
     }
     private async void PauseClick(object sender,RoutedEventArgs e)=>await Run(async ()=>{await host.SaveSettingsAsync(host.Settings with {Enabled=true,RecordingPaused=host.Settings.Enabled&&!host.Settings.RecordingPaused});UpdateStatus();});
+    private void UpdateLanguageMenu()
+    {
+        Language = System.Windows.Markup.XmlLanguage.GetLanguage(L.Current.Code);
+        if (host.IsMpv)
+        {
+            Title = L.T("PotTrace · 播放统计") + " · mpv";
+            ComponentsMenu.Header = L.T("已安装组件");
+            CheckUpdatesMenu.Visibility = Visibility.Collapsed;
+        }
+        var selected = host.Settings.Language is "zh-CN" or "en-US" ? host.Settings.Language : "auto";
+        foreach (System.Windows.Controls.MenuItem item in LanguageMenu.Items)
+            item.IsChecked = Equals(item.Tag, selected);
+    }
+
+    private async void LanguageClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.MenuItem { Tag: string preference }) return;
+        await Run(async () =>
+        {
+            await host.SaveLanguageAsync(preference);
+            UpdateLanguageMenu();
+            await RefreshAsync();
+        });
+    }
+
     private void SettingsClick(object sender,RoutedEventArgs e){new SettingsWindow(host){Owner=this}.ShowDialog();UpdateStatus();}
-    private void RulesClick(object sender,RoutedEventArgs e)=>MessageBox.Show(this,"当前影片停留严格超过 10 秒才计为一次打开；暂停只增加停留。\n累计时长为实际播放经过时间，重复观看重复累计。\n详细片段必须连续实际播放超过 5 秒，暂停、跳转、失联会截断；连续变速作为片段内事件记录。\n默认按完整文件名归并。可修改影片显示名称或管理来源；已验证的相同内容可汇总热度。\n采集模式从下一会话生效；旧精简记录没有明细。\n采样存在边界误差，不提供帧级精度。","统计规则 · v1");
+    private void RulesClick(object sender,RoutedEventArgs e)=>MessageBox.Show(this,L.T("当前影片停留严格超过 10 秒才计为一次打开；暂停只增加停留。\n累计时长为实际播放经过时间，重复观看重复累计。\n详细片段必须连续实际播放超过 5 秒，暂停、跳转、失联会截断；连续变速作为片段内事件记录。\n默认按完整文件名归并。可修改影片显示名称或管理来源；已验证的相同内容可汇总热度。\n采集模式从下一会话生效；旧精简记录没有明细。\n采样存在边界误差，不提供帧级精度。"),L.T("统计规则 · v1"));
     private async void ExportClick(object sender,RoutedEventArgs e)
     {
         await SaveExportAsync(filter);
@@ -268,7 +301,7 @@ public partial class MainWindow:Window
 
     private async Task SaveExportAsync(HistoryFilter scope)
     {
-        var dialog=new Microsoft.Win32.SaveFileDialog{Filter="JSON 明细|*.json|CSV 会话|*.csv",FileName="PotTrace-history"};
+        var dialog=new Microsoft.Win32.SaveFileDialog{Filter=L.T("JSON 明细|*.json|CSV 会话|*.csv"),FileName="PotTrace-history"};
         if(dialog.ShowDialog(this)!=true)return;
         var path=dialog.FileName;
         bool json=dialog.FilterIndex==1;
@@ -280,12 +313,12 @@ public partial class MainWindow:Window
         : null;
     private async void BackupClick(object sender,RoutedEventArgs e)
     {
-        var dialog=new Microsoft.Win32.SaveFileDialog{Filter="SQLite 备份|*.db",FileName=$"PotTrace-{DateTime.Now:yyyyMMdd}"};if(dialog.ShowDialog(this)==true)await Run(()=>new BackupService(host.Database,host.Writer).CreateAsync(dialog.FileName,default));
+        var dialog=new Microsoft.Win32.SaveFileDialog{Filter=L.T("SQLite 备份|*.db"),FileName=$"PotTrace-{DateTime.Now:yyyyMMdd}"};if(dialog.ShowDialog(this)==true)await Run(()=>new BackupService(host.Database,host.Writer).CreateAsync(dialog.FileName,default));
     }
     private async void RestoreClick(object sender,RoutedEventArgs e)
     {
-        var dialog=new Microsoft.Win32.OpenFileDialog{Filter="SQLite 备份|*.db"};if(dialog.ShowDialog(this)!=true)return;
-        if(MessageBox.Show(this,"将用所选备份替换当前历史，并暂停统计。当前数据库会保留恢复前副本。继续？","恢复备份",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        var dialog=new Microsoft.Win32.OpenFileDialog{Filter=L.T("SQLite 备份|*.db")};if(dialog.ShowDialog(this)!=true)return;
+        if(MessageBox.Show(this,L.T("将用所选备份替换当前历史，并暂停统计。当前数据库会保留恢复前副本。继续？"),L.T("恢复备份"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         await Run(async ()=>{await host.SaveSettingsAsync(host.Settings with{RecordingPaused=true});await new BackupService(host.Database,host.Writer).RestoreAsync(dialog.FileName,default);await host.Writer.SetCaptureEnabledAsync(false,default);await RefreshAsync();});
     }
     private async void DeleteClick(object sender,RoutedEventArgs e)
@@ -294,16 +327,16 @@ public partial class MainWindow:Window
         await Run(async ()=>
         {
             var sources=await library.GetSourcesAsync(scope,default);
-            var message=$"删除「{movie.FileName}」当前筛选中的 {sources.Count} 个来源、{sources.Sum(x=>x.OpenCount)} 次有效会话及明细？";
-            if(MessageBox.Show(this,message,"删除记录",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+            var message=L.F($"删除「{movie.FileName}」当前筛选中的 {sources.Count} 个来源、{sources.Sum(x=>x.OpenCount)} 次有效会话及明细？");
+            if(MessageBox.Show(this,message,L.T("删除记录"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
             await new HistoryMaintenance(host.Database,host.Writer).DeleteAsync(scope,default);
             await RefreshAsync();
         });
     }
     public static string Duration(long ms){var t=TimeSpan.FromMilliseconds(ms);return $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";}
     private sealed record MovieRow(MovieSummary Record){public string MovieKey=>Record.MovieKey;public string FileName=>Record.FileName;public long OpenCount=>Record.OpenCount;public string Played=>Duration(Record.PlayedMs);public string Last=>Record.LastOpened.LocalDateTime.ToString("yyyy-MM-dd HH:mm");}
-    private sealed record SessionRow(SessionRecord Record){public string Started=>Record.StartedUtc.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss");public string Played=>Duration(Record.PlayedMs);public string Mode=>Record.Mode==CaptureMode.Simple?"精简":"详细";}
+    private sealed record SessionRow(SessionRecord Record){public string Started=>Record.StartedUtc.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss");public string Played=>Duration(Record.PlayedMs);public string Mode=>Record.Mode==CaptureMode.Simple?L.T("精简"):L.T("详细");}
     private sealed record SourceRow(Guid? Id,string Path){public string Label=>Id is {} id?$"{Path} [{id.ToString()[..8]}]":Path;}
-    private sealed record SegmentRow(SegmentRecord Record){public string WallStart=>Record.StartedUtc.LocalDateTime.ToString("MM-dd HH:mm:ss.fff");public string MediaRange=>$"{TimelineControl.Media(Record.StartMs)} — {TimelineControl.Media(Record.EndMs)}";public string Played=>$"{Record.PlayedMs/1000d:0.000} 秒";public string Reason=>Record.EndReason;}
+    private sealed record SegmentRow(SegmentRecord Record){public string WallStart=>Record.StartedUtc.LocalDateTime.ToString("MM-dd HH:mm:ss.fff");public string MediaRange=>$"{TimelineControl.Media(Record.StartMs)} — {TimelineControl.Media(Record.EndMs)}";public string Played=>L.F($"{Record.PlayedMs/1000d:0.000} 秒");public string Reason=>Record.EndReason;}
     private sealed record HotspotRow(HeatInterval Record){public string Range=>$"{TimelineControl.Media(Record.StartMs)} — {TimelineControl.Media(Record.EndMs)}";public int Count=>Record.Count;}
 }

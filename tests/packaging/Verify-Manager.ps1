@@ -1,5 +1,5 @@
 ﻿# Exercise the packaged WPF controls without applying an installation.
-param([Parameter(Mandatory)][string]$Package,[Parameter(Mandatory)][string]$PlayerDirectory)
+param([Parameter(Mandatory)][string]$Package,[Parameter(Mandatory)][string]$PlayerDirectory,[switch]$RendererMismatch,[switch]$ExpectDowngrade)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName PresentationFramework
 . "$Package\Components.ps1"
@@ -20,6 +20,27 @@ $timer.Add_Tick({
    if($button -is [Windows.Controls.CheckBox]){$button.IsChecked=!$button.IsChecked}
    $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
   }
+  $language=$dialog.FindName('LanguageChoice')
+  $language.SelectedIndex=1
+  if($dialog.Title -notmatch 'Components' -or $dialog.FindName('DetailsText').Text -match '[一-龥]' -or
+     $dialog.FindName('Export').Content -ne 'Export report'){throw 'Missing English labels or diagnostics'}
+  $language.SelectedIndex=0
+  if($dialog.FindName('Export').Content -ne '导出诊断报告'){throw 'Chinese labels not restored'}
+  Click-Button Refresh
+  if(!$dialog.FindName('DetailsText').Text.Contains('[Profile]') -or !$dialog.FindName('Export').IsEnabled){throw 'Missing diagnostics'}
+  if($ExpectDowngrade){
+   if(!$dialog.FindName('Current').Text.Contains('降级') -or !$dialog.FindName('Apply').Content.Contains('降级')){
+    throw 'Missing downgrade warning'
+   }
+   $dialog.Close()
+   return
+  }
+  if($RendererMismatch){
+   if(!$dialog.FindName('Repair').IsEnabled -or !$dialog.FindName('Blocker').Text.Contains('D3D11') -or $dialog.FindName('Beauty').IsEnabled){throw 'Missing renderer guidance'}
+   Click-Button Apply
+   return
+  }
+  if($dialog.FindName('Repair').IsEnabled){throw 'Offered unsolicited renderer change'}
   if($dialog.FindName('Body').IsEnabled){throw 'Body should start disabled'}
   if($manifest.Product -eq 'Studio'){
    Click-Button Beauty
@@ -39,7 +60,11 @@ $timer.Start()
 try{
  $result=Show-ComponentManager $PlayerDirectory $manifest $null
  if($script:failure){throw $script:failure}
- $expected=if($manifest.Product -eq 'Studio'){'Core,Beauty,Face,Body'}else{'Core'}
+ if($ExpectDowngrade){
+  if($result){throw 'Closing a downgrade warning should not apply changes'}
+  'PASS downgrade warning and cancel';return
+ }
+ $expected=if($manifest.Product -eq 'Studio' -and !$RendererMismatch){'Core,Beauty,Face,Body'}else{'Core'}
  if(!$result -or $result.Action -ne 'Install' -or ($result.Components -join ',') -ne $expected){throw 'Unexpected component plan'}
  "PASS $($manifest.Product) manager, selected $expected"
 }finally{$app.Shutdown()}

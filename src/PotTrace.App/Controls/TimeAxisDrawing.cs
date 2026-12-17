@@ -17,8 +17,8 @@ internal static class TimeAxisDrawing
     }
 
     public static string Describe(CompactAxis.Break gap) =>
-        $"未观看 {ViewingSummaryTimeline.Clock(gap.EmptyStart * 1000)} – {ViewingSummaryTimeline.Clock(gap.EmptyEnd * 1000)}\n" +
-        $"间隔 {ViewingSummaryTimeline.Clock((gap.EmptyEnd - gap.EmptyStart) * 1000)} · 点击展开完整范围";
+        L.F($"未观看 {ViewingSummaryTimeline.Clock(gap.EmptyStart * 1000)} – {ViewingSummaryTimeline.Clock(gap.EmptyEnd * 1000)}\n") +
+        L.F($"间隔 {ViewingSummaryTimeline.Clock((gap.EmptyEnd - gap.EmptyStart) * 1000)} · 点击展开完整范围");
 
     public static void Draw(DrawingContext dc, CompactAxis axis, double origin, double left, double right,
         double labelY, double breakY, Brush muted, double dpi, bool clock)

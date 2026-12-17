@@ -84,7 +84,7 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         if (Totals.Text.Length == 0)
         {
             Notice.Visibility = Visibility.Visible;
-            Notice.Text = "正在汇总观看记录…";
+            Notice.Text = L.T("正在汇总观看记录…");
         }
         try
         {
@@ -101,7 +101,7 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
             if (pending == request)
             {
                 Clear();
-                Notice.Text = $"观看汇总读取失败。{ex.Message}";
+                Notice.Text = L.F($"观看汇总读取失败。{ex.Message}");
             }
         }
         finally { if (pending == request) pending = null; }
@@ -115,12 +115,12 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         applying = true;
         MovieTitle.Text = Totals.Text = "";
         MovieTitle.ToolTip = null;
-        Notice.Text = "没有符合当前筛选的观看记录。";
+        Notice.Text = L.T("没有符合当前筛选的观看记录。");
         Notice.Visibility = Visibility.Visible;
         currentSnapshot = null;
         CombinePositions.IsChecked = false;
-        ClockTitle.Text = "现实时间轴";
-        HeatTitle.Text = "片段热度";
+        ClockTitle.Text = L.T("现实时间轴");
+        HeatTitle.Text = L.T("片段热度");
         HeatSources.ItemsSource = null;
         Zoom.IsEnabled = LocateButton.IsEnabled = false;
         Legend.Visibility = Visibility.Collapsed;
@@ -142,10 +142,10 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         var chartSecond = Chart.SelectedSecond;
         var chartId = shown?.Id;
         applying = true;
-        Totals.Text = $"实际播放 {ViewingSummaryTimeline.Clock(model.PlayedMs)[..^4]}    有效打开 {model.OpenCount} 次    来源 {model.SourceCount} 个";
+        Totals.Text = L.F($"实际播放 {ViewingSummaryTimeline.Clock(model.PlayedMs)[..^4]}    有效打开 {model.OpenCount} 次    来源 {model.SourceCount} 个");
         Notice.Text = model.Notice;
         Notice.Visibility = model.Notice.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ClockTitle.Text = $"现实时间轴 · {overlay.DateCount} 天按钟点叠加";
+        ClockTitle.Text = L.F($"现实时间轴 · {overlay.DateCount} 天按钟点叠加");
         CombinePositions.Visibility = (combine || model.Groups.Count > 1) ? Visibility.Visible : Visibility.Collapsed;
         HeatSources.ItemsSource = model.Groups;
         var active = model.Groups.FirstOrDefault(g => g.Id == previous) ?? model.Groups.FirstOrDefault();
@@ -214,8 +214,8 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         Hotspots.ItemsSource = group?.Hotspots;
         HotspotSection.Visibility = group?.Hotspots.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         var peak = group?.Heat.MaxBy(interval => interval.Count)?.Count ?? 0;
-        var range = CombinePositions.IsChecked == true ? "手动合计" : HeatSources.Items.Count > 1 ? "当前内容组" : "";
-        HeatTitle.Text = $"片段热度 · {range}最高覆盖 {peak} 次";
+        var range = CombinePositions.IsChecked == true ? L.T("手动合计") : HeatSources.Items.Count > 1 ? L.T("当前内容组") : "";
+        HeatTitle.Text = L.F($"片段热度 · {range}最高覆盖 {peak} 次");
     }
 
     private void ShowChart(SummaryHeatGroup? group)
