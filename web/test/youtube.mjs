@@ -57,9 +57,16 @@ try {
     assert.equal(await frame.count(), 0);
     const time = await main.evaluate(v => v.currentTime);
     await page.waitForFunction(t => document.querySelector("#movie_player .html5-main-video").currentTime > t + 0.4, time);
+    await page.getByLabel("精准面部").uncheck();
+    await state(page, "active");
+    assert.ok(await frame.isVisible());
+    await main.evaluate(v => v.pause());
+    await page.getByLabel("肤色提亮", { exact: true }).press("End");
+    await state(page, "active");
+    await main.evaluate(v => v.play());
     await toggle(page);
     assert.equal(await page.locator(panel).count(), 0);
-    console.log("P1 blocked by Worker CSP. Original playback and cleanup verified.");
+    console.log("AI blocked by Worker CSP. Original playback, manual basic mode and cleanup verified.");
     if (process.env.REQUIRE_BEAUTY === "1") assert.fail("YouTube beauty unavailable");
   } else {
     await main.evaluate(v => { v.currentTime = 22; });

@@ -1,12 +1,15 @@
 {
   "name": "pottrace-web-beauty",
-  "version": "0.1.0",
+  "version": "0.3.3",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
     "test": "node --test test/*.test.js",
-    "test:chrome": "node --test --test-concurrency=1 test/chrome.mjs test/beauty.mjs",
+    "test:chrome": "npm run test:browser",
+    "test:browser": "node --test --test-concurrency=1 test/player.mjs test/beauty.mjs test/management.mjs test/studio.mjs test/identity.mjs",
+    "test:cadence": "node test/cadence.mjs",
+    "test:bilibili:cadence": "node test/bili-cadence.mjs",
     "test:bilibili": "node test/bilibili.mjs",
     "test:youtube": "node test/youtube.mjs",
     "benchmark": "node test/benchmark.mjs"

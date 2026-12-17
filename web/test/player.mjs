@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { canvas, gpu, install, launch, panel, state, toggle } from "./browser.mjs";
+import { browserName, canvas, gpu, install, launch, panel, state, toggle } from "./browser.mjs";
 
 const fixture = await readFile(new URL("fixture.html", import.meta.url), "utf8");
 const cases = [
@@ -32,7 +32,7 @@ function same(actual, expected) {
   assert.ok(actual.every((v, i) => Math.abs(v - expected[i]) <= 5), JSON.stringify({ actual, expected }));
 }
 
-for (const { name, url, html, next } of cases) test("Chrome | " + name + " player lifecycle", async t => {
+for (const { name, url, html, next } of cases) test(browserName + " | " + name + " player lifecycle", async t => {
   const browser = await launch();
   t.after(() => browser.close());
   const page = await browser.newPage();

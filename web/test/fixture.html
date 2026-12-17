@@ -14,8 +14,9 @@
 <video id="preview" hidden></video>
 <script>
   // A short, seekable same-origin recording. The blue top and red bottom detect flipped textures.
-  async function record(portrait) {
+  async function record(portrait, wide = false) {
     const face = portrait && await createImageBitmap(new Blob([Uint8Array.fromBase64(portrait)]));
+    const second = wide?.other && await createImageBitmap(new Blob([Uint8Array.fromBase64(wide.other)]));
     const image = document.createElement("canvas");
     image.width = 640;
     image.height = 360;
@@ -37,7 +38,33 @@
       ctx.fillRect(0, 0, 640, 70);
       ctx.fillStyle = "#ce4130";
       ctx.fillRect(0, 70, 640, 290);
-      if (face && i < 40) {
+      if (second) {
+        ctx.fillStyle="#262936";
+        ctx.fillRect(0,0,640,360);
+        if (i<15) ctx.drawImage(face,64,23,320,180,0,0,640,360);
+        else if (i<30) ctx.drawImage(second,110,70,300,300,140,0,360,360);
+        else if (i<45) ctx.drawImage(face,104,20,240,205,256,0,384,328);
+        else {
+          ctx.drawImage(second,110,70,300,300,0,20,320,320);
+          ctx.drawImage(face,114,20,220,220,320,20,320,320);
+        }
+      } else if (wide === "motion") {
+        ctx.drawImage(face, 64, 23, 320, 180, Math.round(86*Math.sin(i*.17)), 0, 640, 360);
+        // Time stamps at opposite corners of a moving shot. Both must come
+        // from this frame, even if the original player has advanced.
+        ctx.fillStyle = i%2 ? "#fb1313" : "#1313fb";
+        ctx.fillRect(0,0,20,20);
+        ctx.fillRect(620,340,20,20);
+      } else if (wide === "body") {
+        if (i < 40) ctx.drawImage(face, 50, 0, 540, 360);
+      } else if (wide) {
+        const [x, y] = i < 20 ? [320, 55] : i < 40 ? [95, 78] : [548, 265];
+        // Face width ~6% of the frame. A skin-toned background exposes mask misalignment.
+        ctx.fillStyle = "#d99672";
+        ctx.fillRect(0, 0, 640, 360);
+        const zoom = i < 40 ? 1 : 0.75;
+        ctx.drawImage(face, 64, 23, 320, 180, x - 64 * zoom, y - 36 * zoom, 128 * zoom, 72 * zoom);
+      } else if (face && i < 40) {
         ctx.drawImage(face, 64, 23, 320, 180, 0, 0, 640, 360);
         if (i >= 20) {
           ctx.fillStyle = "#334";

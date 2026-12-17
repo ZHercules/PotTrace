@@ -6,6 +6,14 @@ export function createOverlay({ video, mount }, onResize) {
   canvas.style.cssText = "position:absolute;display:block;pointer-events:none;visibility:hidden;margin:0;border:0;padding:0;max-width:none;max-height:none";
   video.after(canvas);
 
+  function alignMesh() {
+    const mesh = canvas.nextElementSibling;
+    if (mesh?.dataset.pottrace !== "mesh") return;
+    mesh.style.cssText = canvas.style.cssText;
+    mesh.style.pointerEvents = "none";
+    mesh.style.visibility = mesh.hidden ? "hidden" : canvas.style.visibility;
+  }
+
   function align() {
     const style = getComputedStyle(video);
     if (!video.isConnected || canvas.parentElement !== mount || !video.offsetWidth || !video.offsetHeight
@@ -13,14 +21,15 @@ export function createOverlay({ video, mount }, onResize) {
         || video.clientWidth !== video.offsetWidth || video.clientHeight !== video.offsetHeight) {
       return false;
     }
-    // The canvas has the same intrinsic dimensions as the video. Let the browser
-    // apply the same object-fit and object-position, including letterbox/crop.
+    // The canvas keeps the video's aspect ratio at each playback resolution.
+    // Mirror the same object-fit and object-position, including letterbox/crop.
     Object.assign(canvas.style, {
       left: video.offsetLeft + "px", top: video.offsetTop + "px",
       width: video.offsetWidth + "px", height: video.offsetHeight + "px",
       objectFit: style.objectFit, objectPosition: style.objectPosition,
       borderRadius: style.borderRadius, zIndex: style.zIndex
     });
+    alignMesh();
     return true;
   }
 
@@ -30,7 +39,11 @@ export function createOverlay({ video, mount }, onResize) {
   return {
     canvas, align,
     show(visible) {
-      canvas.style.visibility = visible ? "visible" : "hidden";
+      const value = visible ? "visible" : "hidden";
+      if (canvas.style.visibility !== value) {
+        canvas.style.visibility = value;
+        alignMesh();
+      }
     },
     dispose() {
       resize.disconnect();

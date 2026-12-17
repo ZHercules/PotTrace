@@ -5,16 +5,20 @@ export const script = await readFile(new URL("../dist/pottrace-p0.user.js", impo
 export const panel = '[data-pottrace="panel"]';
 export const canvas = 'canvas[data-pottrace="frame"]';
 
+const channel = process.env.POTTRACE_BROWSER || "chrome";
+if (!["chrome", "msedge"].includes(channel)) throw new Error("Use POTTRACE_BROWSER=chrome or msedge");
+export const browserName = channel === "msedge" ? "Edge" : "Chrome";
+
 export function launch() {
   return chromium.launch({
-    channel: "chrome",
+    channel,
     headless: true,
     chromiumSandbox: true,
     ignoreDefaultArgs: ["--enable-unsafe-swiftshader"]
   });
 }
 
-// Exercise the published IIFE in Chrome, supplying only the Tampermonkey menu API.
+// Exercise the published IIFE, supplying only the Tampermonkey menu API.
 export async function install(page) {
   await page.evaluate(`(() => {
     function GM_registerMenuCommand(name, fn) { window.togglePotTrace = fn; }

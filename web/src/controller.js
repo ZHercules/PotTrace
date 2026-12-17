@@ -7,7 +7,13 @@ export function start(site, mode, onClose) {
   const events = new AbortController();
   let session;
   let failed = false;
-  const panel = createPanel(mode, refresh, close);
+  const panel = createPanel(mode, () => {
+    // Explicitly switching to shader-only mode can recover from a failed AI task.
+    if (failed && panel.settings?.basic) {
+      failed = false;
+      reconcile();
+    } else refresh();
+  }, close);
   const unwatch = site.watch(reconcile);
 
   function detach() {
@@ -43,21 +49,24 @@ export function start(site, mode, onClose) {
     const current = { ...target, overlay };
     session = current;
 
-    function clear() {
+    function clear(replaced = false) {
       overlay.show(false);
-      current.effect?.reset?.();
+      panel.resetEdits(!replaced);
+      current.effect?.reset?.(replaced);
       panel.status("waiting", "等待可用画面");
     }
-    function draw(mediaTime) {
+    function draw(mediaTime, level) {
       const settings = panel.settings;
       if (!settings) {
+        current.effect.suspend?.(panel.comparing);
         overlay.show(false);
         panel.status("original", "原播放器画面");
         return;
       }
-      const [state, message] = current.effect.render(mediaTime, settings);
+      const [state, message] = current.effect.render(mediaTime, settings, level);
       overlay.show(state === "active");
-      panel.status(state, message);
+      panel.status(state, message + (level && state==="active" ? " · 流畅优先" : ""));
+      return state==="active";
     }
     function failedFrame(reason) {
       if (session === current) fail(reason);
@@ -65,7 +74,8 @@ export function start(site, mode, onClose) {
 
     overlay.canvas.addEventListener("webglcontextlost", failedFrame, { once: true });
     current.effect = mode.createEffect(overlay.canvas, video, refresh, failedFrame);
-    current.frames = followFrames(video, draw, clear, failedFrame);
+    current.frames = followFrames(video, draw, clear, failedFrame,
+      sample=>panel.stats(sample,overlay.canvas.width,overlay.canvas.height));
   }
 
   function reconcile() {
@@ -82,8 +92,9 @@ export function start(site, mode, onClose) {
         panel.status("waiting", "等待可用的主视频，保持原画");
         return;
       }
-      if (!session || session.key !== target.key || session.video !== target.video
-          || session.mount !== target.mount || !session.overlay.canvas.isConnected) {
+      const changed = !session || session.key !== target.key || session.video !== target.video
+          || session.mount !== target.mount || !session.overlay.canvas.isConnected;
+      if (changed) {
         detach();
         attach(target);
       }
@@ -92,7 +103,7 @@ export function start(site, mode, onClose) {
         panel.status("waiting", "无法对齐视频，保持原画");
         return;
       }
-      refresh();
+      if (changed || target.video.paused) refresh();
     } catch {
       fail();
     }

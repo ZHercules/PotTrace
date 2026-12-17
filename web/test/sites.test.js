@@ -1,6 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matches, matchPatterns, sites } from "../src/sites/registry.js";
+import { matches, matchPatterns, sites, siteFor } from "../src/sites/registry.js";
+
+test("manual grants are exact HTTPS origins, with no generic fallback on reserved pages", () => {
+  const origins = ["https://video.test:8080", "https://www.youtube.com"];
+  assert.ok(siteFor(new URL("https://video.test:8080/a"), origins));
+  for (const url of [
+    "https://video.test/a", "https://child.video.test:8080/a", "https://video.test.evil:8080/",
+    "http://video.test:8080/a", "https://www.youtube.com/shorts/id", "https://www.bilibili.com/video/av7"
+  ]) assert.equal(siteFor(new URL(url), origins), null, url);
+  assert.equal(siteFor(new URL("http://video.test"), ["http://video.test"]), null);
+});
 
 test("registry matches ordinary Bilibili and YouTube watch pages", () => {
   assert.deepEqual(matchPatterns(), ["https://www.bilibili.com/video/*", "https://www.youtube.com/watch*"]);
