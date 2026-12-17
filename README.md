@@ -2,6 +2,8 @@
 
 PotTrace 为 **Windows 11 x64 上的 PotPlayer** 提供本地播放统计和可选的实时美颜、美体。它记录每部影片打开过几次、实际看了多久，还能查看每次观看的片段和反复播放的区间。首次启用后随播放器自动运行，观看记录保存在本机 SQLite 数据库中。
 
+浏览器用户可单独试用 [PotTrace 网页美颜脚本](web/README.md)。脚本通过 Tampermonkey 手动启用，独立于桌面安装包和观看记录。
+
 **[下载 v0.3.1 开发版 · 兼容性修复](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.1)**
 
 Studio 新增对 PotPlayer 1.7.23172.0 内置 D3D11 渲染器的支持。使用当前用户的注册表配置即可在主画面调节美颜与美体，支持播放和暂停预览。1.7.22859.0 继续支持默认 EVR 和 INI 配置。

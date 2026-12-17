@@ -1,0 +1,19 @@
+{
+  "name": "pottrace-web-beauty",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.js",
+    "test:chrome": "node --test --test-concurrency=1 test/chrome.mjs test/beauty.mjs",
+    "test:bilibili": "node test/bilibili.mjs",
+    "test:youtube": "node test/youtube.mjs",
+    "benchmark": "node test/benchmark.mjs"
+  },
+  "devDependencies": {
+    "@mediapipe/tasks-vision": "1.4.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.0"
+  }
+}
