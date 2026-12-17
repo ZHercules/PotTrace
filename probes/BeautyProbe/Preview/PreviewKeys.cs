@@ -23,7 +23,7 @@ internal sealed class PreviewKeys
     {
         3 => $"Ctrl + Alt + {key}",
         7 => $"Ctrl + Alt + Shift + {key}",
-        _ => "已被占用"
+        _ => L.T("已被占用")
     };
 
     public static bool ShouldShow(bool visible, bool minimized) => !visible || minimized;
@@ -62,7 +62,24 @@ internal sealed class PreviewSession : IDisposable
     private readonly nint focusHook;
     private PreviewWindow? panel;
     private nint panelHandle;
-    private string hint = "切回播放器或面板后启用快捷键";
+    private readonly DispatcherTimer languageTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+
+    private DateTime? settingsTimestamp;
+
+    private void ReadLanguage()
+    {
+        DateTime timestamp;
+        try { timestamp = System.IO.File.GetLastWriteTimeUtc(player.SettingsPath); }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { return; }
+        if (timestamp == settingsTimestamp) return;
+        if (L.ReadPreference(player.SettingsPath) is not { } preference) return;
+        settingsTimestamp = timestamp;
+        var before = L.Current.Code;
+        L.SetLanguage(preference);
+        if (before == L.Current.Code || panel == null) return;
+        panel.RefreshLanguage();
+        panel.ShowKeyStatus(KeyHint());
+    }
     private bool exiting;
 
     public PreviewSession(TestPlayer player, EventWaitHandle show)
@@ -90,6 +107,8 @@ internal sealed class PreviewSession : IDisposable
             Update();
             if (show.WaitOne(0)) ShowPanel();
         };
+        languageTimer.Tick += (_, _) => { if (panel?.IsVisible == true) ReadLanguage(); };
+        languageTimer.Start();
         tick.Start();
         Update();
     }
@@ -112,14 +131,20 @@ internal sealed class PreviewSession : IDisposable
             panel?.ShortcutCompare(false);
         if (!changed) return;
         if (!active) { Release(); return; }
-        string Bind(char key)
+        void Bind(char key)
         {
             uint modifiers = PreviewKeys.Bind(key, mask => RegisterHotKey(sink.Handle, key, NoRepeat | mask, key));
             if (modifiers != 0) registered.Add(key, modifiers);
-            return PreviewKeys.Caption(key, modifiers);
         }
-        hint = $"显示 / 隐藏面板　{Bind('M')}\n开启 / 关闭美颜　{Bind('B')}\n按住查看原画　　{Bind('O')}";
-        panel?.ShowKeyStatus(hint);
+        Bind('M'); Bind('B'); Bind('O');
+        panel?.ShowKeyStatus(KeyHint());
+    }
+
+    private string KeyHint()
+    {
+        if (!keys.Active) return L.T("切回播放器或面板后启用快捷键");
+        string Key(char key) => PreviewKeys.Caption(key, registered.GetValueOrDefault(key));
+        return L.F($"显示 / 隐藏面板　{Key('M')}\n开启 / 关闭美颜　{Key('B')}\n按住查看原画　　{Key('O')}");
     }
 
     private nint Receive(nint hwnd, int message, nint wp, nint lp, ref bool handled)
@@ -152,7 +177,7 @@ internal sealed class PreviewSession : IDisposable
     {
         if (panel != null) return panel;
         panel = new PreviewWindow(player);
-        panel.ShowKeyStatus(hint);
+        panel.ShowKeyStatus(KeyHint());
         panel.SourceInitialized += (sender, _) => panelHandle = new WindowInteropHelper((Window)sender!).Handle;
         panel.Closed += (_, _) =>
         {
@@ -166,6 +191,7 @@ internal sealed class PreviewSession : IDisposable
     public void ShowPanel()
     {
         if (exiting) return;
+        ReadLanguage();
         var window = GetPanel();
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Show();
@@ -182,6 +208,7 @@ internal sealed class PreviewSession : IDisposable
     {
         exiting = true;
         tick.Stop();
+        languageTimer.Stop();
         if (focusHook != 0) UnhookWinEvent(focusHook);
         Release();
         sink.Dispose();

@@ -14,7 +14,7 @@ Describe 'Windows PowerShell entry points' {
         {& $verifier -SourceDirectory $source -ManifestPath $manifest} | Should Throw
     }
     It 'parses installer and publishing scripts without encoding errors' {
-        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','packaging\Components.ps1','packaging\Manager.ps1','packaging\QuickSetup.ps1','packaging\Rollback.ps1','scripts\publish.ps1')) {
+        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','packaging\Components.ps1','packaging\Compatibility.ps1','packaging\RendererRepair.ps1','packaging\Manager.ps1','packaging\QuickSetup.ps1','packaging\Rollback.ps1','scripts\publish.ps1')) {
             $tokens=$null;$parseErrors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repo $relative),[ref]$tokens,[ref]$parseErrors)
             @($parseErrors).Count | Should Be 0
@@ -29,6 +29,22 @@ Describe 'Windows PowerShell entry points' {
         $output=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $checkout 'scripts\dotnet.ps1') powershell.exe 2>&1
         $LASTEXITCODE | Should Be 0
         ($output -join "`n") | Should Match 'WindowsPowerShell.*powershell.exe'
+    }
+}
+Describe 'PotTrace package version check' {
+    . "$repo\packaging\Components.ps1"
+    It 'distinguishes first install, upgrade, reinstall and downgrade' {
+        (Get-InstallVersionPlan '0.3.1' $null).Action | Should Be 'Install'
+        (Get-InstallVersionPlan '0.3.10' @{Version='0.3.9'}).Action | Should Be 'Upgrade'
+        (Get-InstallVersionPlan '0.3.1' @{Version='0.3.1';Product='Studio'}).Action | Should Be 'Same'
+        (Get-InstallVersionPlan '0.3.2-compat.2' @{Version='0.3.2-compat.10'}).Action | Should Be 'Downgrade'
+        (Get-InstallVersionPlan '0.3.2-rc.1' @{Version='0.3.2'}).Action | Should Be 'Downgrade'
+    }
+    It 'keeps malformed registration data out of diagnostics' {
+        $plan=Get-InstallVersionPlan '0.3.1' @{Version='C:\private\secret'}
+        $plan.Action | Should Be 'Unknown'
+        ($plan | ConvertTo-Json) | Should Not Match 'secret'
+        (Get-InstallVersionPlan '0.3.1-' $null).Action | Should Be 'Invalid'
     }
 }
 Describe 'PotTrace owned installation' {
@@ -53,6 +69,19 @@ Describe 'PotTrace owned installation' {
         $state=Get-Content "$player\Extension\Playback\Statistics\pottrace-install.json" -Raw -Encoding UTF8 | ConvertFrom-Json
         $state.Product | Should Be 'Standard'
         ($state.Components -join ',') | Should Be 'Core'
+    }
+    It 'detects an older package before overwriting a newer version' {
+        $installer=Join-Path $repo 'packaging\Install.ps1'
+        $options=@{PotPlayerPath=$player;PackagePath=$package;InstallRoot=$install;DataRoot=$data}
+        $path=Join-Path $package 'manifest.json'
+        $manifest=Get-Content $path -Raw | ConvertFrom-Json
+        $manifest.Version='0.3.10'
+        $manifest | ConvertTo-Json -Depth 4 | Set-Content $path
+        & $installer @options
+        $manifest.Version='0.3.9'
+        $manifest | ConvertTo-Json -Depth 4 | Set-Content $path
+        $result=& $installer @options 3>&1
+        ($result -join ' ') | Should Match '降级.*0\.3\.10.*0\.3\.9'
     }
     It 'rejects an unknown product instead of silently installing it' {
         $path=Join-Path $package 'manifest.json'
@@ -208,5 +237,37 @@ Describe 'DirectShow private filter configuration' {
     It 'requires an existing supported INI and refuses an unnumbered override section' {
         {Read-PlayerIni (Join-Path $TestDrive 'not-present.ini')} | Should Throw
         {Add-CollectorOverride "[Override\Custom]`nType=-2`n" $ax} | Should Throw
+    }
+}
+
+Describe 'Setup language' {
+    . "$repo\packaging\Components.ps1"
+
+    It 'covers setup captions and keeps all formatting placeholders' {
+        $catalog=Get-Content -LiteralPath "$repo\packaging\Setup.en-US.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach($entry in $catalog.PSObject.Properties){
+            $expected=[regex]::Matches($entry.Name,'\{\d+\}').Value | Sort-Object
+            $actual=[regex]::Matches($entry.Value,'\{\d+\}').Value | Sort-Object
+            ($actual -join ',') | Should Be ($expected -join ',')
+        }
+        $layout=[xml][IO.File]::ReadAllText("$repo\packaging\Manager.xaml")
+        foreach($node in $layout.SelectNodes('//*[@Name] | /*')){
+            foreach($property in 'Title','Header','Text','Content'){
+                $key=$node.GetAttribute($property)
+                if($key -match '[一-龥]'){$catalog.$key | Should Not BeNullOrEmpty}
+            }
+        }
+    }
+
+    It 'translates version plans and retains diagnostic IDs and user data' {
+        try {
+            Set-SetupLanguage 'en-US'
+            $plan=Get-InstallVersionPlan '0.3.2' @{Version='0.3.1'}
+            $plan.Message | Should Be 'Upgrade PotTrace v0.3.1 → v0.3.2'
+            $plan.Action | Should Be 'Upgrade'
+            (Get-SetupText '不支持重定向路径 {0}' '设置 {1}') | Should Be 'Redirected path is not supported: 设置 {1}'
+            (Get-SetupFailure Install ([Exception]::new('Filter rollback failed'))).Id | Should Be 'Setup.Recovery'
+        } finally { Set-SetupLanguage 'zh-CN' }
+        (Get-InstallVersionPlan '0.3.2' @{Version='0.3.1'}).Message | Should Match '升级'
     }
 }

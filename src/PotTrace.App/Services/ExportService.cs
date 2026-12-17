@@ -18,7 +18,7 @@ public static class ExportService
         else
         {
             var names=snapshot.Sources.ToDictionary(source=>source.SourceId,source=>source.DisplayName);
-            var csv=new StringBuilder("文件名,来源,打开时间,结束时间,实际播放毫秒,短片段毫秒,采集模式,影片显示名称\r\n");
+            var csv=new StringBuilder(L.T("文件名,来源,打开时间,结束时间,实际播放毫秒,短片段毫秒,采集模式,影片显示名称\r\n"));
             foreach(var s in sessions)csv.AppendLine(string.Join(',',Cell(Path.GetFileName(s.SourcePath)),Cell(s.SourcePath),Cell(s.StartedUtc.ToString("O")),Cell(s.EndedUtc?.ToString("O")??""),s.PlayedMs,s.ShortPlayedMs,s.Mode,Cell(names[s.SourceId])));
             await File.WriteAllTextAsync(path,csv.ToString(),new UTF8Encoding(true),ct);
         }

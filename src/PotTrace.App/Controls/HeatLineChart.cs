@@ -139,7 +139,7 @@ public sealed class HeatLineChart:FrameworkElement
         dc.DrawRectangle(panel,null,new Rect(RenderSize));
         if(series.Points.Count==0)
         {
-            dc.DrawText(Label("暂无有效片段",muted),new Point(plot.Left,plot.Top));
+            dc.DrawText(Label(L.T("暂无有效片段"),muted),new Point(plot.Left,plot.Top));
             return;
         }
         var grid = new Pen(Theme("BorderBrush"), 1);
@@ -163,7 +163,7 @@ public sealed class HeatLineChart:FrameworkElement
         var marker=new Pen(accent,1);
         dc.DrawLine(marker,new Point(point.X,plot.Top-4),new Point(point.X,plot.Bottom+2));
         dc.DrawEllipse(accent,new Pen(panel,1.5),point,4,4);
-        var value=Label($"{Clock(second)}\n{count} 次",Theme("TextBrush"));
+        var value=Label(L.F($"{Clock(second)}\n{count} 次"),Theme("TextBrush"));
         double width=value.Width+16,height=value.Height+8;
         double left=point.X+10+width<=ActualWidth?point.X+10:Math.Max(0,point.X-width-10);
         double top=Math.Clamp(point.Y-height/2,0,Math.Max(0,plot.Bottom-height));

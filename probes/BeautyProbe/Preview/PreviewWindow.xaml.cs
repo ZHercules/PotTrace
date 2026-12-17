@@ -14,24 +14,33 @@ public partial class PreviewWindow : Window
     private readonly PreviewQueue queue = new();
     private bool enabled, compare, keyCompare, busy, flush, closing, finished, prepare;
     private long nextCheck;
+    private string feedbackKey = "已连接播放器 · 效果关闭";
+
+    private void ShowFeedback(string key)
+    {
+        feedbackKey = key;
+        Feedback.Text = L.T(key);
+    }
 
     [STAThread]
     public static void Main(string[] args)
     {
-        bool installed = args is ["--studio", _, ..];
-        bool listen = args is ["--test-copy" or "--studio", _, "--listen", _];
+        L.SetLanguage("auto");
+        bool mpv = args is ["--mpv", _, "--listen", _];
+        bool installed = mpv || args is ["--studio", _, ..];
+        bool listen = mpv || args is ["--test-copy" or "--studio", _, "--listen", _];
         try
         {
-            if (!listen && args is not ["--test-copy" or "--studio", _]) throw new ArgumentException("未指定播放器");
+            if (!listen && args is not ["--test-copy" or "--studio", _]) throw new ArgumentException(L.T("未指定播放器"));
             using var show = new EventWaitHandle(false, EventResetMode.AutoReset,
-                installed ? @"Local\PotTrace.Studio." + new DirectoryInfo(AppContext.BaseDirectory).Name :
+                installed ? @"Local\PotTrace.Studio." + (mpv ? TestPlayer.MpvId() : new DirectoryInfo(AppContext.BaseDirectory).Name) :
                     @"Local\PotTrace.BeautyPreview.Show.22859", out var created);
             if (!created)
             {
                 if (!listen) show.Set();
                 return;
             }
-            var player = new TestPlayer(args[1], listen ? int.Parse(args[3]) : null, installed);
+            var player = mpv ? new TestPlayer(int.Parse(args[3]), args[1]) : new TestPlayer(args[1], listen ? int.Parse(args[3]) : null, installed);
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             using var session = new PreviewSession(player, show);
             if (!listen) session.ShowPanel();
@@ -39,7 +48,7 @@ public partial class PreviewWindow : Window
         }
         catch (Exception ex)
         {
-            if (!listen) MessageBox.Show(ex.Message, "PotTrace · 无法连接播放器");
+            if (!listen) MessageBox.Show(ex.Message, L.T("PotTrace · 无法连接播放器"));
         }
     }
 
@@ -50,16 +59,11 @@ public partial class PreviewWindow : Window
         Left = Math.Max(0, SystemParameters.WorkArea.Right - Width - 16);
         Top = SystemParameters.WorkArea.Top + 85;
         MaxHeight = Math.Max(320, SystemParameters.WorkArea.Bottom - Top - 12);
-        if (player.Installed)
-        {
-            Title = "PotTrace Studio · 美颜与美体";
-            ProductCaption.Text = "PotTrace Studio   /   EVR";
-        }
+        if (player.Installed) ProductCaption.Text = "PotTrace Studio   /   " + (player.IsMpv ? "mpv · D3D11" : player.D3D11 ? "D3D11" : "EVR");
         BodyGroup.IsEnabled = player.SupportsBody;
-        if (!player.SupportsBody) BodyGroup.Header = "美体 · 未安装模型";
         Original.IsEnabled = false;
         Precise.IsEnabled = player.SupportsFace;
-        if (!player.SupportsFace) Precise.Content = "精准面部 · 未安装组件";
+        RefreshLanguage();
         Precise.Checked += OnModeChanged;
         Precise.Unchecked += OnModeChanged;
         SetupEditing();
@@ -68,7 +72,7 @@ public partial class PreviewWindow : Window
             bool precise = Precise.IsChecked == true;
             Mesh.Visibility = Shape.Visibility = precise ? Visibility.Visible : Visibility.Collapsed;
             if (!precise) { ClearEditing(); Mesh.IsChecked = false; }
-            SmoothLabel.Text = precise ? "精准磨皮" : "磨皮";
+            SmoothLabel.Text = precise ? L.T("精准磨皮") : L.T("磨皮");
             prepare = !enabled;
             Submit(true);
         };
@@ -100,11 +104,23 @@ public partial class PreviewWindow : Window
         Statistics.Click += (_, _) =>
         {
             try { Process.Start(new ProcessStartInfo(player.Statistics) { UseShellExecute = true }); }
-            catch (Exception) { Feedback.Text = "无法打开播放统计窗口"; }
+            catch (Exception) { ShowFeedback("无法打开播放统计窗口"); }
         };
         Closing += OnClosing;
         timer.Tick += (_, _) => { if (!busy && !closing) UpdateEditing(); Pump(); };
         timer.Start();
+    }
+
+    internal void RefreshLanguage()
+    {
+        if (!enabled && feedbackKey.Length != 0) ShowFeedback(feedbackKey);
+        if (player.Installed) Title = L.T("PotTrace Studio · 美颜与美体") + (player.IsMpv ? " · mpv" : "");
+        if (!player.SupportsFace) Precise.Content = L.T("精准面部 · 未安装组件");
+        if (!player.SupportsBody) BodyGroup.Header = L.T("美体 · 未安装模型");
+        if (!player.SupportsPerson) PersonSync.Content = L.T("同一人物精修同步 · 未安装模型");
+        SwitchEffect.Content = enabled ? L.T("关闭美颜") : L.T("开启美颜");
+        SmoothLabel.Text = Precise.IsChecked == true ? L.T("精准磨皮") : L.T("磨皮");
+        ShowTools();
     }
 
     internal void ShowKeyStatus(string hint) => KeyHint.Text = hint;
@@ -129,7 +145,7 @@ public partial class PreviewWindow : Window
         if (!enabled) ClearEditing();
         compare = keyCompare = false;
         Original.IsEnabled = value;
-        SwitchEffect.Content = value ? "关闭美颜" : "开启美颜";
+        SwitchEffect.Content = value ? L.T("关闭美颜") : L.T("开启美颜");
         ShowTools();
     }
 
@@ -181,17 +197,17 @@ public partial class PreviewWindow : Window
             {
                 Precise.IsEnabled = SwitchEffect.IsEnabled = false;
                 var precise = Precise.IsChecked == true;
-                Feedback.Text = precise ? "正在准备本地面部模型 · 保持原画" : "正在关闭面部处理";
+                ShowFeedback(precise ? "正在准备本地面部模型 · 保持原画" : "正在关闭面部处理");
                 if (update) await Task.Run(() => player.Apply(null));
                 if (precise) await Task.Run(player.PrepareFace);
                 else await Task.Run(player.Reset);
-                Feedback.Text = precise ? "本地模型已就绪 · 点击开启美颜" : "已连接播放器 · 效果关闭";
+                ShowFeedback(precise ? "本地模型已就绪 · 点击开启美颜" : "已连接播放器 · 效果关闭");
             }
             else if (update)
             {
                 await Task.Run(() => player.Apply(next));
-                Feedback.Text = next == null ? "已连接播放器 · 效果关闭" :
-                    next == default(Look) ? "原画对比" : "实时预览 · 已发送最新参数";
+                ShowFeedback(next == null ? "已连接播放器 · 效果关闭" :
+                    next == default(Look) ? "原画对比" : "实时预览 · 已发送最新参数");
             }
             else await Task.Run(() => player.Check());
             if (player.FaceFeedback is { } feedback) Feedback.Text = feedback;
@@ -201,9 +217,10 @@ public partial class PreviewWindow : Window
             SetEnabled(false);
             queue.Set(null);
             queue.Take(now, out _, true);
-            Feedback.Text = "已停止调节 · " + error.Message;
+            feedbackKey = "";
+            Feedback.Text = L.T("已停止调节 · ") + error.Message;
             try { await Task.Run(player.Reset); }
-            catch (Exception) { Feedback.Text = "恢复失败，请检查播放器和组件"; }
+            catch (Exception) { ShowFeedback("恢复失败，请检查播放器和组件"); }
             if (!IsVisible && !player.Exited && !closing) Show();
         }
         finally
@@ -230,7 +247,7 @@ public partial class PreviewWindow : Window
     private async Task Finish()
     {
         try { await Task.Run(player.Reset); }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, "PotTrace · 恢复测试画面失败"); }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message, L.T("PotTrace · 恢复测试画面失败")); }
         finished = true;
         Close();
     }

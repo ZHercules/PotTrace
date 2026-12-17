@@ -1,12 +1,24 @@
 # PotTrace
 
+**简体中文** · [English](README_EN.md)
+
+[mpv 0.42.0 x64 便携预览版](docs/mpv.md)提供独立的 Standard 和 Studio 构建，使用各自的观看历史。下文的安装包和安装步骤适用于 PotPlayer。
+
 PotTrace 为 **Windows 11 x64 上的 PotPlayer** 提供本地播放统计和可选的实时美颜、美体。它记录每部影片打开过几次、实际看了多久，还能查看每次观看的片段和反复播放的区间。首次启用后随播放器自动运行，观看记录保存在本机 SQLite 数据库中。
 
 **[下载 v0.3.1 开发版 · 兼容性修复](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.1)**
 
 Studio 新增对 PotPlayer 1.7.23172.0 内置 D3D11 渲染器的支持。使用当前用户的注册表配置即可在主画面调节美颜与美体，支持播放和暂停预览。1.7.22859.0 继续支持默认 EVR 和 INI 配置。
 
-[版本选择](#版本选择) · [美颜与美体](#美颜与美体) · [兼容性](#兼容性) · [快速开始](#快速开始) · [统计规则](#统计规则) · [观看汇总](#观看汇总) · [影片管理](#影片管理) · [数据管理](#数据管理) · [常见问题](#常见问题) · [开发与验证](#开发与验证)
+[语言切换](#语言切换) · [版本选择](#版本选择) · [美颜与美体](#美颜与美体) · [兼容性](#兼容性) · [快速开始](#快速开始) · [统计规则](#统计规则) · [观看汇总](#观看汇总) · [影片管理](#影片管理) · [数据管理](#数据管理) · [常见问题](#常见问题) · [开发与验证](#开发与验证)
+
+## 语言切换
+
+**当前开发分支** 支持简体中文和英文，同一个安装包包含两种语言。下方 v0.3.1 下载链接指向原开发版，尚不包含语言切换功能。
+
+- 在统计窗口顶部打开 **语言 / Language**，选择 **跟随系统**、**简体中文** 或 **English**。默认跟随 Windows 显示语言，中文系统使用简体中文，其他语言使用英文。
+- 统计窗口和托盘立即切换。美颜面板共用同一偏好，已打开的面板会自动更新。选择保存在数据目录的 `settings.json`，影片名称、文件路径和观看记录保持原样。
+- 双击 **快速安装.cmd** 或 **Install.cmd** 分别进入中文或英文安装流程。组件管理窗口右上角可独立切换语言，不会覆盖统计窗口的偏好。**Manage.cmd**、**Check.cmd** 和 **Uninstall.cmd** 分别对应组件管理、兼容性检测和快速卸载。
 
 ## 版本选择
 
@@ -29,6 +41,8 @@ Studio 新增对 PotPlayer 1.7.23172.0 内置 D3D11 渲染器的支持。使用�
 | --- | --- | --- |
 | 1.7.23172.0 | 内置 Direct3D 11 | 沿用当前用户注册表及原渲染器，无需迁移 INI。安装器核对已登记的播放器路径，以及 EXE 和核心 DLL 的哈希。首次安装要求当前配置没有私有外部滤镜列表。 |
 | 1.7.22859.0 | EVR | 使用现有的 UTF-16 LE（带 BOM）`PotPlayerMini64.ini`。安装器在播放器配置中登记采集滤镜，卸载时撤销该项。 |
+
+**当前开发分支** 增加了 1.7.23172.0 现有 UTF-16LE INI 的安装支持，Studio 要求 `[Settings]` 中 `VideoRen2=15`。该组合仍需实播验收。用「兼容性检测.cmd」只读检查，或在「组件管理」中查看具体原因、导出脱敏报告、选择修复或撤销渲染器设置。[检测和修复说明](docs/installation.md#先检测再决定是否修复)
 
 ## 快速开始
 
@@ -83,6 +97,10 @@ $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 **隐私**　PotTrace 不将视频帧、人脸特征或精修笔画写入历史库。人物特征仅在本次影片的处理进程内使用。MediaPipe 随附的 NOTICE 说明其可能向 Google 发送性能和使用指标。安装 AI 组件前请确认接受，基础美颜与 Standard 不需要 MediaPipe。
 
 ## 升级与回退
+
+**当前开发分支** 在统计窗口提供「检查更新」。点击后查询 [PotTrace 公开发布页](https://github.com/ZHercules/PotTrace/releases)的版本，包含开发版，显示本机版本、最新发布和匹配的安装包名。点击「查看发布页」才会打开浏览器。启动与播放时不会自动检查版本，查询不上传观看记录或本机配置，也不自动下载或安装。
+
+安装器会离线比较目标播放器的 PotTrace 安装登记与安装包版本，区分首次安装、升级、同版维护和降级。图形界面降级前需要确认，命令行安装遇到降级会输出警告并按命令继续执行。使用「回退上一版」仍可单独恢复上次安装。
 
 使用 v0.3.1 开发包时，统计窗口的「组件管理」显示当前产品、运行环境和已安装组件，并可打开原解压目录。退出播放器和托盘后，运行 **组件管理.cmd** 重新应用选择以修复缺失文件。取消基础美颜可退回 Standard。已有兼容版本时，「回退上一版」恢复上次程序、图形组件和快捷方式，保留当前数据。旧版本文件和模型会占用磁盘，完整卸载可清理。Studio 请使用新版卸载器。
 
@@ -187,7 +205,7 @@ python scripts/check-package-paths.py --index
 
 此命令生成 Standard Lite、Standard Full 和 Studio Lite，文件名形如 `v0.3.1-win11-x64-potplayer-dev-studio-lite.zip`。用 `-Product` 和 `-Edition` 限定组合。若要同时构建 Studio Full，另传 `-OfflineSetup $setup`，其中 `$setup` 指向固定版本的 ReShade Addon 安装文件。第三方运行库、模型与本地测试素材不提交 Git。打包脚本只写入本地 artifacts，检查文件清单、隐私路径、运行时、采集器一致性和 SHA-256，并为每个 ZIP 生成校验文件。
 
-[统计包复验](tests/packaging/Verify-Release.ps1)覆盖注册表与 INI、Lite／Full 切换和卸载。[组件管理窗口复验](tests/packaging/Verify-Manager.ps1)检查选项联动。[Studio 复验](tests/packaging/Verify-Studio.ps1)使用临时播放器目录，覆盖第三方冲突、损坏资源、回退和历史保留。使用解压后的包目录。默认测试 1.7.22859.0 的 INI 模式，指定 1.7.23172.0 文件目录时需追加 `-Registry`，只在测试进程内重定向当前用户注册表。
+[统计包复验](tests/packaging/Verify-Release.ps1)覆盖注册表与 INI、Lite／Full 切换和卸载。[组件管理窗口复验](tests/packaging/Verify-Manager.ps1)检查选项联动。[Studio 复验](tests/packaging/Verify-Studio.ps1)使用临时播放器目录，覆盖第三方冲突、损坏资源、回退和历史保留。使用解压后的包目录。默认测试 1.7.22859.0 的 INI 模式，指定 1.7.23172.0 文件目录时可追加 `-Registry`（仅在测试进程内重定向当前用户注册表）或 `-D3D11Ini`（独立 INI）。[诊断和修复复验](tests/packaging/Verify-Compatibility.ps1) 检查报告脱敏、重复键、冲突及撤销保护。
 
 ```powershell
 .\tests\packaging\Verify-Manager.ps1 -Package $studio -PlayerDirectory $player

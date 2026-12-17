@@ -5,6 +5,9 @@
 #include "FaceShader.h"
 #include "BasicShader.h"
 #include "Preview11.h"
+#ifdef POTTRACE_MPV
+#include "../PotTrace.Mpv/Surface.h"
+#endif
 
 using namespace pottrace::beauty;
 using namespace pottrace::beauty::preview;
@@ -141,10 +144,19 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
     RECT rect{};
     if (src) rect={src->left,src->top,src->right,src->bottom};
     if constexpr(dx11) {
+#ifdef POTTRACE_MPV
+        // gpu-next presents the entire swapchain. The HWND can already be
+        // larger than this buffer while a resize is in flight.
+        if (chain->get_color_space()!=api::color_space::srgb) return Unsupported;
+        D3D11_TEXTURE2D_DESC desc{};
+        back->GetDesc(&desc);
+        rect={0,0,LONG(desc.Width),LONG(desc.Height)};
+#else
         // PotPlayer uses a monitor-sized buffer and renders to its top left.
         // DXGI may supply no source/destination rectangle on windowed Present.
         if (chain->get_color_space()!=api::color_space::srgb ||
             (!src && !GetClientRect(static_cast<HWND>(chain->get_hwnd()),&rect))) return Unsupported;
+#endif
         if (!gpu.prepare(device,back,rect)) return Unsupported;
     } else {
         D3DSURFACE_DESC desc{};
@@ -214,6 +226,15 @@ void previewFrame(api::swapchain* chain,const api::rect* src,const api::rect* de
     HWND video=static_cast<HWND>(chain->get_hwnd());
     if (!video || video!=reinterpret_cast<HWND>(c->surface) ||
         GetAncestor(video,GA_ROOT)!=reinterpret_cast<HWND>(c->main)) return;
+#ifdef POTTRACE_MPV
+    static pottrace::mpv::SurfaceLink media(false);
+    const auto view=media.view;
+    if (!view || !view->bound || std::abs(view->current)!=view->bound) {
+        if (gpu->source) *gpu={};
+        return;
+    }
+#endif
+    InterlockedExchange(&c->rendererApi,chain->get_device()->get_api()==api::device_api::d3d11?11:9);
     InterlockedIncrement(&c->views);
     auto now=GetTickCount64();
     auto cmd=InterlockedCompareExchange64(&c->command,0,0);

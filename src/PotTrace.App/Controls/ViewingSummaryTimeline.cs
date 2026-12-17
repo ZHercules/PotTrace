@@ -148,8 +148,8 @@ public sealed class ViewingSummaryTimeline : FrameworkElement
         var media = visit.PositionAt(clockMs);
         var offset = visit.First.Offset;
         string zone = $"UTC{(offset < TimeSpan.Zero ? "−" : "+")}{offset.Duration():hh\\:mm}";
-        string position = media.HasValue ? $"影片位置约 {Clock(media.Value)}" : "影片位置未知";
-        string tip = $"{VisitTime(visit)}  {zone}{(visit.First.UtcFallback ? "（时区缺失）" : "")}\n此钟点观看 {count} 次 · {position}\n{visit.First.Path}";
+        string position = media.HasValue ? L.F($"影片位置约 {Clock(media.Value)}") : L.T("影片位置未知");
+        string tip = L.F($"{VisitTime(visit)}  {zone}{(visit.First.UtcFallback ? L.T("（时区缺失）") : "")}\n此钟点观看 {count} 次 · {position}\n{visit.First.Path}");
         ToolTip = tip;
         keyboardTip = keyboard ? tip : null;
         InvalidateMeasure();

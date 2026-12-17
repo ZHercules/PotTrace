@@ -71,9 +71,9 @@ public sealed record ViewingSummaryModel(int OpenCount, long PlayedMs, int Sourc
             var groupedSegments = members.SelectMany(s => parts[s.SourceId]).ToArray();
             var heat = HeatmapBuilder.Build(groupedSegments.Where(s => s.StartMs >= 0)
                 .Select(s => s with { SourceId = representative.SourceId }));
-            var scope = members.Length > 1 ? $"已验证 · {members.Length} 个来源" :
-                string.IsNullOrEmpty(representative.Fingerprint) ? "未经验证" : "已验证";
-            var label = combineByPosition && members.Length > 1 ? $"按影片位置合计 · {members.Length} 个来源" : $"{representative.Path}（{scope}）";
+            var scope = members.Length > 1 ? L.F($"已验证 · {members.Length} 个来源") :
+                string.IsNullOrEmpty(representative.Fingerprint) ? L.T("未经验证") : L.T("已验证");
+            var label = combineByPosition && members.Length > 1 ? L.F($"按影片位置合计 · {members.Length} 个来源") : $"{representative.Path}（{scope}）";
             groups.Add(new(representative.SourceId, label, heat));
             foreach (var segment in groupedSegments)
             {
@@ -95,9 +95,9 @@ public sealed record ViewingSummaryModel(int OpenCount, long PlayedMs, int Sourc
             }
         }
         var rows = days.OrderByDescending(x => x.Key).SelectMany(pair => pair.Value.Rows(pair.Key)).ToArray();
-        string notice = valid.Count == 0 ? "没有符合当前筛选的观看记录。" :
-            valid.Values.All(s => s.Mode == CaptureMode.Simple) ? "精简记录未保存片段。" :
-            valid.Values.Any(s => s.Mode == CaptureMode.Simple) ? "含精简记录。时间轴与热度仅包含有效详细片段。" : "";
+        string notice = valid.Count == 0 ? L.T("没有符合当前筛选的观看记录。") :
+            valid.Values.All(s => s.Mode == CaptureMode.Simple) ? L.T("精简记录未保存片段。") :
+            valid.Values.Any(s => s.Mode == CaptureMode.Simple) ? L.T("含精简记录。时间轴与热度仅包含有效详细片段。") : "";
         return new(valid.Count, valid.Values.Sum(s => s.PlayedMs), sourceIds.Count, notice, rows, groups);
     }
 
@@ -110,14 +110,14 @@ public sealed record ViewingSummaryModel(int OpenCount, long PlayedMs, int Sourc
         public IEnumerable<SummaryDateRow> Rows(DateOnly date)
         {
             var notes = new List<string>();
-            if (Continuation) notes.Add("前日会话延续");
-            if (UtcFallback) notes.Add("时区缺失，按 UTC 显示");
+            if (Continuation) notes.Add(L.T("前日会话延续"));
+            if (UtcFallback) notes.Add(L.T("时区缺失，按 UTC 显示"));
             if (Blocks.Count == 0)
             {
-                if (Sessions.Any(s => s.Mode == CaptureMode.Simple)) notes.Add("精简记录未保存片段");
+                if (Sessions.Any(s => s.Mode == CaptureMode.Simple)) notes.Add(L.T("精简记录未保存片段"));
                 if (Sessions.Any(s => s.Mode == CaptureMode.Detailed))
                     notes.Add(Sessions.Where(s => s.Mode == CaptureMode.Detailed).All(s => s.PlayedMs == 0)
-                        ? "本次仅暂停停留" : "暂无超过 5 秒的连续播放片段");
+                        ? L.T("本次仅暂停停留") : L.T("暂无超过 5 秒的连续播放片段"));
                 yield return new(date, Continuation, string.Join(" · ", notes), []);
                 yield break;
             }

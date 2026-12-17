@@ -1,6 +1,6 @@
 ﻿# Real x64 binaries, disposable directories. No playback, no shared registry keys or shortcuts.
 param([Parameter(Mandatory)][string]$Standard,[Parameter(Mandatory)][string]$Studio,
-      [Parameter(Mandatory)][string]$PlayerDirectory,[string]$Assets,[switch]$Registry)
+      [Parameter(Mandatory)][string]$PlayerDirectory,[string]$Assets,[switch]$Registry,[switch]$D3D11Ini)
 $ErrorActionPreference='Stop'
 function Assert-Result($ok,$reason){if(!$ok){throw $reason}}
 function Assert-Rejected([scriptblock]$operation,[string]$pattern){
@@ -40,7 +40,44 @@ if($Registry){
  Assert-Result (([StudioTestKey]::RegOverridePredefKey($hkcu,$testKey.Handle.DangerousGetHandle())) -eq 0) 'Cannot isolate registry'
 }else{
  Set-Content $ini '[Settings]' -Encoding Unicode
+ if($D3D11Ini){Add-Content $ini 'VideoRen2=15' -Encoding Unicode}
  $before=(Get-FileHash $ini).Hash
+}
+$env:LOCALAPPDATA=$case
+. "$Studio\Components.ps1"
+. "$Studio\CollectorConfig.ps1"
+$manifest=Get-Content "$Studio\manifest.json" -Encoding UTF8 -Raw | ConvertFrom-Json
+if($Registry){
+ $settings.SetValue('VideoRen2','15',[Microsoft.Win32.RegistryValueKind]::String)
+ $diagnosis=Get-PlayerCompatibility $player $manifest
+ Assert-Result (!$diagnosis.CanFix -and !$diagnosis.StudioReady) 'Unsafe registry type'
+ $settings.DeleteValue('VideoRen2')
+ $settings.SetValue('Volume',17)
+ foreach($previousValue in $null,1){
+  if($null -ne $previousValue){$settings.SetValue('VideoRen2',$previousValue)}
+  $diagnosis=Get-PlayerCompatibility $player $manifest
+  Assert-Result ($diagnosis.CanFix -and $diagnosis.CoreReady) 'No safe registry fix'
+  Invoke-RendererChange $player $manifest $diagnosis
+  Assert-Result ($settings.GetValue('VideoRen2') -eq 15) 'Renderer not changed'
+  $diagnosis=Get-PlayerCompatibility $player $manifest
+  Invoke-RendererChange $player $manifest $diagnosis -Undo
+  Assert-Result ($settings.GetValue('VideoRen2') -eq $previousValue -and $settings.GetValue('Volume') -eq 17) 'Failed registry undo'
+ }
+ $settings.SetValue('VideoRen2',15)
+ $meta=$testKey.OpenSubKey('Software\DAUM\PotPlayer64',$true)
+ try{
+  $meta.SetValue('ProgramPath','different')
+  $diagnosis=Get-PlayerCompatibility $player $manifest
+  Assert-Result (!$diagnosis.CanFix -and !$diagnosis.CoreReady) 'Accepted wrong ProgramPath'
+  $meta.SetValue('ProgramPath',"$player\PotPlayerMini64.exe")
+ }finally{$meta.Dispose()}
+}elseif(!$D3D11Ini){
+ Add-Content $ini 'VideoRen2=1' -Encoding Unicode
+ Invoke-RendererChange $player $manifest (Get-PlayerCompatibility $player $manifest)
+ Assert-Result ((Get-FileHash $ini).Hash -eq $before) 'Failed EVR repair'
+ Invoke-RendererChange $player $manifest (Get-PlayerCompatibility $player $manifest) -Undo
+ Assert-Result ((Read-PlayerIni $ini).Contains('VideoRen2=1')) 'Failed EVR undo'
+ Set-Content $ini '[Settings]' -Encoding Unicode
 }
 Set-Content "$data\pottrace.db" 'original'
 Set-Content "$data\settings.json" 'original'
@@ -54,16 +91,28 @@ if($Registry){
  $settings.SetValue('VideoRen2',1)
  Assert-Rejected {Install-Components 'Body'} 'D3D11'
  $settings.SetValue('VideoRen2',15)
+}elseif($D3D11Ini){
+ $saved=[IO.File]::ReadAllText($ini)
+ [IO.File]::WriteAllText($ini,$saved.Replace('VideoRen2=15','VideoRen2=1'),[Text.Encoding]::Unicode)
+ Assert-Rejected {Install-Components 'Body'} 'D3D11'
+ [IO.File]::WriteAllText($ini,$saved,[Text.Encoding]::Unicode)
 }else{
- Add-Content $ini 'VideoRen2=15'  -Encoding Unicode
+ $saved=Read-PlayerIni $ini
+ $wrong=$saved.Replace('[Settings]','[Settings]'+[Environment]::NewLine+'VideoRen2=15')
+ [IO.File]::WriteAllText($ini,$wrong,[Text.Encoding]::Unicode)
  Assert-Rejected {Install-Components 'Body'} 'EVR'
- [IO.File]::WriteAllText($ini,([IO.File]::ReadAllText($ini) -replace 'VideoRen2=15\r?\n',''),[Text.Encoding]::Unicode)
+ [IO.File]::WriteAllText($ini,$saved,[Text.Encoding]::Unicode)
 }
 Assert-Rejected {Install-Components 'Body'} 'ReShade'
 Assert-Result ((Get-Content "$player\ReShade.ini") -eq 'user-owned') 'Changed foreign config'
 [IO.File]::Delete("$player\ReShade.ini")
 Install-Components 'Beauty'
 $basic=Read-State
+if($D3D11Ini){
+ Assert-Result ((Get-Content "$plugin\pottrace-collector.ini") -contains 'ConfirmPlaybackPath=1') 'INI lost D3D11 confirmation'
+ Assert-Result (!$basic.RegistryBackend -and $basic.StudioRenderer -eq 'D3D11') 'Wrong renderer or profile'
+ Assert-Result ((Get-Content "$plugin\pottrace-bridge.ini") -contains 'StudioRenderer=D3D11') 'Missing D3D11 marker'
+}
 Assert-Result ($basic.Product -eq 'Studio' -and ($basic.Components -join ',') -eq 'Core,Beauty') 'Wrong basic selection'
 Assert-Result (!(Test-Path "$($basic.ActiveDirectory)\models")) 'Basic installed AI'
 Assert-Result (Test-Path "$player\PotTraceFace.addon64") 'Missing addon'
