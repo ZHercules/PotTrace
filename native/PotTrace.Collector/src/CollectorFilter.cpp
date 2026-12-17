@@ -74,7 +74,7 @@ struct Service {
    bool plugin=IsPlayerPluginEnabled(config)&&!(status&2);
    bool started=policy.allowed()&&plugin&&sink.Start(config);
    gate.update(policy,started&&plugin&&!(status&8));
-   if(config.registryProfile)sink.EnableConfirmation(gate.allowed());
+   if(config.confirmPlaybackPath)sink.EnableConfirmation(gate.allowed());
    if(!gate.allowed())runtime.SuspendCapture(GetTickCount64());
    if(!healthFile.empty()&&GetTickCount64()-healthAt>=250){
     healthAt=GetTickCount64();auto h=runtime.Snapshot();auto temp=healthFile;temp+=L".tmp";
@@ -107,7 +107,7 @@ struct Watch final : CollectorWork {
   PIN_INFO info{};if(FAILED(upstream->QueryPinInfo(&info))||!info.pFilter)return "upstream_pin_unavailable";
   ComPtr<IBaseFilter> owner;owner.Attach(info.pFilter);ComPtr<IFileSourceFilter> candidate;
   if(FAILED(owner.As(&candidate)))return "file_source_unavailable";
-  auto connected=followVideoPeer(downstream.Get(),service().config.registryProfile);
+  auto connected=followVideoPeer(downstream.Get(),service().config.confirmPlaybackPath);
   if(connected.result!=S_OK||!connected.filter)return "connected_renderer_window_unavailable";
   DWORD pid=0;GetWindowThreadProcessId(connected.window,&pid);wchar_t cls[80]{};GetClassNameW(GetAncestor(connected.window,GA_ROOT),cls,80);
   if(connected.window&&(pid!=GetCurrentProcessId()||wcscmp(cls,L"PotPlayer64")!=0))return "renderer_window_owner_mismatch";
@@ -186,7 +186,7 @@ public:
  HRESULT NewSegment(REFERENCE_TIME start,REFERENCE_TIME stop,double rate) override{
   auto held=lease.load();auto change=(held?held->fence:*idle).changing();auto& s=service();
   if(held&&s.gate.allowed()){PotTraceGraphPacket p;p.kind=2;p.qualified=1;p.binding=held->binding;p.generation=held->fence.capture().generation;p.begin=p.at=GetTickCount64();p.position=start/10000;
-   if(s.config.registryProfile&&!held->windowVerified){p.version=3;p.qualified=2;}
+   if(s.config.confirmPlaybackPath&&!held->windowVerified){p.version=3;p.qualified=2;}
    s.sink.Send(p);}
   return CTransInPlaceFilter::NewSegment(start,stop,rate);
  }

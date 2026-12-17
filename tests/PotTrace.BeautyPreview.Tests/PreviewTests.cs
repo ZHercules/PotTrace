@@ -16,6 +16,54 @@ public class PreviewTests
         Assert.Equal(expected, TestPlayer.ValidProfile(registry, ini, renderer));
     }
 
+    [Theory]
+    [InlineData("[Settings]\r\nVideoRen2=15\r\n", true, true)]
+    [InlineData("[Settings]\n videoren2 = 15 \n", true, true)]
+    [InlineData("[Settings]\nVideoRen2=15\n", false, false)]
+    [InlineData("[Settings]\nVideoRen2=1\n", true, false)]
+    [InlineData("[Settings]\n", true, false)]
+    [InlineData("[Settings]\n", false, true)]
+    [InlineData("[Settings]\n[Other]\nVideoRen2=15\n", true, false)]
+    [InlineData("[Settings]\nVideoRen2=1\nVideoRen2=15\n", true, false)]
+    [InlineData("[Settings]\n[Settings]\nVideoRen2=15\n", true, false)]
+    [InlineData("[Settings]\nVideoRen2=15\0\n", true, false)]
+    public void StudioIniMatchesPlayerBuild(string text, bool modern, bool expected)
+    {
+        Assert.Equal(expected, TestPlayer.ValidIni(text, modern));
+    }
+
+    [Theory]
+    [InlineData(9)]
+    [InlineData(11)]
+    public void RendererProbeRequiresFreshPresentOnBoundSurface(int api)
+    {
+        using var player = System.Diagnostics.Process.GetCurrentProcess();
+        var created = player.StartTime.ToFileTimeUtc();
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face5.{player.Id}.{created}");
+        using var preview = new FacePreview(player, 1, "", basic: true);
+        using var memory = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
+        const long size = 15800 + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32;
+        using var view = memory.CreateViewAccessor(0, size);
+        view.Write(size - 4, api);
+        int Observe() => PotTrace.Compatibility.GraphicsProbe.Observe(player.Id, created);
+        Assert.Equal(0, Observe());
+        preview.Bind(2);
+        Assert.Equal(0, Observe());
+        using var stop = new CancellationTokenSource();
+        var thread = new Thread(() =>
+        {
+            int views = 0;
+            while (!stop.IsCancellationRequested)
+            {
+                view.Write(48, ++views);
+                Thread.Sleep(5);
+            }
+        });
+        thread.Start();
+        try { Assert.Equal(api, Observe()); }
+        finally { stop.Cancel(); thread.Join(); }
+    }
+
     [Fact]
     public void QuickRestartWaitsForOldMappingAndNeverReusesItsContents()
     {

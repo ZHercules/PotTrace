@@ -18,8 +18,8 @@ public sealed class HotkeyManager:IDisposable
     public static (int Modifiers,int Key) Parse(string text)
     {
         var parts=text.Split('+',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);int modifiers=0;
-        foreach(var part in parts.SkipLast(1))modifiers|=part.ToUpperInvariant() switch {"CTRL"=>2,"ALT"=>1,"SHIFT"=>4,"WIN"=>8,_=>throw new ArgumentException("快捷键修饰键支持 Ctrl、Alt、Shift、Win。")};
-        if(parts.Length<2||modifiers==0||!Enum.TryParse<System.Windows.Forms.Keys>(parts[^1],true,out var key)||!((int)key is >=0x41 and <=0x5A or >=0x70 and <=0x7B))throw new ArgumentException("例如 Ctrl+Alt+H；主键支持 A–Z 或 F1–F12。须包含修饰键。");
+        foreach(var part in parts.SkipLast(1))modifiers|=part.ToUpperInvariant() switch {"CTRL"=>2,"ALT"=>1,"SHIFT"=>4,"WIN"=>8,_=>throw new ArgumentException(L.T("快捷键修饰键支持 Ctrl、Alt、Shift、Win。"))};
+        if(parts.Length<2||modifiers==0||!Enum.TryParse<System.Windows.Forms.Keys>(parts[^1],true,out var key)||!((int)key is >=0x41 and <=0x5A or >=0x70 and <=0x7B))throw new ArgumentException(L.T("例如 Ctrl+Alt+H；主键支持 A–Z 或 F1–F12。须包含修饰键。"));
         return (modifiers,(int)key);
     }
     public static string Format(int modifiers,int key)=>string.Join('+',new[]{(modifiers&2)!=0?"Ctrl":null,(modifiers&1)!=0?"Alt":null,(modifiers&4)!=0?"Shift":null,(modifiers&8)!=0?"Win":null,((System.Windows.Forms.Keys)key).ToString()}.Where(x=>x is not null));

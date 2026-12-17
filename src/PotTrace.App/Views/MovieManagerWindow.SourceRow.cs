@@ -23,18 +23,18 @@ public partial class MovieManagerWindow
         public string FileName => Path.GetFileName(Source.Path);
         public string Label => $"{Source.Path}  [{Id.ToString()[..8]}]";
         public string Played => MainWindow.Duration(Source.PlayedMs);
-        public string PrimaryMark => Source.IsPrimary ? "是" : "";
+        public string PrimaryMark => Source.IsPrimary ? L.T("是") : "";
         public string VersionText => version is { MatchesHistory: true }
-            ? $"{version.Length:N0} 字节 · {version.LastWriteUtc:yyyy-MM-dd HH:mm:ss.fffffff} UTC · {Id}"
+            ? L.F($"{version.Length:N0} 字节 · {version.LastWriteUtc:yyyy-MM-dd HH:mm:ss.fffffff} UTC · {Id}")
             : Id.ToString();
-        public string Availability => !Inspected ? "待检查" : version switch
+        public string Availability => !Inspected ? L.T("待检查") : version switch
         {
-            null => "离线或不可读",
-            { MatchesHistory: false } => "历史版本无法确认",
-            _ => "可用"
+            null => L.T("离线或不可读"),
+            { MatchesHistory: false } => L.T("历史版本无法确认"),
+            _ => L.T("可用")
         };
         public string VerificationText => Fingerprint is { } digest ? $"SHA-256 · {digest}"
-            : Staged && version?.MatchesHistory == true ? "校验未完成 · 未经验证" : "未经验证";
+            : Staged && version?.MatchesHistory == true ? L.T("校验未完成 · 未经验证") : L.T("未经验证");
         public bool Included
         {
             get => isIncluded;

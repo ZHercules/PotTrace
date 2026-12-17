@@ -6,4 +6,7 @@
  <SolidColorBrush x:Key="BorderBrush" Color="#C8CDD4"/>
  <SolidColorBrush x:Key="SelectionBrush" Color="#DCEAF5"/>
  <SolidColorBrush x:Key="AccentBrush" Color="#28749C"/>
+ <SolidColorBrush x:Key="HoverBrush" Color="#EBF2F8"/>
+ <SolidColorBrush x:Key="PopupBorderBrush" Color="#B6C1CC"/>
+ <SolidColorBrush x:Key="DisabledBrush" Color="#6A727C"/>
 </ResourceDictionary>

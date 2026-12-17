@@ -56,7 +56,7 @@ internal sealed class FacePreview : IDisposable
         reply = new(false, EventResetMode.AutoReset, name + ".out", out var newReply);
         try
         {
-            if (!newRequest || !newReply) throw new IOException("另一个面部预览仍在退出");
+            if (!newRequest || !newReply) throw new IOException(L.T("另一个面部预览仍在退出"));
             view.Write(0, created);
             view.Write(16, main.ToInt64());
             view.Write(88, Environment.ProcessId);
@@ -76,7 +76,7 @@ internal sealed class FacePreview : IDisposable
             while (worker is { HasExited: false } && view.ReadInt32(44) == 0 && watch.ElapsedMilliseconds < 5000)
                 Thread.Sleep(4);
             if (worker == null || worker.HasExited || view.ReadInt32(44) != 1 || view.ReadInt32(60) != worker.Id)
-                throw new InvalidOperationException("面部模型未就绪，请检查离线资源");
+                throw new InvalidOperationException(L.T("面部模型未就绪，请检查离线资源"));
         }
         catch { Dispose(); throw; }
     }
@@ -92,14 +92,14 @@ internal sealed class FacePreview : IDisposable
         var deadline = Environment.TickCount64 + 180;
         while (view.ReadInt32(104) != 0 && Environment.TickCount64 < deadline) Thread.Sleep(2);
         view.Write(24, 0L);
-        if (view.ReadInt32(104) != 0) throw new TimeoutException("清理面部分区超时");
+        if (view.ReadInt32(104) != 0) throw new TimeoutException(L.T("清理面部分区超时"));
         view.WriteArray(128, new byte[Controls - 128], 0, Controls - 128);
     }
 
     public void Pulse(bool paused)
     {
         if ((!Basic && (worker == null || worker.HasExited)) || view.ReadInt32(44) != 1)
-            throw new InvalidOperationException("面部处理进程已断开");
+            throw new InvalidOperationException(L.T("面部处理进程已断开"));
         view.Write(92, paused ? 1 : 0);
         view.Write(8, Environment.TickCount64);
     }
@@ -110,7 +110,7 @@ internal sealed class FacePreview : IDisposable
         var edit = look.Edit;
         if (edit != null && (edit.Strokes.Length > RetouchHistory.Limit || edit.Strokes.Any(s => !s.Valid) ||
             edit.Target < 0 || (edit.Strokes.Length > 0 && edit.Target == 0)))
-            throw new InvalidOperationException("精修参数无效");
+            throw new InvalidOperationException(L.T("精修参数无效"));
         // Publish the packet first and the matching command last. A renderer
         // racing a drag discards a partial update, never a mix of two strokes.
         view.Write(128, -revision);
@@ -168,20 +168,20 @@ internal sealed class FacePreview : IDisposable
     public bool Acknowledged => view.ReadInt32(84) == revision;
     public int PersonState => Acknowledged ? view.ReadInt32(124) : 0;
     public bool Retry => !Acknowledged || view.ReadInt32(40) == 3 || PersonState == -4;
-    public string Feedback => !Acknowledged ? "正在等待播放器重绘" : view.ReadInt32(40) switch
+    public string Feedback => !Acknowledged ? L.T("正在等待播放器重绘") : view.ReadInt32(40) switch
     {
-        1 or 2 when view.ReadInt32(15796) == -1 => "美体模型不可用 · 请检查本地模型文件",
-        1 or 2 when view.ReadInt32(15796) == 2 => "美体 · 暂无可靠人体定位，已跳过身体处理",
-        1 or 2 when view.ReadInt32(15796) == 3 => "美体 · 腿部交叉或定位不完整，已跳过受影响的调节",
-        2 when view.ReadInt32(15796) == 1 => "美体 · 当前画面没有可调节的区域",
-        1 when view.ReadInt32(15796) == 1 => "美体 · 已处理当前画面",
-        1 when view.ReadInt32(120) is > 0 and var count => $"精准面部 · 网格已显示 · {count} 张人脸",
-        1 when Basic => "基础美颜 · 已处理当前画面",
-        1 => "精准面部 · 已处理当前画面",
-        2 => "未检测到可用人脸 · 保留原画",
-        3 => "本帧处理超时 · 保留原画",
-        6 => "精准面部 · 原画",
-        _ => throw new InvalidOperationException("当前画面不支持面部处理")
+        1 or 2 when view.ReadInt32(15796) == -1 => L.T("美体模型不可用 · 请检查本地模型文件"),
+        1 or 2 when view.ReadInt32(15796) == 2 => L.T("美体 · 暂无可靠人体定位，已跳过身体处理"),
+        1 or 2 when view.ReadInt32(15796) == 3 => L.T("美体 · 腿部交叉或定位不完整，已跳过受影响的调节"),
+        2 when view.ReadInt32(15796) == 1 => L.T("美体 · 当前画面没有可调节的区域"),
+        1 when view.ReadInt32(15796) == 1 => L.T("美体 · 已处理当前画面"),
+        1 when view.ReadInt32(120) is > 0 and var count => L.F($"精准面部 · 网格已显示 · {count} 张人脸"),
+        1 when Basic => L.T("基础美颜 · 已处理当前画面"),
+        1 => L.T("精准面部 · 已处理当前画面"),
+        2 => L.T("未检测到可用人脸 · 保留原画"),
+        3 => L.T("本帧处理超时 · 保留原画"),
+        6 => L.T("精准面部 · 原画"),
+        _ => throw new InvalidOperationException(L.T("当前画面不支持面部处理"))
     };
 
     public void Dispose()

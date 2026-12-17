@@ -17,7 +17,6 @@ public partial class PreviewWindow
     private void SetupEditing()
     {
         PersonSync.IsEnabled = player.SupportsPerson;
-        if (!player.SupportsPerson) PersonSync.Content = "同一人物精修同步 · 未安装模型";
         PersonSync.Checked += (_, _) => { ShowTools(); Submit(true); };
         PersonSync.Unchecked += (_, _) =>
         {
@@ -99,7 +98,7 @@ public partial class PreviewWindow
         PersonHint.Visibility = Syncing ? Visibility.Visible : Visibility.Collapsed;
         PersonLegend.Visibility = Syncing ? Visibility.Visible : Visibility.Collapsed;
         if (!Syncing || !enabled) PersonLegend.Text = "";
-        if (Syncing && !HasEdits) PersonHint.Text = "打开网格查看字母，精修一人即可绑定。编号仅在本片内有效。";
+        if (Syncing && !HasEdits) PersonHint.Text = L.T("打开网格查看字母，精修一人即可绑定。编号仅在本片内有效。");
         LineTools.Visibility = Mesh.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         EditTools.Visibility = Editing ? Visibility.Visible : Visibility.Collapsed;
         HistoryBar.Visibility = HasEdits || Editing ? Visibility.Visible : Visibility.Collapsed;
@@ -108,18 +107,18 @@ public partial class PreviewWindow
         RedoEdit.IsEnabled = history.CanRedo;
         ResetEdit.IsEnabled = HasEdits;
         EditCount.Text = $"{history.Current.Length} / {RetouchHistory.Limit}";
-        EditHint.Text = lost ? "已丢失目标，精修已清除。可重新选择人脸。" :
-            !enabled ? "请先开启美颜，再在画面上操作。" :
-            history.Current.Length >= RetouchHistory.Limit ? "已达 24 步，请撤销或清空后继续。" :
-            !Editing && Syncing ? "只同步手动精修。清空后可选择另一人。" :
-            !Editing ? "精修跟随当前人脸。丢失或切镜时自动清除。" :
+        EditHint.Text = lost ? L.T("已丢失目标，精修已清除。可重新选择人脸。") :
+            !enabled ? L.T("请先开启美颜，再在画面上操作。") :
+            history.Current.Length >= RetouchHistory.Limit ? L.T("已达 24 步，请撤销或清空后继续。") :
+            !Editing && Syncing ? L.T("只同步手动精修。清空后可选择另一人。") :
+            !Editing ? L.T("精修跟随当前人脸。丢失或切镜时自动清除。") :
             (Tool)BrushTool.SelectedIndex switch
             {
-                Tool.Correct => "拖动关键点修正定位，重新计算面部区域。",
-                Tool.Protect => "点选要保护的皮肤，减弱此处磨皮和调色。",
-                Tool.Restore => "点选已保护的皮肤，恢复原有处理范围。",
-                Tool.Move => "拖动网格塑形。建议暂停操作，右键取消本次拖动。",
-                _ => "点选网格局部放大或收缩，范围按眼距计算。"
+                Tool.Correct => L.T("拖动关键点修正定位，重新计算面部区域。"),
+                Tool.Protect => L.T("点选要保护的皮肤，减弱此处磨皮和调色。"),
+                Tool.Restore => L.T("点选已保护的皮肤，恢复原有处理范围。"),
+                Tool.Move => L.T("拖动网格塑形。建议暂停操作，右键取消本次拖动。"),
+                _ => L.T("点选网格局部放大或收缩，范围按眼距计算。")
             };
     }
 
@@ -152,15 +151,15 @@ public partial class PreviewWindow
         if (frame == null) return; // no completed result during a parameter change
         if (Syncing)
         {
-            PersonLegend.Text = compare || keyCompare ? "原画对比" : frame.Legend();
+            PersonLegend.Text = compare || keyCompare ? L.T("原画对比") : frame.Legend();
             PersonHint.Text = player.PersonState switch
             {
-                > 0 => "已匹配 · 金色字母标记精修目标，取消同步会清空精修。",
-                -2 => "人物模型不可用，仅跟随当前人脸。请检查本机组件。",
-                -3 => "尚未绑定，请在清晰正脸上精修。清空后可重新选择。",
-                -4 => "正在确认人物和影片…",
-                _ when !HasEdits => "打开网格查看字母，精修一人即可绑定。编号仅在本片内有效。",
-                _ => "等待同一人物出现 · 精修步骤已保留。"
+                > 0 => L.T("已匹配 · 金色字母标记精修目标，取消同步会清空精修。"),
+                -2 => L.T("人物模型不可用，仅跟随当前人脸。请检查本机组件。"),
+                -3 => L.T("尚未绑定，请在清晰正脸上精修。清空后可重新选择。"),
+                -4 => L.T("正在确认人物和影片…"),
+                _ when !HasEdits => L.T("打开网格查看字母，精修一人即可绑定。编号仅在本片内有效。"),
+                _ => L.T("等待同一人物出现 · 精修步骤已保留。")
             };
         }
         if (history.Lost(frame.Tracks, Syncing && player.PersonState != -2) ||

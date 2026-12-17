@@ -16,6 +16,10 @@ int main(){try{
  check(IsAbsoluteLocalPath(L"D:\\safe folder\\PotTrace.Bridge.dll"),"absolute path rejected");
  wchar_t temporary[MAX_PATH]{},profile[MAX_PATH]{};GetTempPathW(MAX_PATH,temporary);GetTempFileNameW(temporary,L"ptc",0,profile);
  CollectorConfig config;config.valid=true;config.playerIni=profile;
+ check(!UsePlaybackPath(config.registryProfile, profile),"legacy INI unexpectedly needs callback");
+ check(UsePlaybackPath(true, profile),"legacy registry lost callback fallback");
+ WritePrivateProfileStringW(L"PotTrace",L"ConfirmPlaybackPath",L"1",profile);
+ check(UsePlaybackPath(config.registryProfile, profile),"23172 INI did not request path confirmation");
  WritePrivateProfileStringW(L"ExtensionSection",L"PlaybackStatistics",L"PlaybackStatistics - PotTrace.as",profile);
  WritePrivateProfileStringW(L"ExtensionInfoList",L"0",L"PlaybackStatistics - PotTrace.as",profile);
  WritePrivateProfileStringW(L"ExtensionInfoList",L"0DN",L"1",profile);

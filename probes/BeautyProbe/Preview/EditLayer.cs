@@ -53,7 +53,7 @@ internal sealed class EditLayer : Window
 
     public EditLayer(nint player, Window parent)
     {
-        Title = "PotTrace · 网格交互";
+        Title = L.T("PotTrace · 网格交互");
         main = player;
         panel = new WindowInteropHelper(parent).Handle;
         WindowStyle = WindowStyle.None;
@@ -134,7 +134,7 @@ internal sealed class EditLayer : Window
     {
         nint fg = GetForegroundWindow();
         var pos = new Location();
-        if ((fg != main && fg != panel) || !IsChild(main, frame.Surface) || !IsWindowVisible(main) ||
+        if ((fg != main && fg != panel) || (frame.Surface != main && !IsChild(main, frame.Surface)) || !IsWindowVisible(main) ||
             IsIconic(main) || !GetClientRect(frame.Surface, out var bounds) || !ClientToScreen(frame.Surface, ref pos)
             || frame.XY.Length == 0 || frame.XY.Any(x => !float.IsFinite(x) || x < -.5f || x > 1.5f))
         {
