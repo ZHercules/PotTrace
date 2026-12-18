@@ -11,6 +11,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("directory", type=Path)
 parser.add_argument("first", type=Path)
 parser.add_argument("second", type=Path)
+parser.add_argument("--policy", action="store_true", help="exercise the plugin gate with the writer enabled")
 args = parser.parse_args()
 root = args.directory.resolve()
 assert root.is_relative_to(Path(__file__).resolve().parents[2] / "out")
@@ -82,6 +83,31 @@ try:
     with ipc:
         wait_until(lambda: current() == first)
         wait_until(lambda: len(rows('Session')) == before + 1, timeout=12)
+        if args.policy:
+            # Change the plugin's policy independently. The already running host
+            # still accepts events, so writer-side filtering cannot mask leakage.
+            policy = root / 'Data/capture-policy.json'
+            def change(enabled, paused, revision):
+                temp = policy.with_suffix('.new')
+                temp.write_text(json.dumps(dict(Enabled=enabled, RecordingPaused=paused,
+                                                Revision=revision)), encoding="ascii")
+                temp.replace(policy)
+                time.sleep(.45)
+            change(True, True, 2)
+            stamp = rows('Session')[-1]['StayMs']
+            send('playlist-next', 'force')
+            wait_until(lambda: current() == second)
+            time.sleep(.8)
+            assert rows('Session')[-1]['StayMs'] == stamp, "paused plugin still emitted media events"
+            change(False, False, 3)
+            assert rows('Session')[-1]['StayMs'] == stamp, "disabled plugin sampled media"
+            change(True, False, 4)
+            wait_until(lambda: Path(rows('Session')[-1]['SourcePath']) == second)
+            assert rows('Session')[-1]['StayMs'] < 1000
+            send('playlist-prev', 'force')
+            wait_until(lambda: current() == first)
+            wait_until(lambda: Path(rows('Session')[-1]['SourcePath']) == first)
+            print('PASS source pause, disable, switch and resume')
         time.sleep(1.2)
         assert not rows('Session')[-1]['PlayedMs']
         expected = play(6.3, True)

@@ -1,11 +1,15 @@
 ﻿# Exercise the packaged WPF controls without applying an installation.
-param([Parameter(Mandatory)][string]$Package,[Parameter(Mandatory)][string]$PlayerDirectory,[switch]$RendererMismatch,[switch]$ExpectDowngrade)
+param([Parameter(Mandatory)][string]$Package,[Parameter(Mandatory)][string]$PlayerDirectory,[switch]$RendererMismatch,
+      [switch]$ExpectDowngrade,[switch]$ExpectFileRepair)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName PresentationFramework
 . "$Package\Components.ps1"
 . "$Package\CollectorConfig.ps1"
 . "$Package\Manager.ps1"
 $manifest=Get-Content -LiteralPath "$Package\manifest.json" -Encoding UTF8 -Raw | ConvertFrom-Json
+$state=if($ExpectFileRepair){
+ Get-Content -LiteralPath "$PlayerDirectory\Extension\Playback\Statistics\pottrace-install.json" -Encoding UTF8 -Raw|ConvertFrom-Json
+}
 $app=New-Object Windows.Application
 $app.ShutdownMode='OnExplicitShutdown'
 $timer=New-Object Windows.Threading.DispatcherTimer
@@ -22,6 +26,7 @@ $timer.Add_Tick({
   }
   $language=$dialog.FindName('LanguageChoice')
   $language.SelectedIndex=1
+  if($ExpectFileRepair -and $dialog.FindName('Apply').Content -ne 'Repair files'){throw 'Missing English repair button'}
   if($dialog.Title -notmatch 'Components' -or $dialog.FindName('DetailsText').Text -match '[一-龥]' -or
      $dialog.FindName('Export').Content -ne 'Export report'){throw 'Missing English labels or diagnostics'}
   $language.SelectedIndex=0
@@ -41,6 +46,11 @@ $timer.Add_Tick({
    return
   }
   if($dialog.FindName('Repair').IsEnabled){throw 'Offered unsolicited renderer change'}
+  if($ExpectFileRepair){
+   if($dialog.FindName('Apply').Content -ne '一键修复'){throw 'Missing repair button'}
+   Click-Button Apply
+   return
+  }
   if($dialog.FindName('Body').IsEnabled){throw 'Body should start disabled'}
   if($manifest.Product -eq 'Studio'){
    Click-Button Beauty
@@ -58,13 +68,14 @@ $timer.Add_Tick({
 })
 $timer.Start()
 try{
- $result=Show-ComponentManager $PlayerDirectory $manifest $null
+ $result=Show-ComponentManager $PlayerDirectory $manifest $state
  if($script:failure){throw $script:failure}
  if($ExpectDowngrade){
   if($result){throw 'Closing a downgrade warning should not apply changes'}
   'PASS downgrade warning and cancel';return
  }
  $expected=if($manifest.Product -eq 'Studio' -and !$RendererMismatch){'Core,Beauty,Face,Body'}else{'Core'}
+ if($ExpectFileRepair){$expected=$state.Components -join ','}
  if(!$result -or $result.Action -ne 'Install' -or ($result.Components -join ',') -ne $expected){throw 'Unexpected component plan'}
  "PASS $($manifest.Product) manager, selected $expected"
 }finally{$app.Shutdown()}

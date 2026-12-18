@@ -16,7 +16,7 @@ public sealed record UpdateResult(UpdateStatus Status, string? Version = null, b
         (Version != null && ReleaseVersion.IsValid(Version) ? "/tag/v" + Version : ""));
 }
 
-public sealed class ReleaseChecker(HttpClient client)
+public sealed class ReleaseChecker(HttpClient client, bool isMpv = false)
 {
     // A development release can have an ordinary vX.Y.Z tag and the GitHub prerelease flag.
     private const string Feed = "https://api.github.com/repos/ZHercules/PotTrace/releases?per_page=100";
@@ -28,6 +28,7 @@ public sealed class ReleaseChecker(HttpClient client)
         Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 4 * 1024 * 1024
     };
     public static ReleaseChecker Public { get; } = new(PublicClient);
+    public static ReleaseChecker Portable { get; } = new(PublicClient, isMpv: true);
 
     private sealed record Release(
         [property: JsonPropertyName("tag_name")] string? Tag,
@@ -54,14 +55,26 @@ public sealed class ReleaseChecker(HttpClient client)
             var releases = JsonSerializer.Deserialize<Release?[]>(bytes);
             Release? latest = null;
             string version = "";
+            string? package = null;
             foreach (var release in releases ?? [])
             {
                 if (release is not { Draft: false, Tag: { } tag } || !tag.StartsWith('v')) continue;
                 var candidate = tag[1..];
                 if (!ReleaseVersion.IsValid(candidate)) continue;
-                if (latest != null && ReleaseVersion.Compare(candidate, version) <= 0) continue;
+                string? match = null;
+                if (product is "Standard" or "Studio" && edition is "Full" or "Lite")
+                {
+                    var stem = $"v{candidate}-win11-x64-{(isMpv ? "mpv" : "potplayer")}-";
+                    var suffix = $"-{product.ToLowerInvariant()}-{edition.ToLowerInvariant()}.zip";
+                    match = release.Assets?.FirstOrDefault(a => a is { State: "uploaded" } &&
+                        (a.Name == stem + "dev" + suffix || a.Name == stem + "stable" + suffix))?.Name;
+                }
+                // Players can ship independently. Prefer a usable portable release.
+                if (latest != null && (isMpv && (package is null) != (match is null)
+                        ? match is null : ReleaseVersion.Compare(candidate, version) <= 0)) continue;
                 latest = release;
                 version = candidate;
+                package = match;
             }
             if (latest == null) return new(UpdateStatus.Unavailable);
             var status = current == null || !ReleaseVersion.IsValid(current)
@@ -72,14 +85,6 @@ public sealed class ReleaseChecker(HttpClient client)
                     < 0 => UpdateStatus.LocalNewer,
                     _ => UpdateStatus.Current
                 };
-            string? package = null;
-            if (product is "Standard" or "Studio" && edition is "Full" or "Lite")
-            {
-                var stem = $"v{version}-win11-x64-potplayer-";
-                var suffix = $"-{product.ToLowerInvariant()}-{edition.ToLowerInvariant()}.zip";
-                package = latest.Assets?.FirstOrDefault(a => a is { State: "uploaded" } &&
-                    (a.Name == stem + "dev" + suffix || a.Name == stem + "stable" + suffix))?.Name;
-            }
             return new(status, version, latest.Prerelease || version.Contains('-'), package);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

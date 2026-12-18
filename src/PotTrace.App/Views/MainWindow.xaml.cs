@@ -269,7 +269,6 @@ public partial class MainWindow:Window
         {
             Title = L.T("PotTrace · 播放统计") + " · mpv";
             ComponentsMenu.Header = L.T("已安装组件");
-            CheckUpdatesMenu.Visibility = Visibility.Collapsed;
         }
         var selected = host.Settings.Language is "zh-CN" or "en-US" ? host.Settings.Language : "auto";
         foreach (System.Windows.Controls.MenuItem item in LanguageMenu.Items)

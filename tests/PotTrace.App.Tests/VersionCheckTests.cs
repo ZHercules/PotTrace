@@ -6,6 +6,34 @@ namespace PotTrace.App.Tests;
 
 public sealed class VersionCheckTests
 {
+    [Fact]
+    public async Task PortableCheckFindsLatestMatchingEditionWhenAnotherPlayerShipsFirst()
+    {
+        using var client = Client("""
+            [{"tag_name":"v0.5.0","draft":false,"assets":[
+                {"name":"v0.5.0-win11-x64-potplayer-dev-studio-full.zip","state":"uploaded"}]},
+             {"tag_name":"v0.4.0","draft":false,"assets":[
+                {"name":"v0.4.0-win11-x64-mpv-dev-studio-full.zip","state":"uploaded"}]}]
+            """);
+        var result=await new ReleaseChecker(client,true).CheckAsync("0.3.2","Studio","Full",default);
+        Assert.Equal("0.4.0",result.Version);
+        Assert.Equal("v0.4.0-win11-x64-mpv-dev-studio-full.zip",result.Package);
+    }
+    [Theory]
+    [InlineData(true, "v0.4.0-win11-x64-mpv-dev-standard-lite.zip")]
+    [InlineData(false, null)]
+    public async Task PortableUpdatesNeverOfferPotPlayer(bool includeMpv, string? expected)
+    {
+        var extra = includeMpv ? """,{"name":"v0.4.0-win11-x64-mpv-dev-standard-lite.zip","state":"uploaded"}""" : "";
+        using var client = Client($$"""
+            [{"tag_name":"v0.4.0","draft":false,"prerelease":true,"assets":[
+             {"name":"v0.4.0-win11-x64-potplayer-dev-standard-lite.zip","state":"uploaded"}{{extra}}]}]
+            """);
+        var result = await new ReleaseChecker(client, isMpv: true).CheckAsync("0.3.2", "Standard", "Lite", default);
+        Assert.Equal(UpdateStatus.NewerAvailable, result.Status);
+        Assert.Equal(expected, result.Package);
+    }
+
     [Theory]
     [InlineData("0.3.10", "0.3.9", 1)]
     [InlineData("1.0.0", "0.99.99", 1)]

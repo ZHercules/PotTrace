@@ -1,0 +1,209 @@
+﻿# Maintain only explicitly registered portable players. No writes to the original player.
+function Get-MpvOwner([string]$Player,[switch]$RequireClosed){
+    $Player=[IO.Path]::GetFullPath($Player).TrimEnd('\')
+    if($Player -notmatch '^[a-z]:\\[^:]+' -or $Player.Substring(2).Contains(':')){throw 'Local player directory required'}
+    foreach($file in 'mpv.exe','app\mpv.id','app\mpv-managed.json','Data','portable_config\scripts\PotTrace.dll','portable_config\mpv.conf','ReShade.ini','PotTraceFace.addon64','.pottrace-previous'){
+        Assert-NoRedirect "$Player\$file"
+    }
+    $marker=Get-Content -LiteralPath "$Player\app\mpv-managed.json" -Encoding UTF8 -Raw|ConvertFrom-Json
+    $id=[IO.File]::ReadAllText("$Player\app\mpv.id")
+    if($id -cnotmatch '^[a-f0-9]{32}\z' -or $marker.Id -cne $id -or
+       ![IO.Directory]::Exists("$Player\Data") -or !(Test-MpvPlayer "$Player\mpv.exe") -or
+       (Get-MpvFileHash "$Player\mpv.exe") -ne $marker.PlayerHash -or
+       ($marker.Record -and (Get-MpvFileHash "$Player\app\installation.json") -ne $marker.Record)){
+        throw (Get-MpvText '无法核实便携副本归属。' 'Portable copy ownership check failed.')
+    }
+    $state=Read-MpvState $Player
+    if($RequireClosed){
+        $busy=Get-Process -Name mpv,PotTrace,PotTrace.BeautyPreview,PotTrace.FaceHost -ErrorAction SilentlyContinue |
+            Where-Object {$_.Path -and $_.Path.StartsWith($Player+'\',[StringComparison]::OrdinalIgnoreCase)}
+        if($busy){throw (Get-MpvText '请先退出此副本、托盘和面板。' 'Close this player, tray and panel first.')}
+    }
+    [pscustomobject]@{Id=$id;State=$state;Marker=$marker}
+}
+function Get-MpvLink([string]$Folder){
+    if(!$Folder){$Folder=[Environment]::GetFolderPath('Programs')}
+    if(!$Folder){throw 'Start menu unavailable'}
+    $path=Join-Path $Folder 'PotTrace mpv.lnk'
+    Assert-NoRedirect $path
+    $path
+}
+function Set-MpvShortcut([string]$Player,[bool]$Enable,[string]$Folder){
+    $owner=Get-MpvOwner $Player
+    $path=Get-MpvLink $Folder
+    if(!$Enable -and ![IO.File]::Exists($path)){return}
+    $shell=New-Object -ComObject WScript.Shell
+    $link=$shell.CreateShortcut($path)
+    $program="$Player\app\PotTrace.exe"
+    if([IO.File]::Exists($path) -and ($link.TargetPath -ne $program -or $link.Description -cne "PotTrace mpv $($owner.Id)")){
+        if($Enable){throw (Get-MpvText '快捷方式已由其他副本占用。' 'Another copy owns the shortcut.')}
+        return
+    }
+    if(!$Enable){[IO.File]::Delete($path);return}
+    $link.TargetPath=$program
+    $link.Arguments=''
+    $link.WorkingDirectory="$Player\app"
+    $link.Description="PotTrace mpv $($owner.Id)"
+    $link.Hotkey='CTRL+ALT+SHIFT+P'
+    $link.Save()
+}
+function Get-MpvTree([string]$Root){
+    # No following junctions, including in a rollback snapshot or uninstall target.
+    $pending=New-Object 'Collections.Generic.Stack[string]'
+    $pending.Push($Root)
+    while($pending.Count){
+        $dir=$pending.Pop()
+        Assert-NoRedirect $dir
+        foreach($entry in [IO.Directory]::EnumerateFileSystemEntries($dir)){
+            $a=[IO.File]::GetAttributes($entry)
+            if($a -band [IO.FileAttributes]::ReparsePoint){throw 'Redirected files are not supported'}
+            if($a -band [IO.FileAttributes]::Directory){$pending.Push($entry)}else{$entry}
+        }
+    }
+}
+function Get-MpvSnapshotDigest([string]$Root){
+    $lines=foreach($path in @(Get-MpvTree $Root | Sort-Object)){
+        $key=$path.Substring($Root.Length+1)
+        if($key -eq 'snapshot.json'){continue}
+        "$key="+(Get-FileHash -LiteralPath $path).Hash
+    }
+    Get-SetupToken ($lines -join '|')
+}
+function Assert-MpvSnapshot([string]$Dir,[string]$Id){
+    Assert-NoRedirect "$Dir\snapshot.json"
+    $record=Get-Content -LiteralPath "$Dir\snapshot.json" -Encoding UTF8 -Raw|ConvertFrom-Json
+    if($record.Id -cne $Id -or (Get-MpvSnapshotDigest $Dir) -ne $record.Digest -or
+       [IO.File]::ReadAllText("$Dir\app\mpv.id") -cne $Id){
+        throw (Get-MpvText '回退副本已被修改，请先核对。' 'Rollback snapshot changed. Check the files first.')
+    }
+    $record
+}
+function Assert-MpvAppFiles([string]$Root,$Owner){
+    foreach($file in Get-MpvTree "$Root\app"){
+        $key=$file.Substring($Root.Length+1).Replace('\','/')
+        if($key -in 'app/mpv.id','app/mpv-managed.json','app/mpv-repair.json' -or
+           $key -match '^app/backup-[a-f0-9]{32}/'){continue}
+        if($Owner.Marker.Files){
+            if($key -in $Owner.Marker.Files){continue}
+        }elseif($key -match '^app/(?:models/[^/]+|(?:[\w-]+/)?[\w.-]+\.(?:exe|dll|json|md|dat))$'){continue}
+        throw (Get-MpvText "app 目录含额外文件，请先移出 $key" "Move the extra file out of app first, $key")
+    }
+    if([IO.File]::Exists("$Root\ReShade.ini") -and
+      ($Owner.State.Product -ne 'Studio' -or !([IO.File]::ReadAllLines("$Root\ReShade.ini") -ccontains 'Owner=PotTraceStudio'))){
+        throw 'ReShade.ini ownership conflict'
+    }
+    if($Owner.State.Product -ne 'Studio' -and [IO.File]::Exists("$Root\PotTraceFace.addon64")){throw 'Graphics add-on conflict'}
+}
+function Move-MpvItem([string]$From,[string]$To){
+    Assert-NoRedirect $From
+    Assert-NoRedirect $To
+    if(!(Test-Path -LiteralPath $From)){return}
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($To))
+    if([IO.Directory]::Exists($From)){[IO.Directory]::Move($From,$To)}else{[IO.File]::Move($From,$To)}
+    $moves.Push(@{From=$From;To=$To})
+}
+function Invoke-MpvMaintenance {
+    [CmdletBinding()]
+    param([string]$Player,[ValidateSet('Apply','Rollback','Uninstall')]$Action,[string[]]$Components,
+          [string]$AssetDirectory,[switch]$DownloadModels,[switch]$AcceptMetrics,[switch]$AllowDowngrade,
+          [switch]$DeleteData)
+    $ErrorActionPreference='Stop'
+    $Player=[IO.Path]::GetFullPath($Player).TrimEnd('\')
+    $owner=Get-MpvOwner $Player -RequireClosed
+    $lock="$Player\.pottrace-maintenance.lock"
+    Assert-NoRedirect $lock
+    $guard=[IO.FileStream]::new($lock,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,
+        [IO.FileShare]::None,4096,[IO.FileOptions]::DeleteOnClose)
+    $work="$Player\.pottrace-stage-$([guid]::NewGuid().ToString('N'))"
+    $previous="$Player\.pottrace-previous"
+    $moves=New-Object 'Collections.Generic.Stack[object]'
+    $cleanup=$false
+    try{
+        if(Test-Path -LiteralPath $work){throw 'Staging path occupied'}
+        [void][IO.Directory]::CreateDirectory($work)
+        $cleanup=$true
+        Assert-MpvAppFiles $Player $owner
+        if(Test-Path -LiteralPath $previous){$snapshot=Assert-MpvSnapshot $previous $owner.Id}
+        $conf='portable_config\mpv.conf'
+        $before=Get-MpvFileHash "$Player\$conf"
+        $units=@('app','portable_config\scripts\PotTrace.dll','PotTraceFace.addon64','ReShade.ini')
+        $stage="$work\candidate"
+        if($Action -eq 'Apply'){
+            $bundle=Read-MpvBundle
+            $plan=Get-InstallVersionPlan $bundle.Manifest.Version $owner.State
+            if($plan.Action -in 'Invalid','Unknown' -or ($plan.Action -eq 'Downgrade' -and !$AllowDowngrade)){throw $plan.Message}
+            if(!$Components -and $owner.State.Product -eq $bundle.Manifest.Product){$Components=$owner.State.Components}
+            $chosen=@(Get-MpvSelection $bundle $Components)
+            if('Face' -in $chosen -and !$AcceptMetrics){throw 'Confirm MediaPipe metrics before installing AI components.'}
+            if('Beauty' -in $chosen){
+                foreach($name in 'dxgi.dll','d3d11.dll','ReShade64.dll'){
+                    if(Test-Path -LiteralPath "$Player\$name"){throw "Graphics conflict: $name"}
+                }
+            }
+            [void][IO.Directory]::CreateDirectory("$work\source")
+            [IO.File]::Copy("$Player\mpv.exe","$work\source\mpv.exe")
+            & "$PSScriptRoot\Install.ps1" -MpvDirectory "$work\source" -Destination $stage -Components $chosen -AssetDirectory $AssetDirectory -DownloadModels:$DownloadModels -AcceptMetrics:$AcceptMetrics | Out-Null
+            [IO.File]::WriteAllText("$stage\app\mpv.id",$owner.Id)
+            $marker=Get-Content -LiteralPath "$stage\app\mpv-managed.json" -Raw -Encoding UTF8|ConvertFrom-Json
+            $marker.Id=$owner.Id
+            $config=Read-MpvConfiguration "$Player\$conf" ('Beauty' -in $chosen)
+            if($config.Renderer -or $config.Scripts){
+                $units+=$conf
+                [IO.File]::WriteAllText("$stage\$conf",$config.Text)
+            }
+            [IO.File]::WriteAllText("$stage\app\mpv-managed.json",($marker|ConvertTo-Json))
+        }elseif($Action -eq 'Rollback'){
+            if(!$snapshot){throw (Get-MpvText '没有上一版。' 'No previous version.')}
+            if($snapshot.Config){
+                if($before -ne $snapshot.Config){throw (Get-MpvText '配置已变化，回退会覆盖个人修改。' 'Profile changed since setup. Rollback would overwrite your edits.')}
+                $units+=$conf
+            }
+            $stage="$work\prior"
+        }else{
+            if($DeleteData){$null=Get-MpvTree "$Player\Data";$units+='Data'}
+        }
+        $current=Get-MpvOwner $Player -RequireClosed
+        if($current.Id -cne $owner.Id -or (Get-MpvFileHash "$Player\$conf") -ne $before){throw 'Target changed'}
+        if($Action -eq 'Uninstall'){Set-MpvShortcut $Player $false}
+        Move-MpvItem $previous "$work\prior"
+        $saved="$work\saved"
+        foreach($key in $units){Move-MpvItem "$Player\$key" "$saved\$key"}
+        if($Action -ne 'Uninstall'){
+            foreach($key in $units){Move-MpvItem "$stage\$key" "$Player\$key"}
+            $restored=Get-MpvOwner $Player -RequireClosed
+            if($restored.Id -cne $owner.Id){throw 'Invalid identity'}
+            if($Action -eq 'Apply'){
+                $report=Get-MpvCompatibility $Player $bundle $AssetDirectory -ExpectInstalled
+                Assert-MpvReady $report ($restored.State.Product -eq 'Studio')
+            }else{
+                Assert-DesktopRuntime "$Player\app" $restored.State.Edition
+                if((Invoke-MpvConnectionCheck "$Player\app" "$Player\mpv.exe" $restored.State.Product) -ne 0){throw 'Rollback handshake failed'}
+            }
+            $record=@{Id=$owner.Id;Digest=(Get-MpvSnapshotDigest $saved)}
+            if($conf -in $units){$record.Config=Get-MpvFileHash "$Player\$conf"}
+            [IO.File]::WriteAllText("$saved\snapshot.json",($record|ConvertTo-Json))
+            Move-MpvItem $saved $previous
+        }
+        "OK $Action"
+    }catch{
+        $errorRecord=$_
+        while($moves.Count){
+            $move=$moves.Pop()
+            try{
+                if([IO.Directory]::Exists($move.To)){[IO.Directory]::Move($move.To,$move.From)}
+                else{[IO.File]::Move($move.To,$move.From)}
+            }catch{$cleanup=$false;Write-Warning "Recovery required. Preserved $work"}
+        }
+        throw $errorRecord
+    }finally{
+        $guard.Dispose()
+        if($cleanup -and [IO.Directory]::Exists($work)){
+            Assert-NoRedirect $work
+            $target=Get-Item -LiteralPath $work -Force
+            if($target.Parent.FullName -eq $Player -and $target.Name -match '^\.pottrace-stage-[a-f0-9]{32}$'){
+                $null=Get-MpvTree $work
+                Remove-Item -LiteralPath $target.FullName -Recurse -Force
+            }
+        }
+    }
+}

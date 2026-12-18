@@ -1,4 +1,12 @@
 {
+  "一键修复": "Repair files",
+  "安装包文件校验通过。": "Package checksums verified.",
+  "安装包文件校验失败。": "Package checksums failed.",
+  "桌面运行时启动成功。": "Desktop runtime launched successfully.",
+  "桌面运行时启动失败。": "The desktop runtime could not start.",
+  "统计程序和插件文件校验通过。": "Verified installed components and plugin files.",
+  "统计程序或插件校验未通过。": "Installed tracking files are missing or damaged.",
+  "内置桌面运行时启动失败，请重新解压完整安装包。": "The bundled desktop runtime failed to start. Extract the entire package again.",
   "[Profile] 此配置需要现有的 PotPlayerMini64.ini，请核对版本和配置来源。": "[Profile] This profile requires an existing PotPlayerMini64.ini. Check the player version and settings source.",
   "[Profile] PotPlayer INI 需要带 BOM 的 UTF-16LE 编码，请先备份再由播放器保存。": "[Profile] PotPlayer requires UTF-16LE with a BOM. Back up the INI and save it from the player.",
   "播放器配置在操作期间发生变化，请关闭播放器后重试。": "Player settings changed. Close PotPlayer and try again.",
