@@ -86,7 +86,7 @@ if($edition -ne 'Legacy'){
  }
 }
 if($edition -eq 'Lite'){
- Assert-LiteRuntime "$PackagePath\app"
+ Assert-DesktopRuntime "$PackagePath\app" $edition
 }
 $pluginDir=Join-Path $PotPlayerPath 'Extension\Playback\Statistics'
 $ownership=Join-Path $pluginDir 'pottrace-install.json'
@@ -221,6 +221,14 @@ try{
   }elseif($iniBefore -cne $iniAfter){Save-PlayerIni $playerIni $iniBefore $iniAfter;$iniChanged=$true}
  }
  if($withMenu){$record.MenuShortcut=$menuLink}
+ if($collector -and $edition -ne 'Legacy'){
+  $record.ConfigHashes=@{}
+  foreach($name in 'pottrace-bridge.ini','pottrace-collector.ini'){$record.ConfigHashes[$name]=(Get-FileHash -LiteralPath "$pluginDir\$name").Hash}
+  Assert-PlayerPayload $record $pluginDir $manifest $PackagePath
+  Assert-DesktopRuntime $versionDir $edition
+  if($registryBackend){Assert-RegistryCollectorList $playerProfileKey $ax}
+  else{$null=Remove-CollectorOverride (Read-PlayerIni $playerIni) $ax $hadTerminator}
+ }
  [IO.File]::WriteAllText($ownership,($record|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
  Write-Output (Get-SetupText '已部署 PotTrace {0} {1} {2}。首次使用请在 PotPlayer → 选项 → 扩展功能 → 播放统计中勾选 PotTrace。' $activeProduct $($manifest.Version) $edition)
  if($collector){Write-Output (Get-SetupText '打开统计设置，勾选“启用播放统计”；选择“详细”保存播放片段。')}

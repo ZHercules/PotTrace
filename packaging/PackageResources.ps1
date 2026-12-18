@@ -1,7 +1,9 @@
-﻿# Shared by PotPlayer and mpv setup. Language.ps1 supplies Get-SetupText.
+﻿$graphicsDigest='3077d9683d2a567dc86c2d936d817b6e9cb7bdd31f060eb8223f6abd6addc75b'
+$graphicsSetupDigest='838cff900d7a3f43825ec53bdeb48cf16db0583096005b05d144f0336312bddc'
+# Shared by PotPlayer and mpv setup. Language.ps1 supplies Get-SetupText.
 $modelFiles=@('libmediapipe.dll','dxcompiler.dll','LICENSE','NOTICE','face_landmarker.task','pose_landmarker_lite.task',
  'face_recognition_sface_2021dec.onnx','SFace-LICENSE','ORT-LICENSE')
-function Assert-LiteRuntime([string]$AppDirectory){
+function Assert-DesktopRuntime([string]$AppDirectory,[string]$Edition){
  # Use the same Windows apphost as the player. PATH may point to a different SDK or architecture.
  $probe=New-Object System.Diagnostics.Process
  try{
@@ -18,6 +20,7 @@ function Assert-LiteRuntime([string]$AppDirectory){
   }
   if($probe.ExitCode -ne 0){throw (Get-SetupText '检测退出码 {0}' $($probe.ExitCode))}
  }catch{
+  if($Edition -eq 'Full'){throw (Get-SetupText '内置桌面运行时启动失败，请重新解压完整安装包。')}
   throw (Get-SetupText 'PotTrace Lite 未能启动（{0}）。请安装或修复 .NET 10 Desktop Runtime x64 后重试，或直接使用自带运行时的 Full 完整版。微软下载页 https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0' $($_.Exception.Message))
  }finally{$probe.Dispose()}
 }
@@ -44,7 +47,7 @@ function Install-Resources([string]$Source,[string]$Cache,[string]$Destination,[
   [IO.File]::Copy("$Cache\ReShade64.dll",$graphics)
  }else{
   $setup="$Cache\ReShade_Setup_6.9.0_Addon.exe"
-  Assert-Digest $setup '838cff900d7a3f43825ec53bdeb48cf16db0583096005b05d144f0336312bddc'
+  Assert-Digest $setup $graphicsSetupDigest
   # Skip the PE stub in the pinned self-extracting archive. Do not start setup.
   $bytes=[IO.File]::ReadAllBytes($setup)
   $stream=[IO.MemoryStream]::new($bytes,156160,$bytes.Length-156160,$false)
@@ -53,7 +56,7 @@ function Install-Resources([string]$Source,[string]$Cache,[string]$Destination,[
    try{Copy-ZipMember $archive 'ReShade64.dll' $graphics}finally{$archive.Dispose()}
   }finally{$stream.Dispose()}
  }
- Assert-Digest $graphics '3077d9683d2a567dc86c2d936d817b6e9cb7bdd31f060eb8223f6abd6addc75b'
+ Assert-Digest $graphics $graphicsDigest
  if($Selection -notcontains 'Face'){return}
  $entries=Get-Content -LiteralPath "$Source\Assets.json" -Encoding UTF8 -Raw | ConvertFrom-Json
  if($entries.Count -ne $modelFiles.Count -or (Compare-Object $modelFiles $entries.Name)){throw (Get-SetupText 'AI 组件清单不完整。')}

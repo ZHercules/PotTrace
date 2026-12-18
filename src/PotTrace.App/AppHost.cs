@@ -43,7 +43,21 @@ public partial class App
         // The installer only needs to prove that the x64 apphost can load WPF.
         // Never open the database or contact an existing statistics process here.
         if (e.Args is ["--check-runtime"]) { Shutdown(0); return; }
+        if (e.Args is ["--check-mpv", ..])
+        {
+            Shutdown(IsMpv && e.Args is [_, var player, var product]
+                ? await Hosting.MpvConnectionCheck.RunAsync(player, product) : 20);
+            return;
+        }
         base.OnStartup(e);
+        if (IsMpv && e.Args is ["--mpv-updates", var version, var sku, var edition, var language])
+        {
+            L.SetLanguage(language);
+            ApplyTheme();
+            new Views.UpdateWindow(version, sku, edition, Services.ReleaseChecker.Portable).ShowDialog();
+            Shutdown();
+            return;
+        }
         L.SetLanguage("auto");
         string Arg(string key,string fallback){int index=Array.IndexOf(e.Args,key);return index>=0&&index+1<e.Args.Length?e.Args[index+1]:fallback;}
         dataDirectory=IsMpv ? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","Data")) :
@@ -78,9 +92,12 @@ public partial class App
             if (IsMpv && !File.Exists(Path.Combine(dataDirectory,"settings.json")))
                 Settings = new(CaptureMode.Detailed, HotKey: 0x50);
             L.SetLanguage(Settings.Language);
-            capturePolicy=CapturePolicyStore.ForBackend(Path.Combine(dataDirectory,"capture-policy.json"),!IsMpv && e.Args.Contains("--collector"));
+            var policyPath=Path.Combine(dataDirectory,"capture-policy.json");
+            capturePolicy=CapturePolicyStore.ForBackend(policyPath,IsMpv || e.Args.Contains("--collector"));
             if(capturePolicy is not null)
             {
+                if(IsMpv && !File.Exists(policyPath))
+                    await capturePolicy.UpdateAsync(Settings.Enabled, Settings.RecordingPaused, default);
                 var policy=await capturePolicy.LoadAsync(default);
                 Settings=Settings with {Enabled=policy.Enabled,RecordingPaused=policy.RecordingPaused};
             }
@@ -90,7 +107,8 @@ public partial class App
             if(Settings.RecordingPaused||!Settings.Enabled)await Writer.SetCaptureEnabledAsync(false,default);
             server=new(instance.PipeName,lifetime,async (item,ct)=>
             {
-                if(item.SourcePath is {} path&&ExclusionPolicy.IsExcluded(path,Settings.ExcludedDirectories??[]))
+                if((IsMpv && (!Settings.Enabled || Settings.RecordingPaused)) ||
+                   (item.SourcePath is {} path&&ExclusionPolicy.IsExcluded(path,Settings.ExcludedDirectories??[])))
                 {
                     await Writer.DisconnectAsync(item.InstanceId,ct);
                     var ignored=await Writer.ApplyAsync(item with {SourcePath=null,MediaEpoch=null,Kind=PlaybackEventKind.InstanceStarted,State=PlaybackState.Unknown},ct);
@@ -160,6 +178,7 @@ public partial class App
         await SettingsStore.SaveAsync(settings,default);Settings=settings;
         hotkey?.Register(settings.HotKeyModifiers,settings.HotKey);
         Writer.SetNextCaptureMode(settings.Mode);await Writer.SetCaptureEnabledAsync(!settings.RecordingPaused&&settings.Enabled,default);
+        if(IsMpv && (settings.RecordingPaused || !settings.Enabled)) Latest=null;
         Status=!settings.Enabled?"统计已关闭":settings.RecordingPaused?"统计已暂停":"正在采集";
         }
         finally {settingsGate.Release();}

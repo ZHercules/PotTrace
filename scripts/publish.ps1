@@ -1,5 +1,5 @@
 ﻿param(
- [string]$Version='0.3.2',
+ [string]$Version='0.3.3',
  [ValidateSet('Standard','Studio','All')][string]$Product='All',
  [string]$ReShadeInclude,
  [string]$OfflineSetup,
@@ -40,7 +40,7 @@ function Publish-PotTraceEdition([string]$Kind,[string]$ProductName,[string]$Pac
  Copy-Item -LiteralPath 'out\collector\Release\PotTrace.Collector.ax','out\native\Release\PotTrace.Bridge.dll','plugin\PlaybackStatistics - PotTrace.as' -Destination $plugin
  Copy-Item -LiteralPath 'out\deps\directshow-baseclasses\LICENSE' -Destination (Join-Path $app 'DirectShow-baseclasses-LICENSE.txt')
  $setupFiles=@('Install.cmd','Manage.cmd','Check.cmd','Uninstall.cmd','Language.ps1','Setup.en-US.json',
-  'Compatibility.ps1','ReleaseVersion.cs','RendererRepair.ps1','StudioProfile.cs','GraphicsProbe.cs','Components.ps1','PackageResources.ps1',
+  'Compatibility.ps1','CommonDiagnostics.ps1','ReleaseVersion.cs','RendererRepair.ps1','StudioProfile.cs','GraphicsProbe.cs','Components.ps1','PackageResources.ps1',
   'Rollback.ps1','Manager.ps1','Manager.xaml','Install.ps1','Uninstall.ps1','QuickSetup.ps1','CollectorConfig.ps1',
   '组件管理.cmd','快速安装.cmd','快速卸载.cmd','兼容性检测.cmd')
  Copy-Item -LiteralPath 'README.md','README_EN.md' -Destination $package

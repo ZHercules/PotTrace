@@ -3,6 +3,7 @@
 #include "PipeTransport.h"
 #include "Samples.h"
 #include "Surface.h"
+#include "../PotTrace.Collector/include/CollectorConfig.h"
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -56,7 +57,32 @@ class Playback {
     Sampler sampler;
     LONG generation=0;
     bool seeking=false, refresh=false;
-    long long next=0;
+    long long next=0, nextPolicy=0;
+    std::wstring policy;
+    bool loaded=false, anchored=false, capturing=false;
+    void forget() {
+        sampler=Sampler{};
+        wire.path.clear(); wire.epoch.clear(); wire.playState="Unknown";
+        wire.durationKnown=wire.positionKnown=seeking=false;
+    }
+    void checkPolicy(long long at) {
+        if (at<nextPolicy && !wire.suppressed) return;
+        nextPolicy=at+50;
+        bool enabled=!wire.suppressed && pottrace::ReadCapturePolicy(policy).allowed();
+        if (enabled==capturing) return;
+        capturing=enabled;
+        if (!enabled) {
+            forget();
+            std::lock_guard lock(wire.outGate);
+            wire.outgoing.clear();
+            wire.outBytes=0;
+            wire.outGap=true;
+        } else if (loaded) {
+            // New epoch and time origin, same Studio film and edits.
+            begin();
+            if (anchored) restarted();
+        }
+    }
     void push(const Sample& s) {
         wire.pos=s.position;
         wire.rate=s.rate;
@@ -64,6 +90,7 @@ class Playback {
         emit(wire,std::string(s.kind),s.at,utc(),s.gap);
     }
     void close(bool eof=false) {
+        loaded=anchored=false;
         if (surface) InterlockedExchange(&surface->current,0);
         if (auto end=sampler.close(now(),eof)) {
             push(*end);
@@ -75,10 +102,16 @@ class Playback {
     }
     void open() {
         close();
-        const auto path=property(h,"path");
-        if (path.empty() || path.find("://")!=std::string::npos ||
-            property(h,"current-tracks/video/id").empty() || flag(h,"current-tracks/video/image") ||
+        if (property(h,"current-tracks/video/id").empty() || flag(h,"current-tracks/video/image") ||
             flag(h,"current-tracks/video/albumart")) return;
+        loaded=true;
+        ++generation;
+        if (surface) InterlockedExchange(&surface->current,flag(h,"pause")?-generation:generation);
+        if (capturing) begin();
+    }
+    void begin() {
+        const auto path=property(h,"path");
+        if (path.empty() || path.find("://")!=std::string::npos) return;
         auto file=fs::path(wide(path));
         if (file.empty()) return;
         if (file.is_relative()) file=fs::path(wide(property(h,"working-directory")))/file;
@@ -94,13 +127,12 @@ class Playback {
         wire.positionKnown=false;
         wire.path=utf8(file.native());
         wire.epoch=guid();
-        ++generation;
         const bool paused=flag(h,"pause");
-        if (surface) InterlockedExchange(&surface->current,paused?-generation:generation);
         push(sampler.open(at,ms(number(h,"time-pos",0)),number(h,"speed",1),paused));
         next=at+100;
     }
     void restarted() {
+        anchored=loaded;
         if (wire.epoch.empty() || wire.positionKnown) { next=0; return; }
         const auto at=now();
         auto anchor=sampler.open(at,ms(number(h,"time-pos",0)),number(h,"speed",1),flag(h,"pause"));
@@ -112,7 +144,7 @@ class Playback {
     }
     void sample(long long at) {
         next=at+100;
-        if (wire.epoch.empty()) return;
+        if (!loaded || (!surface && wire.epoch.empty())) return;
         const auto paused=flag(h,"pause");
         if (surface) InterlockedExchange(&surface->current,paused?-generation:generation);
         if (!wire.positionKnown) return;
@@ -123,13 +155,19 @@ class Playback {
         seeking=false;
     }
 public:
-    Playback(mpv_handle* handle,Transport& sender,Surface* view):h(handle),wire(sender),surface(view){}
+    Playback(mpv_handle* handle,Transport& sender,Surface* view,const fs::path& root)
+        :h(handle),wire(sender),surface(view),policy((root/L"Data/capture-policy.json").wstring()){}
     void run() {
         for (auto key:{"pause","speed","paused-for-cache"})
             mpv_observe_property(h,1,key,MPV_FORMAT_NONE);
         emit(wire,"InstanceStarted",now(),utc());
         for (;;) {
             auto event=mpv_wait_event(h,surface?0.025:0.05);
+            // Never resume an old epoch on the incoming file's path.
+            if (event->event_id==MPV_EVENT_START_FILE || event->event_id==MPV_EVENT_END_FILE ||
+                event->event_id==MPV_EVENT_FILE_LOADED || event->event_id==MPV_EVENT_SHUTDOWN ||
+                event->event_id==MPV_EVENT_QUEUE_OVERFLOW) loaded=false;
+            checkPolicy(now());
             switch(event->event_id) {
                 case MPV_EVENT_SHUTDOWN: close(); return;
                 case MPV_EVENT_START_FILE:
@@ -164,6 +202,29 @@ extern "C" __declspec(dllexport) int mpv_open_cplugin(mpv_handle *h) try {
     const auto n=GetModuleFileNameW(nullptr,buf,ARRAYSIZE(buf));
     if (!n || n>=ARRAYSIZE(buf) || _wcsicmp(fs::path(buf).filename().c_str(),L"mpv.exe")) return -1;
     const auto root=fs::path(buf).parent_path();
+    // The package self-test uses the real transport and a fresh, private pipe.
+    // Never touch the running player channel, models, panel or history in this mode.
+    wchar_t probe[33]{};
+    if (GetEnvironmentVariableW(L"POTTRACE_MPV_PROBE",probe,ARRAYSIZE(probe))==32 &&
+        std::wstring_view(probe).find_first_not_of(L"0123456789abcdef")==std::wstring_view::npos) {
+        Transport check;
+        check.channel=std::wstring(L"check-")+probe;
+        check.graphMode=true;
+        check.pollMs=10;
+        emit(check,"InstanceStarted",now(),utc());
+        std::thread sender([&]{try {transport(&check);} catch (...) {check.stop=true;}});
+        bool acknowledged=false;
+        const auto deadline=now()+4500;
+        while (!check.stop && now()<deadline) {
+            {std::lock_guard guard(check.outGate); acknowledged=check.outgoing.empty();}
+            if (acknowledged) break;
+            Sleep(10);
+        }
+        check.stop=true;
+        sender.join();
+        const char* quit[]={"quit",acknowledged?"0":"21",nullptr};
+        return mpv_command(h,quit);
+    }
     const auto app=root/L"app";
     std::string id;
     std::ifstream(app/L"mpv.id")>>id;
@@ -185,7 +246,7 @@ extern "C" __declspec(dllexport) int mpv_open_cplugin(mpv_handle *h) try {
     }
     std::thread sender([&]{ try { transport(&wire); } catch (...) { wire.stop=true; } });
     int result=0;
-    try { Playback(h,wire,surface).run(); } catch (...) { result=-1; }
+    try { Playback(h,wire,surface,root).run(); } catch (...) { result=-1; }
     // Wait briefly for the final acknowledgement only on shutdown.
     const auto deadline=now()+400;
     while (!wire.stop && !wire.suppressed && now()<deadline) {

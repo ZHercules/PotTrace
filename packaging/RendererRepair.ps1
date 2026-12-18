@@ -28,7 +28,7 @@ function Invoke-RendererChange([string]$Player,$Manifest,$Expected,[switch]$Undo
  $ErrorActionPreference='Stop'
  $Player=[IO.Path]::GetFullPath($Player).TrimEnd('\')
  $result=Get-PlayerCompatibility $Player $Manifest
- if($result.Token -cne $Expected.Token -or ($Undo -and !$result.CanUndo) -or (!$Undo -and !$result.CanFix)){
+ if($result.Token -cne $Expected.Token -or ($Undo -and !$result.CanUndo) -or (!$Undo -and !$result.CanRepairRenderer)){
   throw (Get-SetupText '当前条件不允许此操作，或配置在确认后改变。请重新检测。')
  }
  $backend=$result.Backend

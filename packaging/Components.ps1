@@ -19,13 +19,6 @@ function Get-Selection([string]$Product,[string[]]$Requested){
  if($items -contains 'Beauty' -and $Product -ne 'Studio'){throw (Get-SetupText '请使用 Studio 包安装美颜和美体。')}
  $componentOrder | Where-Object {$_ -in $items}
 }
-function Assert-NoRedirect([string]$Path){
- $node=[IO.Path]::GetFullPath($Path)
- while($node){
-  if((Test-Path -LiteralPath $node) -and ([IO.File]::GetAttributes($node) -band [IO.FileAttributes]::ReparsePoint)){throw (Get-SetupText '不支持重定向路径 {0}' $node)}
-  $node=[IO.Path]::GetDirectoryName($node)
- }
-}
 function Assert-Closed([string]$Player,[string]$Root){
  $running=Get-Process PotPlayerMini64,PotTrace,PotTrace.BeautyPreview,PotTrace.FaceHost -ErrorAction SilentlyContinue |
   Where-Object {$_.Path -and ($_.Path.StartsWith($Player+'\',[StringComparison]::OrdinalIgnoreCase) -or $_.Path.StartsWith($Root+'\',[StringComparison]::OrdinalIgnoreCase))}

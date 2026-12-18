@@ -2,7 +2,7 @@ param(
  [Parameter(Mandatory=$true)][string]$Archive,
  [Parameter(Mandatory=$true)][string]$PlayerDirectory,
  [switch]$Portable,
- [string]$ExpectedVersion='0.3.2',
+ [string]$ExpectedVersion='0.3.3',
  [string]$UpgradeArchive
 )
 $ErrorActionPreference='Stop'
@@ -70,9 +70,12 @@ try{
    $failure=$null
    try{
     $env:DOTNET_ROOT_X64=$emptyRoot
-    & "$package\Install.ps1" -PotPlayerPath $player
-   }catch{$failure=$_.Exception.Message}
-   finally{$env:DOTNET_ROOT_X64=$originalRoot}
+    $probe="$case\missing-runtime-$step.json"
+    & "$package\QuickSetup.ps1" -Action Diagnose -PotPlayerPath $player -ReportPath $probe | Out-Null
+    $check=Get-Content -LiteralPath $probe -Raw -Encoding UTF8|ConvertFrom-Json
+    Check (!$check.CoreReady -and ($check.Checks|Where-Object Id -eq 'Runtime').Status -eq 'Fail') 'Lite preflight must detect startup failure'
+    try{& "$package\Install.ps1" -PotPlayerPath $player}catch{$failure=$_.Exception.Message}
+   }finally{$env:DOTNET_ROOT_X64=$originalRoot}
    Check ($failure -match 'Desktop Runtime x64' -and $failure -match 'Full') 'Lite must explain missing runtime'
    $after=if(Test-Path $recordPath){(Get-FileHash $recordPath).Hash}
    Check ($before -eq $after) 'Failed Lite check changed the installation'
@@ -88,6 +91,20 @@ try{
   Check (Test-Path -LiteralPath $record.Shortcut) 'Missing app shortcut'
   $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($record.Shortcut)
   Check (Test-Path -LiteralPath $shortcut.TargetPath) 'Missing shortcut target'
+  $probe="$case\after-$step.json"
+  & "$package\QuickSetup.ps1" -Action Diagnose -PotPlayerPath $player -ReportPath $probe | Out-Null
+  $check=Get-Content -LiteralPath $probe -Raw -Encoding UTF8 | ConvertFrom-Json
+  Check ($check.CoreReady -and ($check.Checks|Where-Object Id -eq 'Installed').Status -eq 'Pass' -and
+    ($check.Checks|Where-Object Id -eq 'Runtime').Status -eq 'Pass') 'Installed files or runtime not verified'
+  $hostDll=Join-Path $record.ActiveDirectory 'PotTrace.dll'
+  $bytes=[IO.File]::ReadAllBytes($hostDll)
+  try{
+   [IO.File]::WriteAllText($hostDll,'damaged')
+   $probe="$case\damage-$step.json"
+   & "$package\QuickSetup.ps1" -Action Diagnose -PotPlayerPath $player -ReportPath $probe | Out-Null
+   $check=Get-Content -LiteralPath $probe -Raw -Encoding UTF8 | ConvertFrom-Json
+   Check ($check.CanFix -and ($check.Checks|Where-Object Id -eq 'Installed').Status -eq 'Warn') 'Missing repair option'
+  }finally{[IO.File]::WriteAllBytes($hostDll,$bytes)}
   if($manifest.Edition){
    Check ((Test-Path (Join-Path (Split-Path $shortcut.TargetPath) 'coreclr.dll')) -eq ($manifest.Edition -eq 'Full')) 'Wrong runtime deployment'
    $probe=Start-Process -FilePath $shortcut.TargetPath -ArgumentList '--check-runtime' -WindowStyle Hidden -PassThru

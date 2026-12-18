@@ -5,6 +5,7 @@
   "请用随附的 mpv.exe 打开本地视频，播放统计将自动启动。": "Open a local video in the included mpv.exe to start tracking automatically.",
   "请用 mpv 版 Studio 打开影片，等待视频窗口就绪。": "Open a video in mpv Studio and wait for its video window.",
   "此便携版使用独立的 Data 目录。": "This portable edition stores history and preferences in its own Data folder.",
+  "退出播放器和托盘后，在解压包中运行「组件管理.cmd」，选择此副本的 mpv.exe 来调整组件、升级或回退。": "Close the player and tray, then run Manage.cmd from the extracted package. Select this copy’s mpv.exe to change components, upgrade or roll back.",
   "mpv 视频窗口未就绪": "The mpv video window is not ready",
   "PotTrace · 播放统计": "PotTrace · Playback history",
   "文件": "File",

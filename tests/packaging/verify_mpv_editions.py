@@ -36,8 +36,11 @@ def verify(folder, version, product, edition):
         for key in ('app/PotTrace.BeautyPreview.exe', 'app/PotTrace.FaceHost.exe', 'PotTraceFace.addon64',
                     'ReShade.ini', 'portable_config/mpv.conf'):
             assert (key in payload) == studio, key
-        for key in ('PackageResources.ps1', 'Language.ps1', 'Setup.en-US.json'):
-            assert (key in files) == lite, key
+        for key in ('PackageResources.ps1', 'Language.ps1', 'Setup.en-US.json', 'CommonDiagnostics.ps1',
+                    'ReleaseVersion.cs', 'GraphicsProbe.cs', 'MpvDiagnostics.ps1', 'MpvRepair.ps1',
+                    'Manager.xaml', 'Manage.ps1', 'Check.cmd', 'Manage.cmd', '兼容性检测.cmd', '组件管理.cmd',
+                    'MpvComponents.ps1', 'MpvMaintenance.ps1', 'Uninstall.cmd', '快速卸载.cmd'):
+            assert key in files, key
         for program in (['PotTrace', 'PotTrace.BeautyPreview'] if studio else ['PotTrace']):
             runtime = json.loads(archive.read(prefix + 'payload/app/' + program + '.runtimeconfig.json'))['runtimeOptions']
             assert ('includedFrameworks' in runtime) == (not lite)
