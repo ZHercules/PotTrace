@@ -49,6 +49,7 @@
      <Button Name="Export" Content="导出诊断报告"/>
      <Button Name="Repair" Content="修复渲染器…"/>
      <Button Name="Restore" Content="撤销修复…"/>
+     <Button Name="MpvUpdates" Visibility="Collapsed"/>
     </WrapPanel>
    </StackPanel>
   </Border>
@@ -62,6 +63,7 @@
    </StackPanel>
   </Border>
   <TextBlock Name="Hint" Foreground="#B6C4D1" Margin="0,12,0,8" TextWrapping="Wrap" LineHeight="22"/>
+  <CheckBox Name="MpvShortcut" Visibility="Collapsed"/>
   <StackPanel Name="ResourcesPanel">
    <DockPanel>
     <Button DockPanel.Dock="Right" Name="Browse" Content="选择资源目录"/>

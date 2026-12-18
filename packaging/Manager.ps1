@@ -35,6 +35,13 @@
  }
  & $translate
  $update={
+  if($session.Result.VersionAction -eq 'Same'){
+   $selection=@('Core')
+   foreach($name in 'Beauty','Face','Body','Person'){if($window.FindName($name).IsChecked){$selection+=$name}}
+   $uiApply.Content=if($session.Result.CanRepairFiles -and ($selection -join ',') -eq ($State.Components -join ',')){
+    Get-SetupText '一键修复'
+   }else{Get-SetupText '应用更改'}
+  }
   $uiFace.IsEnabled=$uiBeauty.IsChecked
   if(!$uiFace.IsEnabled){$uiFace.IsChecked=$false}
   $uiBody.IsEnabled=$uiPerson.IsEnabled=$uiFace.IsChecked
@@ -69,7 +76,7 @@
     "$($names[$_.Status]) · $scope [$($_.Id)] $($_.Message) $($_.Advice)".Trim()
    }) -join [Environment]::NewLine
    if($first -and $bad){$uiDetails.IsExpanded=$true}
-   $uiRepair.IsEnabled=$result.CanFix
+   $uiRepair.IsEnabled=$result.CanRepairRenderer
    $uiRestore.IsEnabled=$result.CanUndo
    $uiExport.IsEnabled=$true
    $uiApply.IsEnabled=$result.CoreReady

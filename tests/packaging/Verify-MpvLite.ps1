@@ -46,7 +46,7 @@ try {
     foreach($sku in 'Standard','Studio'){
         if(Test-Path -LiteralPath "$case\$sku\app\coreclr.dll"){throw 'Unexpected bundled runtime'}
         if((Get-FileHash -LiteralPath "$case\$sku\mpv.exe").Hash -ne $original){throw 'Unexpected player'}
-        if(@(Get-ChildItem -LiteralPath "$case\$sku\Data" -Force).Count){throw 'Unexpected history'}
+        if(((Get-ChildItem -LiteralPath "$case\$sku\Data" -Force).Name -join ',') -ne 'capture-policy.json'){throw 'Unexpected history'}
     }
     if((Get-Content "$case\Studio\app\mpv.id") -eq (Get-Content "$case\Standard\app\mpv.id")){throw 'Shared channel'}
     if($CheckDownload){

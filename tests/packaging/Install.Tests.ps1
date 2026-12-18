@@ -243,6 +243,20 @@ Describe 'DirectShow private filter configuration' {
 Describe 'Setup language' {
     . "$repo\packaging\Components.ps1"
 
+    It 'checks the active PotPlayer host and bridge against the package after installation' {
+        $app=Join-Path $TestDrive 'host'
+        $plugin=Join-Path $TestDrive 'plugin'
+        [void][IO.Directory]::CreateDirectory($app)
+        [void][IO.Directory]::CreateDirectory($plugin)
+        $file=Join-Path $app 'PotTrace.dll'
+        [IO.File]::WriteAllText($file,'application')
+        $state=@{ActiveDirectory=$app;Components=@('Core')}
+        $manifest=@{Files=@(@{Path='app/PotTrace.dll';Sha256=(Get-FileHash $file).Hash})}
+        Assert-PlayerPayload $state $plugin $manifest
+        [IO.File]::WriteAllText($file,'changed')
+        {Assert-PlayerPayload $state $plugin $manifest} | Should Throw
+    }
+
     It 'covers setup captions and keeps all formatting placeholders' {
         $catalog=Get-Content -LiteralPath "$repo\packaging\Setup.en-US.json" -Raw -Encoding UTF8 | ConvertFrom-Json
         foreach($entry in $catalog.PSObject.Properties){

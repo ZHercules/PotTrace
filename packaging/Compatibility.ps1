@@ -1,14 +1,11 @@
-﻿# Shared read-only checks. Never include exception text, paths or raw profiles in a check.
+﻿. "$PSScriptRoot\CommonDiagnostics.ps1"
+# Shared read-only checks. Never include exception text, paths or raw profiles in a check.
 $playerExeHash='6F0F63BEE95D6715E0656F8B0BCBCCE0CC3B27F03F012C8B8C4C34557A2E1CB7'
 $playerBuilds=@{
  '1.7.23172.0'='B72FDFE269DF2062502897E752A0E83A5DB938975A62D8F31D441F7D3E83461E'
  '1.7.22859.0'='A8DB6C0503449A5E83C3F053AA1E1671A23C06C33A1F36A5EC4E92CDE6D23D12'
 }
 $profileKey='Software\DAUM\PotPlayerMini64'
-function Get-SetupToken([string]$Text){
- $sha=[Security.Cryptography.SHA256]::Create()
- try{[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::Unicode.GetBytes($Text))).Replace('-','')}finally{$sha.Dispose()}
-}
 function Test-RegisteredPlayer([string]$Exe){
  $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\DAUM\PotPlayer64')
  try{return ($key -and $key.GetValue('ProgramPath') -eq $Exe)}finally{if($key){$key.Dispose()}}
@@ -34,51 +31,81 @@ function Get-RendererBackupPath([string]$Player,[string]$Version,[string]$Backen
  $id=Get-SetupToken ($Player.ToUpperInvariant()+"|$Version|$Backend")
  Join-Path $env:LOCALAPPDATA "PotTrace\RendererBackup\$id.json"
 }
-function Get-InstallVersionPlan([string]$PackageVersion,$State){
- if(!('PotTrace.Versioning.ReleaseVersion' -as [type])){Add-Type -Path "$PSScriptRoot\ReleaseVersion.cs"}
- $installed=$null
- if($State -and [PotTrace.Versioning.ReleaseVersion]::IsValid([string]$State.Version)){
-  $installed=[string]$State.Version
+function Assert-PlayerPayload($State,[string]$Plugin,$Manifest,[string]$PackagePath=$PSScriptRoot){
+ $beauty=$State.Components -contains 'Beauty'
+ foreach($file in $Manifest.Files){
+  $key=[string]$file.Path
+  if($key.Contains('..') -or $key -match '[:\\]'){throw 'Invalid manifest path'}
+  if($key -match '^app/([^/]+(?:/[^/]+)*)$'){
+   $target=Join-Path $State.ActiveDirectory $Matches[1]
+  }elseif($key -match '^plugin/([^/]+)$'){
+   if($beauty -and $key -eq 'plugin/PlaybackStatistics - PotTrace.as'){continue}
+   $target=Join-Path $Plugin $Matches[1]
+  }elseif($beauty -and $key -eq 'studio/PlaybackStatistics - PotTrace.as'){
+   $target=Join-Path $Plugin 'PlaybackStatistics - PotTrace.as'
+  }elseif($beauty -and $key -match '^studio/(PotTrace\.BeautyPreview\.[^/]+)$'){
+   $target=Join-Path $State.ActiveDirectory $Matches[1]
+  }elseif($State.Components -contains 'Face' -and $key -eq 'studio/PotTrace.FaceHost.exe'){
+   $target=Join-Path $State.ActiveDirectory 'PotTrace.FaceHost.exe'
+  }else{continue}
+  Assert-NoRedirect $target
+  Assert-Digest $target $file.Sha256
  }
- $status='Pass'
- $advice=''
- if(![PotTrace.Versioning.ReleaseVersion]::IsValid($PackageVersion)){
-  $action='Invalid'
-  $status='Fail'
-  $message=(Get-SetupText 'PotTrace 安装包版本无效。')
-  $advice=(Get-SetupText '请重新解压完整安装包。')
- }elseif(!$State){
-  $action='Install'
-  $message=(Get-SetupText '首次安装 PotTrace v{0}' $PackageVersion)
- }elseif(!$installed){
-  $action='Unknown'
-  $status='Warn'
-  $message=(Get-SetupText '已安装版本无法识别，安装包为 v{0}。' $PackageVersion)
-  $advice=(Get-SetupText '请核对原安装登记并备份统计数据。')
- }else{
-  $order=[PotTrace.Versioning.ReleaseVersion]::Compare($PackageVersion,$installed)
-  if($order -gt 0){
-   $action='Upgrade'
-   $message=(Get-SetupText '升级 PotTrace　v{0} → v{1}' $installed $PackageVersion)
-  }elseif($order -lt 0){
-   $action='Downgrade'
-   $status='Warn'
-   $message=(Get-SetupText '降级 PotTrace　v{0} → v{1}' $installed $PackageVersion)
-   $advice=(Get-SetupText '旧版本可能无法读取新版数据，请先备份。')
-  }else{
-   $action='Same'
-   $message=(Get-SetupText '同版本 v{0}，可修复或调整组件。' $installed)
+ if($State.InstallRoot){
+  foreach($name in 'pottrace-bridge.ini','pottrace-collector.ini'){
+   if(!$State.ConfigHashes.$name){continue}
+   Assert-NoRedirect "$Plugin\$name"
+   Assert-Digest "$Plugin\$name" $State.ConfigHashes.$name
+  }
+  if($beauty){
+   $paths=Get-StudioPaths $State.Player
+   foreach($name in $studioNames){
+    Assert-NoRedirect $paths[$name]
+    if($name -eq 'ReShade.ini'){
+     if(!([IO.File]::ReadAllLines($paths[$name]) -ccontains 'Owner=PotTraceStudio')){throw 'Unmanaged graphics settings'}
+    }else{Assert-Digest $paths[$name] $State.StudioHashes.$name}
+   }
+   if($State.Components -contains 'Face'){
+    foreach($entry in (Get-Content -LiteralPath "$PackagePath\studio\Assets.json" -Raw -Encoding UTF8|ConvertFrom-Json)){
+     if($entry.Name -notin $modelFiles){throw 'Unknown model'}
+     if($entry.Component -notin $State.Components){continue}
+     $target=Join-Path $State.ActiveDirectory "models\$($entry.Name)"
+     Assert-NoRedirect $target
+     Assert-Digest $target $entry.Hash
+    }
+   }
   }
  }
- [pscustomobject]@{Action=$action;InstalledVersion=$installed;Message=$message;Status=$status;Advice=$advice}
+}
+function Test-PlayerBundle($Manifest){
+ # Run only the verified setup host. Never execute a path taken from an installation record.
+ try{
+  foreach($name in 'app/PotTrace.exe','app/PotTrace.dll','app/PotTrace.deps.json','app/PotTrace.runtimeconfig.json'){
+   if($Manifest.Files.Path -cnotcontains $name){throw 'Missing host file'}
+  }
+  foreach($file in $Manifest.Files){
+   if($file.Path -notmatch '^(app|plugin|studio)/[^\\:]+$' -or $file.Path.Contains('..')){throw 'Invalid package file'}
+   $source=Join-Path $PSScriptRoot $file.Path
+   Assert-NoRedirect $source
+   Assert-Digest $source $file.Sha256
+  }
+  Add-Check Bundle Core Pass (Get-SetupText '安装包文件校验通过。')
+ }catch{
+  Add-Check Bundle Core Fail (Get-SetupText '安装包文件校验失败。') (Get-SetupText '请重新解压完整安装包。')
+  return
+ }
+ try{
+  Assert-DesktopRuntime "$PSScriptRoot\app" $Manifest.Edition
+  Add-Check Runtime Core Pass (Get-SetupText '桌面运行时启动成功。')
+ }catch{
+  $advice=if($Manifest.Edition -eq 'Lite'){Get-SetupText '请修复 .NET 10 Desktop Runtime x64 或改用 Full。'}else{Get-SetupText '请重新解压完整安装包。'}
+  Add-Check Runtime Core Fail (Get-SetupText '桌面运行时启动失败。') $advice
+ }
 }
 function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly){
  $ErrorActionPreference='Stop'
  $Player=[IO.Path]::GetFullPath($Player).TrimEnd('\')
  $checks=[Collections.Generic.List[object]]::new()
- function Add-Check($Id,$Scope,$Status,$Message,$Advice=''){
-  $checks.Add([pscustomobject]@{Id=$Id;Scope=$Scope;Status=$Status;Message=$Message;Advice=$Advice})
- }
  $exe="$Player\PotPlayerMini64.exe"
  $dll="$Player\PotPlayer64.dll"
  $ini="$Player\PotPlayerMini64.ini"
@@ -93,13 +120,9 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
  $token=$null
  $canFix=$false
  $canUndo=$false
- $osBuild=[Environment]::OSVersion.Version.Build
  if(!$ProfileOnly){
-  if(![Environment]::Is64BitProcess -or ![Environment]::Is64BitOperatingSystem){
-   Add-Check System Core Fail (Get-SetupText '需要 64 位 Windows 和 64 位 PowerShell。') (Get-SetupText '用系统的 64 位 Windows PowerShell 运行安装包。')
-  }elseif($osBuild -lt 22000){
-   Add-Check System Core Warn (Get-SetupText 'Windows Build {0}，未完成此系统验收。' $osBuild) (Get-SetupText '当前验证范围为 Windows 11 x64。')
-  }else{Add-Check System Core Pass (Get-SetupText 'Windows Build {0} · 64 位宿主' $osBuild)}
+  Test-SetupSystem
+  if($Manifest.Files){Test-PlayerBundle $Manifest}
  }
  $safe=$true
  try{foreach($path in $Player,$exe,$dll,$ini,$plugin,"$plugin\pottrace-install.json"){Assert-NoRedirect $path}}
@@ -177,6 +200,16 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
    $versionState=if(!$state -and [IO.File]::Exists("$plugin\pottrace-install.json")){@{Version=$null}}else{$state}
    $plan=Get-InstallVersionPlan $Manifest.Version $versionState
    Add-Check PotTraceVersion Core $plan.Status $plan.Message $plan.Advice
+   if($plan.Action -eq 'Same' -and $state.ActiveDirectory -and $state.Edition -eq $Manifest.Edition -and
+      $Manifest.Files -and ($state.Product -eq $Manifest.Product -or $state.Product -eq 'Standard') -and
+      !($checks | Where-Object Id -eq 'Record')){
+    try{
+     Assert-PlayerPayload $state $plugin $Manifest
+     Add-Check Installed Core Pass (Get-SetupText '统计程序和插件文件校验通过。')
+    }catch{
+     Add-Check Installed Core Warn (Get-SetupText '统计程序或插件校验未通过。') (Get-SetupText '请使用匹配的安装包，确认组件选择并点“应用更改”补齐。')
+    }
+   }
    $missing=$false
    foreach($name in 'PotTrace.Bridge.dll','PlaybackStatistics - PotTrace.as','PotTrace.Collector.ax','pottrace-bridge.ini','pottrace-collector.ini'){
     try{
@@ -214,33 +247,13 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
     Add-Check Graphics Studio Fail (Get-SetupText '{0} 冲突、未登记或已修改。' $file) (Get-SetupText '请核对文件所属组件，先用原管理器处理。保留第三方文件。')
    }
    if($playerBuilds.ContainsKey($version)){
-    $gpu=(Get-SetupText '未能调用图形 API')
-    try{
-     if(!('PotTrace.Compatibility.GraphicsProbe' -as [type])){Add-Type -Path "$PSScriptRoot\GraphicsProbe.cs"}
-     $gpu=[PotTrace.Compatibility.GraphicsProbe]::Check($modern)
-    }catch{}
-    if($gpu -like 'D3D*'){Add-Check GPU Studio Pass (Get-SetupText '系统图形测试通过 · {0}' $gpu)}
-    else{Add-Check GPU Studio Warn (Get-SetupText '图形能力未确认 · {0}' $gpu) (Get-SetupText '请在本地图形会话复测并检查显卡驱动。')}
-    $api=0
-    try{
-     $players=@(Get-Process -Name PotPlayerMini64 -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $exe})
-     if($players.Count -eq 1){$api=[PotTrace.Compatibility.GraphicsProbe]::Observe($players[0].Id,$players[0].StartTime.ToFileTimeUtc())}
-    }catch{}
-    if($api -in 9,11){
-     if(($api -eq 11) -eq $modern){Add-Check Live Studio Pass (Get-SetupText '视频窗口已观测到 D3D{0} 新帧。' $api)}
-     else{Add-Check Live Studio Warn (Get-SetupText '视频窗口实测 D3D{0}，与预期不同。' $api) (Get-SetupText '检查当前预设或渲染器回退。')}
-    }else{Add-Check Live Studio Info (Get-SetupText '实播未确认。') (Get-SetupText '安装新版 Studio 后，打开美颜并播放本地 SDR 视频，再点重新检测。')}
+    $gpu=Test-SetupGraphics $modern
+    Test-LiveGraphics $exe $modern
    }
   }
  }
  if(!$ProfileOnly){
   if($Manifest.Product -ne 'Studio'){Add-Check Package Studio Fail (Get-SetupText '此包仅包含播放统计。') (Get-SetupText '需要图像功能请使用 Studio 包。')}
-  if($Manifest.Edition -eq 'Lite'){
-   $runtime=if($env:DOTNET_ROOT_X64){$env:DOTNET_ROOT_X64}else{"$env:ProgramFiles\dotnet"}
-   if(!(Get-ChildItem -LiteralPath "$runtime\shared\Microsoft.WindowsDesktop.App" -Directory -Filter '10.*' -ErrorAction SilentlyContinue)){
-    Add-Check Runtime Core Warn (Get-SetupText '未在常用位置检测到 .NET 10 桌面运行时。') (Get-SetupText '安装时将实际启动探测。可修复 x64 Desktop Runtime 或改用 Full。')
-   }else{Add-Check Runtime Core Pass (Get-SetupText '已找到 .NET 10 Desktop 安装目录。')}
-  }
   if($config -and $Manifest.Product -eq 'Studio'){
    $backup=Get-RendererBackupPath $Player $version $backend
    try{
@@ -261,6 +274,9 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
   }
  }
  $blocked=@($checks | Where-Object {$_.Status -eq 'Fail'})
+ $repairFiles=$plan.Action -eq 'Same' -and $state.Edition -eq $Manifest.Edition -and
+   !@($blocked | Where-Object {$_.Scope -eq 'Core' -or $state.Components -contains 'Beauty'}).Count -and
+   [bool]($checks | Where-Object {$_.Id -in 'Missing','Installed' -and $_.Status -eq 'Warn'})
  if(@($blocked | Where-Object {$_.Id -ne 'Renderer'}).Count){$canFix=$false}
  if(@($blocked | Where-Object {$_.Id -in 'System','Path','Files','Profile','ReadOnly','Record','Closed','Launcher','Library','Version'}).Count){$canUndo=$false}
  $pkg=if($Manifest.Product -in 'Studio','Standard' -and $Manifest.Edition -in 'Full','Lite' -and $Manifest.Version -match '^\d+\.\d+\.\d+[-a-z0-9.]*$'){"$($Manifest.Product) $($Manifest.Edition) $($Manifest.Version)"}else{'unknown'}
@@ -268,7 +284,8 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
   InstalledVersion=$plan.InstalledVersion;VersionAction=$plan.Action
   Package=$pkg;Version=$version;Backend=$backend;Checks=$checks.ToArray()
   CoreReady=(@($blocked | Where-Object {$_.Scope -eq 'Core'}).Count -eq 0)
-  StudioReady=($blocked.Count -eq 0);CanFix=$canFix;CanUndo=$canUndo
+  StudioReady=($blocked.Count -eq 0);CanFix=($canFix -or $repairFiles);CanUndo=$canUndo
+  CanRepairRenderer=$canFix;CanRepairFiles=$repairFiles
   Token=(Get-SetupToken "$Player|$version|$backend|$token")
  }
 }
@@ -278,19 +295,6 @@ function Assert-StudioPlayer([string]$Player){
   if($check.Status -eq 'Fail'){throw "[$($check.Id)] $($check.Message) $($check.Advice)"}
  }
 }
-function Export-CompatibilityReport($Result,[string]$Path){
- $path=[IO.Path]::GetFullPath($Path)
- if([IO.Path]::GetExtension($path) -ne '.json' -or $path.Substring(2).Contains(':')){throw (Get-SetupText '请另存为新的 JSON 文件。')}
- Assert-NoRedirect $path
- $safe=$Result | Select-Object Package,InstalledVersion,VersionAction,Version,Backend,CoreReady,StudioReady,CanFix,CanUndo,Checks
- $json=ConvertTo-Json -InputObject $safe -Depth 5
- $stream=[IO.File]::Open($path,'CreateNew','Write','None')
- try{
-  $bytes=[Text.Encoding]::UTF8.GetBytes($json)
-  $stream.Write($bytes,0,$bytes.Length)
- }finally{$stream.Dispose()}
-}
-
 # Only stable categories go into shared reports. Keep native exception details local.
 function Get-SetupFailure([string]$Action,[Exception]$Exception){
  $operation=@{Install=(Get-SetupText '安装或更新');Rollback=(Get-SetupText '回退');Uninstall=(Get-SetupText '卸载')}[$Action]

@@ -29,7 +29,10 @@ $PotPlayerPath=[IO.Path]::GetFullPath($PotPlayerPath).TrimEnd('\')
 . "$PSScriptRoot\CollectorConfig.ps1"
 $manage=$Action -eq 'Manage' -or ($interactive -and $Action -eq 'Install')
 if($manage -or $Action -eq 'Diagnose'){
- try{$manifest=Get-Content -LiteralPath "$PSScriptRoot\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json}
+ try{
+  $manifest=Get-Content -LiteralPath "$PSScriptRoot\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+  if(!$manifest.Files){throw 'Invalid manifest'}
+ }
  catch{throw (Get-SetupText '[Package] 无法读取 manifest.json，请重新完整解压安装包。')}
  if($Action -eq 'Diagnose'){
   $result=Get-PlayerCompatibility $PotPlayerPath $manifest

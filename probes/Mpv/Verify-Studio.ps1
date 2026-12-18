@@ -1,5 +1,6 @@
 ﻿# Runs only against an isolated test build under out. No real viewing history.
-param([Parameter(Mandatory=$true)][string]$Directory,[Parameter(Mandatory=$true)][string]$Video,[switch]$BodyFixture)
+param([Parameter(Mandatory=$true)][string]$Directory,[Parameter(Mandatory=$true)][string]$Video,[switch]$BodyFixture,
+      [string]$DiagnosticPackage,[switch]$PersonFixture,[switch]$PauseCapture)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $root=(Resolve-Path -LiteralPath $Directory).Path
@@ -73,6 +74,24 @@ function Measure-Adjustment([double]$Value) {
         if($watch.ElapsedMilliseconds -ge 1000){throw 'Preview did not render within one second'}
     }finally{$view.Dispose();$map.Dispose()}
 }
+function Wait-Model {
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 40
+        try {
+            $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face5.$($player.Id).$created")
+            $view=$map.CreateViewAccessor(0,15800,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+            try{
+                if(($view.ReadInt32(132) -band 8) -eq 0 -and $view.ReadInt32(84) -gt 0 -and
+                   $view.ReadInt32(84) -eq $view.ReadInt32(128) -and $view.ReadInt32(40) -in 1,2){
+                    "Model startup to first confirmed output $($timer.ElapsedMilliseconds) ms"
+                    return
+                }
+            }finally{$view.Dispose();$map.Dispose()}
+        }catch [IO.FileNotFoundException]{}
+    }while($timer.ElapsedMilliseconds -lt 12000)
+    throw ('Model did not acknowledge rendering. '+(Get-Control Feedback).Current.Name)
+}
 function Switch-Control([string]$Name) {
     (Get-Control $Name).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
 }
@@ -111,11 +130,32 @@ try {
     (Get-Control SwitchEffect).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 950
     Show-State 'paused basic'
+    if($DiagnosticPackage){
+        # Exercise the packaged observer against a running copy without enabling AI.
+        Send-Player @('set_property','pause',$false)
+        Start-Sleep -Milliseconds 750
+        $report=Join-Path $root ('probe-'+[guid]::NewGuid().ToString('N')+'.json')
+        & "$DiagnosticPackage\Manage.ps1" -Action Diagnose -MpvDirectory $root -ReportPath $report -Language en-US
+        $result=Get-Content -LiteralPath $report -Raw -Encoding UTF8 | ConvertFrom-Json
+        if(!$result.StudioReady -or ($result.Checks | Where-Object Id -eq 'Live').Status -ne 'Pass' -or
+           ($result.Checks | Where-Object Id -eq 'Closed').Status -ne 'Warn' -or $result.CanFix -or $result.CanUndo){
+            throw 'Live output or running-player interlock was not confirmed'
+        }
+        if((Send-Player @('get_property','time-pos')) -le $position){throw 'Playback interrupted'}
+        'PASS live mpv D3D11 diagnosis, running player protected'
+        return
+    }
     Measure-Adjustment 48
     Start-Sleep -Milliseconds 600
     Show-State 'paused lift'
+    if($PauseCapture){
+        $policy="$root\Data\capture-policy.json"
+        $oldPolicy=[IO.File]::ReadAllBytes($policy)
+        [IO.File]::WriteAllText($policy,'{"Enabled":true,"RecordingPaused":true,"Revision":10}')
+        Start-Sleep -Milliseconds 200
+    }
     Switch-Control Precise
-    Start-Sleep -Milliseconds 3200
+    Wait-Model
     Show-State 'paused face'
     Switch-Control Mesh
     Start-Sleep -Milliseconds 700
@@ -123,6 +163,20 @@ try {
     Switch-Control PersonSync
     Start-Sleep -Milliseconds 1600
     Show-State 'paused sync'
+    if($PersonFixture){
+        Switch-Control EditMode
+        Start-Sleep -Milliseconds 700
+        & python "$PSScriptRoot\verify_person.py" $root $player.Id $created $panel.Id bind
+        if($LASTEXITCODE){throw 'Manual edit did not bind'}
+        Switch-Control EditMode
+        Send-Player @('seek',9.5,'absolute+exact')
+        Send-Player @('set_property','pause',$false)
+        & python "$PSScriptRoot\verify_person.py" $root $player.Id $created $panel.Id follow
+        if($LASTEXITCODE){throw 'Person did not follow'}
+        Send-Player @('set_property','pause',$true)
+        Show-State 'repaused'
+        return
+    }
     (Get-Control BodyGroup).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Start-Sleep -Milliseconds 250
     Set-Control BodySmooth 35
@@ -135,6 +189,9 @@ try {
     Start-Sleep -Milliseconds 1700
     Measure-Adjustment 58
     Show-State 'playing'
+    $drops=Send-Player @('get_property','frame-drop-count')
+    $fps=Send-Player @('get_property','estimated-vf-fps')
+    "Output rate $fps fps, dropped frames $drops"
     Send-Player @('set_property','pause',$true)
     Start-Sleep -Milliseconds 350
     Measure-Adjustment 72
@@ -154,4 +211,5 @@ try {
     $pipe.Dispose()
     if(!$player.WaitForExit(5000)){[void]$player.CloseMainWindow()}
     if($player.HasExited){"mpv exit $($player.ExitCode)"}
+    if($PauseCapture -and $oldPolicy){[IO.File]::WriteAllBytes($policy,$oldPolicy)}
 }
