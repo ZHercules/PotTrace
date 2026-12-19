@@ -21,6 +21,7 @@ public sealed class ProtectedCaptureTests
     [Theory]
     [InlineData("Ctrl+Shift+U")]
     [InlineData("Shift+Ctrl+L")]
+    [InlineData("Ctrl+Shift+P")]
     public void PrivateWindowCommandsCannotBecomeGlobalHotkeys(string text)
         => Assert.Throws<ArgumentException>(()=>HotkeyManager.Parse(text));
 

@@ -93,7 +93,7 @@ public sealed partial class PrivacyService
             try { return worker.Call<T>(operation,data); }
             finally
             {
-                if (restore || operation is Operation.Save or Operation.Share or Operation.Delete
+                if (restore || operation is Operation.Save or Operation.Share or Operation.Delete or Operation.Revoke
                     or Operation.SetExclusions or Operation.Resume || !worker.Alive)
                     Synchronize(lease,reset:restore,resume:operation==Operation.Resume);
                 if (!worker.Alive) Release(lease);
@@ -128,10 +128,11 @@ public sealed partial class PrivacyService
                 return;
             }
             guestPaused = nextVault.UserPaused || guestPaused && !resume;
+            if (resume && !nextVault.Concealed && !nextVault.UserPaused) concealing=false;
             if (reset || !previous.Options.Active && next.Options.Active) Lock();
             else foreach (var other in access.Where(x=>x!=requester).ToArray()) Release(other);
             if (reset) StopAll();
-            else Reevaluate();
+            else Reevaluate(previous);
             if (reset || resume || CaptureChanged(previous,next)) RefreshCapture();
             unavailable=false;
             GuestChanged?.Invoke();

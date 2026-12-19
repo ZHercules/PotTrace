@@ -9,6 +9,7 @@ class PlaybackWarmup {
  std::vector<GraphFact> pending;
  uint64_t epoch=0,matchedAt=0,pausedAt=0,lastReady=0;
  uint64_t readyGeneration=0,readyEpoch=0;GraphState readyState=GraphState::Unknown;
+ bool namedStart=false;
 
  void forwardConfirmed(std::vector<GraphFact>& out){
   for(auto& fact:pending)if(fact.identityEpoch)out.push_back(std::move(fact));
@@ -58,7 +59,7 @@ class PlaybackWarmup {
   reset();return true;
  }
 public:
- void reset(){pending.clear();epoch=matchedAt=pausedAt=lastReady=0;}
+ void reset(){pending.clear();epoch=matchedAt=pausedAt=lastReady=0;namedStart=false;}
  std::vector<GraphFact> accept(const GraphFact& f){
   std::vector<GraphFact> out;
   bool eligible=f.confirmationRequired&&(f.state==GraphState::Playing||(f.state==GraphState::Paused&&!pending.empty()))&&f.path.size()<=2048&&
@@ -73,7 +74,7 @@ public:
    if(!eligible||start.binding!=f.binding||start.opening!=f.opening||start.path!=f.path||
       f.generation<last.generation||(last.generation!=f.generation&&!pausing&&!resuming)||
       start.policyEpoch!=f.policyEpoch||f.at<start.at||f.at-start.at>20000||pending.size()>=2048||
-      (matchedAt&&!pausedAt&&f.at>matchedAt+1800)||
+      (epoch&&!pausedAt&&f.at>matchedAt+(namedStart?4000:1800))||
       (epoch&&f.identityEpoch!=epoch)){
     if(start.policyEpoch!=f.policyEpoch&&f.confirmationRequired)reset();else forwardConfirmed(out);
    }
@@ -95,6 +96,16 @@ public:
    }
    if(f.identityEpoch){
     if(!epoch)matchedAt=f.at;
+    // Open/Start may precede the first Time or two Times may arrive
+    // together. Only a measured foreground start merits waiting through
+    // a missed tick. No progress callback can reset this deadline.
+    if(!namedStart&&f.witnessStartDuration>0){
+     namedStart=std::any_of(pending.begin(),pending.end(),[&](const GraphFact& point){
+      return point.kind==GraphFactKind::Sample&&point.foregroundStart&&point.state==GraphState::Playing&&
+       point.position&&*point.position>=0&&*point.position<=100&&point.duration&&
+       std::abs(*point.duration-f.witnessStartDuration)<=50;
+     });
+    }
     if(f.state==GraphState::Paused&&!pausedAt)pausedAt=f.at;
     if(f.state==GraphState::Playing&&pausedAt&&f.at>=pausedAt){
      matchedAt+=f.at-pausedAt;pausedAt=0;

@@ -32,8 +32,8 @@ try
     foreach (var mode in args.Skip(1))
     {
         bool studio=mode is "beauty" or "original" or "originalFolder";
-        Require(studio || mode is "locked" or "approve" or "disabled" or "folder" or "deny" or "outside" or "resume" or "soak" or "cycles" or "delayed" or "timeout","Unknown scenario");
-        bool active=mode is not ("folder" or "deny" or "outside" or "originalFolder");
+        Require(studio || mode is "locked" or "approve" or "disabled" or "folder" or "deny" or "outside" or "mixed" or "resume" or "soak" or "cycles" or "delayed" or "timeout","Unknown scenario");
+        bool active=mode is not ("folder" or "deny" or "outside" or "mixed" or "originalFolder");
         bool recorded=mode is not ("deny" or "disabled");
         service.BindCapture((stop,_,encode,prepared)=>ProtectedCapture.Install(root,stop,encode,prepared));
         using (var owner=service.Unlock(password))
@@ -54,6 +54,7 @@ try
         var parent=mode is "folder" or "deny" or "originalFolder" ? folder : fixture;
         string media=Path.Combine(parent,mode+"_"+Guid.NewGuid().ToString("N")+".mp4");
         File.Copy(Path.Combine(fixture,mode=="soak"?"long.mp4":studio?"studio.mp4":"a.mp4"),media);
+        if (mode=="mixed") File.Copy(media,Path.Combine(folder,Path.GetFileName(media)));
         long duration;
         try { duration=await Play(fixture,media,mode); }
         finally
@@ -120,7 +121,7 @@ try
                 "Detailed and short intervals do not account for all playback");
             if(mode=="cycles") Require(session.ShortPlayedMs==session.PlayedMs,"Short intervals were merged across pauses");
             else Require(details.Segments.Length>0,"Missing playback segments");
-            if(mode is "folder" or "outside" or "approve" or "soak")
+            if(mode is "folder" or "outside" or "mixed" or "approve" or "soak")
             {
                 long first=details.Segments.Min(s=>s.StartMs);
                 Console.WriteLine($"  first detailed position={first} ms");

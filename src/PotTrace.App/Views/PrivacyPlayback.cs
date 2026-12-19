@@ -58,11 +58,11 @@ public sealed partial class PrivacyWindow
                         Draw();
                     }
                     Refresh();
-                    Notify(stop ? "已停止记录" : "本次仅本人记录");
+                    Notify(stop ? "本次已停记，重新打开影片后沿用当前规则。" : "本次仅本人记录");
                 });
             }
             Dialog(Stack(Heading("本次记录方式"),
-                Note("仅作用于这个播放器的本次打开，换片后失效。停止时已保存部分不会删除。"),
+                Note("只影响这个窗口。停记保留已保存的部分，换片或重新打开影片后沿用当前规则。"),
                 Command("本次不记录", () => Set(true)), Command("本次仅本人记录", () => Set(false)),
                 Command("取消", () => Dismiss())), 460);
         }

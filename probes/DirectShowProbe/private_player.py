@@ -120,6 +120,58 @@ def studio_frame(proc, handle, plugin, modules, query, original):
     time.sleep((15000 - paused_at) / 1000 + .7)
 
 
+def check_mixed(base, plugin, proc, media, startup, env):
+    """Run a denied copy alongside an allowed movie. Read only this fixture's guest footer."""
+    import json
+    from pywinauto import Application
+
+    guard(proc.pid)
+    blocked = (base / "私密 目录" / media.name).resolve(strict=True)
+    if not blocked.is_relative_to(base):
+        raise RuntimeError("Unexpected second clip")
+    record = json.loads((plugin / "pottrace-install.json").read_text("utf-8-sig"))
+    exe = (Path(record["ActiveDirectory"]) / "PotTrace.exe").resolve(strict=True)
+    if not exe.is_relative_to(base / "Programs"):
+        raise RuntimeError("Unexpected statistics host")
+    host, = [p for p in psutil.process_iter(["name"]) if (p.info["name"] or "").lower() == "pottrace.exe"
+             and Path(p.exe()) == exe and "--background" in p.cmdline()]
+    args = host.cmdline()
+    channel = args[args.index("--channel") + 1]
+    if not channel.startswith("test") or Path(args[args.index("--data-dir") + 1]).resolve() != base / "data":
+        raise RuntimeError("Unexpected fixture channel or history directory")
+    other = subprocess.Popen([proc.args[0], blocked, "/new", "/seek=0"], cwd=base / "player", env=env, startupinfo=startup)
+    try:
+        subprocess.run([exe, "--channel", channel, "--data-dir", base / "data", "--collector"],
+                       env=env, startupinfo=startup, check=True, timeout=8)
+        app = Application(backend="uia").connect(process=host.pid)
+        deadline = time.monotonic() + 9
+        while time.monotonic() < deadline and other.poll() is None and proc.poll() is None:
+            for window in windows(host.pid):
+                if window["title"].startswith("PotTrace · "):
+                    labels = [c.window_text() for c in app.window(handle=window["hwnd"]).descendants(control_type="Text")]
+                    if any("部分窗口记录中" in text or "Recording in some windows" in text for text in labels):
+                        if any(media.stem in text for text in labels):
+                            raise RuntimeError("Guest window displayed a private source")
+                        print("mixed guest status verified", flush=True)
+                        return
+            time.sleep(.2)
+        raise RuntimeError("Expected a mixed recording status in the guest window")
+    finally:
+        for window in windows(host.pid):
+            if window["title"].startswith("PotTrace · "):
+                u.PostMessageW(window["hwnd"], 16, 0, 0)
+        if other.poll() is None:
+            for window in windows(other.pid):
+                if window["cls"] == "PotPlayer64":
+                    u.PostMessageW(window["hwnd"], 16, 0, 0)
+            try:
+                other.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                other.terminate()
+                other.wait(timeout=5)
+                raise
+
+
 def play(folder, media, mode):
     base = folder.resolve(strict=True)
     player = base / "player"
@@ -195,7 +247,11 @@ def play(folder, media, mode):
                 print("sample", position, flush=True)
                 if abs(position - (32000 + index * 30000)) > 2500:
                     raise RuntimeError("Player stopped advancing")
-        if mode == "cycles":
+        if mode == "mixed":
+            deadline = time.monotonic() + 13.7
+            check_mixed(base, plugin, proc, media, startup, env)
+            time.sleep(max(0, deadline - time.monotonic()))
+        elif mode == "cycles":
             for _ in range(12):
                 query(0x5007, 1)
                 time.sleep(.25)

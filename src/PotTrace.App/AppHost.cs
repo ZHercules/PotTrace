@@ -140,9 +140,7 @@ public partial class App
                 }
                 if(Privacy is {} privacy)
                 {
-                    var committed = privacy.Apply(item,Settings.Mode,sources.Resolve);
-                    ProtectedStatus(privacy);
-                    return committed;
+                    return privacy.Apply(item,Settings.Mode,sources.Resolve);
                 }
                 if(migrating)throw new IOException("Capture unavailable");
                 if((IsMpv && (!Settings.Enabled || Settings.RecordingPaused)) ||
@@ -189,7 +187,7 @@ public partial class App
     private async Task EndCaptureAsync(Guid id,CancellationToken ct)
     {
         sources.Forget(id);
-        if(Privacy is {} privacy){privacy.Disconnect(id);ProtectedStatus(privacy);}
+        if(Privacy is {} privacy)privacy.Disconnect(id);
         else if(!migrating)await Writer.DisconnectAsync(id,ct);
         reconnect.Forget(id);
     }

@@ -12,7 +12,7 @@ public sealed class HotkeyManager:IDisposable
     }
     public bool Register(int modifiers,int key)
     {UnregisterHotKey(source.Handle,1);Registered=!Reserved(modifiers,key)&&RegisterHotKey(source.Handle,1,(uint)modifiers|0x4000,(uint)key);return Registered;}
-    private static bool Reserved(int modifiers,int key)=>modifiers==6 && key is 0x55 or 0x4c;
+    private static bool Reserved(int modifiers,int key)=>modifiers==6 && key is 0x55 or 0x4c or 0x50;
     private IntPtr Hook(IntPtr hwnd,int msg,IntPtr w,IntPtr l,ref bool handled)
     {if(msg==0x0312&&w==new IntPtr(1)){handled=true;show();}return IntPtr.Zero;}
     public void Dispose(){UnregisterHotKey(source.Handle,1);source.Dispose();}

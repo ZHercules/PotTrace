@@ -132,9 +132,8 @@ public sealed partial class PrivacyWindow
     private void UpdateStatus()
     {
         if (status == null || pause == null) return;
-        bool running = app.Settings.Enabled && !app.Settings.RecordingPaused;
-        status.Text = "●   " + (!app.Settings.Enabled ? L.T("统计已关闭") :
-            app.Settings.RecordingPaused ? L.T("统计已暂停") : app.Status);
+        bool running = app.Settings.Enabled && !app.Settings.RecordingPaused && !service.Paused && !service.Concealed;
+        status.Text = "●   " + app.RecordingSummary(service);
         pause.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -152,12 +151,17 @@ public sealed partial class PrivacyWindow
     private void GuestSettings(bool focusManager = false)
     {
         if (!IsGuest) return;
+        var panel=SettingsContents(app,GuestManager,()=>Dismiss(),focusManager,out var focus);
+        Dialog(panel,485,focus:focus);
+    }
+
+    internal static FrameworkElement SettingsContents(App app,Action manage,Action close,bool focusManager,out IInputElement focus)
+    {
         var theme = Options("界面主题", app.Settings.Theme == "Light" ? 1 : 0, "深色", "浅色");
         var shortcut = Input("打开播放统计", HotkeyManager.Format(app.Settings.HotKeyModifiers, app.Settings.HotKey), 158);
         var message = Note("播放记录仅保存在本机。");
         async void Save()
         {
-            var source = modal;
             try
             {
                 var key = HotkeyManager.Parse(shortcut.Text);
@@ -167,17 +171,18 @@ public sealed partial class PrivacyWindow
                     HotKey = key.Key, HotKeyModifiers = key.Modifiers
                 });
                 app.ApplyTheme();
-                if (modal == source) Dismiss();
+                if (shortcut.IsLoaded) close();
             }
             catch (ArgumentException) { message.Text = L.T("该快捷键不可用，请换一个。"); }
             catch { message.Text = L.T("设置未保存"); }
         }
-        var manager = Command("管理记录…", GuestManager);
-        Dialog(Stack(Bar(Text(L.T("统计设置"), 20, strong: true), Link("×", () => Dismiss())),
+        var manager = Command("管理记录…", manage);
+        focus=focusManager ? manager : theme;
+        return Stack(Bar(Text(L.T("统计设置"), 20, strong: true), Link("×", close)),
             Gap(Heading("外观与快捷键"), 11), Note("主题和打开统计窗口的快捷键"),
             Gap(Bar(Text(L.T("界面主题")), theme), 13), Gap(Bar(Text(L.T("打开播放统计")), shortcut), 12),
             Gap(Bar(Stack(Heading("观看记录"), Note("查找影片、调整排序和列表显示。")), manager), 20, 24),
-            Bar(message, Command("完成", Save, true))), 485, focus: focusManager ? manager : theme);
+            Bar(message, Command("完成", Save, true)));
     }
 
     private void GuestManager()
@@ -417,11 +422,7 @@ public sealed partial class PrivacyWindow
             {
                 if (access == null) return;
                 if (item.Grant == null) SettingsPage(1, item);
-                else
-                {
-                    var grants = history.Select(x => x.Grant).OfType<PrivacyGrant>().Where(g => g.SessionId != item.Session.SessionId).ToArray();
-                    _ = OwnerAction(a => a.Share(settings.Hidden, grants), () => ReloadOwner());
-                }
+                else _ = OwnerAction(a => a.Revoke(item.Session.SessionId), () => ReloadOwner());
             }
             var menu = new MenuItem { Header = L.T(label) };
             menu.Click += (_, _) => Act();

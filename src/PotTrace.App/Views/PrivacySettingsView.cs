@@ -81,10 +81,10 @@ public sealed partial class PrivacyWindow
         UIElement? extra = null)
         => Layout(Scroll(fields), Gap(Bar(Stack(Heading(title), Note(subtitle)), extra), bottom: 13), Gap(buttons, 12));
 
-    private void SaveOptions(PrivacySettings update, int tab)
+    private void SaveOptions(PrivacySettings update, int tab, SharingSnapshot? expected=null)
     {
         if (edits is not { } draft) return;
-        _ = OwnerAction(a => a.Save(update), () =>
+        _ = OwnerAction(a => a.Save(update,expected), () =>
         {
             draft.Options = tab switch
             {
@@ -226,7 +226,9 @@ public sealed partial class PrivacyWindow
             Check("长按 PotTrace 字样 3 秒后松开", draft.Options.MouseEntry,
                 value => draft.Options = draft.Options with { MouseEntry = value }),
             Bar(Text(L.T("进入本人视图")), Accent("Ctrl + Shift + U")),
-            Bar(Text(L.T("立即上锁所有统计窗口")), Accent("Ctrl + Shift + L"))),
+            Bar(Text(L.T("立即上锁所有统计窗口")), Accent("Ctrl + Shift + L")),
+            Bar(Text(L.T("隐藏历史、暂停统计并上锁")), Accent("Ctrl + Shift + P")),
+            Note("仅在统计窗口内生效。重新验证后，在「更多」中解除遮蔽。")),
             "密码与上锁", "仅解锁发起验证的统计窗口。",
             Bar(Note("固定键盘入口始终保留。"), Command("保存设置", () => SaveOptions(settings with
             { IdleMinutes = draft.Options.IdleMinutes, MouseEntry = draft.Options.MouseEntry }, 4), true)));
@@ -238,6 +240,9 @@ public sealed partial class PrivacyWindow
         Button Option(string key, Action action) => Command(key, () => { Dismiss(false); action(); });
         Dialog(Stack(Bar(Heading("更多"), Link("×", () => Dismiss())),
             Option("打开播放统计", app.ShowHistory),
+            service.Concealed ? Option("解除遮蔽…", () => Confirm("解除遮蔽",
+                L.T("按已保存的访客可见范围显示历史，并按当前规则恢复统计。"), "解除遮蔽",
+                () => _ = OwnerAction(a => a.Resume(), () => ReloadOwner()))) :
             app.Settings.RecordingPaused || !app.Settings.Enabled || service.Paused
                 ? Option("恢复统计", () => _ = OwnerAction(a => a.Resume(), () => ReloadOwner())) : null,
             Option("播放采集", CaptureOptions),

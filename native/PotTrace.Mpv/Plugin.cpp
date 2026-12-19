@@ -209,6 +209,9 @@ class Playback {
         seeking=false;
     }
     void temporary(){
+        if(wire.rules->protectedInstall() && (wire.connection.load()&1))
+            wire.activity.report(wire.instance,!loaded ? Activity::Idle :
+                blocked || withdrawn || !capturing ? Activity::NotRecording : Activity::Open);
         const bool permitted=loaded && anchored && !blocked && !signalFailed &&
             !wire.stop && !wire.suppressed && wire.rules->permitsTiming(withdrawn) &&
             (!wire.rules->hasDirectories() || decided);

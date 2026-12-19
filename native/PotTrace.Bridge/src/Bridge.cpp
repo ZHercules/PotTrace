@@ -332,6 +332,17 @@ void observe(State* p){auto& s=*p;EnumWindows(findWindow,reinterpret_cast<LPARAM
    graphCallback(s,raw.fact,raw.stamp);
   }
   drainGraphRetirements(s);
+  if(s.rules->protectedInstall() && (s.connection.load()&1)){
+   Activity activity;
+   {
+    std::lock_guard lock(s.current.gate);
+    const auto& c=s.current;
+    activity=!c.started ? Activity::Idle :
+     c.restrictions.block || !s.rules->capture() ? Activity::NotRecording :
+     c.resolved ? Activity::Open : Activity::Unknown;
+   }
+   s.activity.report(s.instance,activity);
+  }
   if(s.progress && GetTickCount64()>=s.last+progressIntervalMs)flushProgress(s);
   if(s.suppressed){
    if(!wasSuppressed){

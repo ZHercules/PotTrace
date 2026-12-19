@@ -89,12 +89,17 @@ public sealed class PrivacyUiWindowTests
                 CheckGuest();
                 Invoke("GuestSettings", false);
                 CheckGuest();
-                Invoke("GuestManager");
+                var manage=Assert.Single(Descendants(root).OfType<Button>(),x=>x.Content as string==UiLanguage.T("管理记录…"));
+                manage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 CheckGuest();
                 var input = Assert.Single(Descendants(root).OfType<TextBox>(), x =>
                     System.Windows.Automation.AutomationProperties.GetName(x) == UiLanguage.T("查找影片名称"));
                 input.Text = "test";
                 CheckGuest();
+                var back=Assert.Single(Descendants(root).OfType<Button>(),x=>x.Content as string=="←");
+                back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                CheckGuest();
+                Assert.Single(Descendants(root).OfType<Button>(),x=>x.Content as string==UiLanguage.T("管理记录…"));
                 Invoke("Dismiss", false);
                 Invoke("Authenticate");
                 Layout();
@@ -113,6 +118,9 @@ public sealed class PrivacyUiWindowTests
                     IsValid = true, EndedUtc = DateTimeOffset.Now
                 }, null, false, false);
                 typeof(PrivacyWindow).GetField("access", Private)!.SetValue(window, owner);
+                typeof(PrivacyWindow).GetField("settings",Private)!.SetValue(window,new PrivacySettings {
+                    Rules=[new(record.Session.SourcePath,"Sample",FileSource:true,Day:DayOfWeek.Friday,ThroughDay:DayOfWeek.Monday)]
+                });
                 typeof(PrivacyWindow).GetField("history", Private)!.SetValue(window, new[] { record });
                 Invoke("OwnerHome");
                 Layout();
@@ -126,6 +134,14 @@ public sealed class PrivacyUiWindowTests
                 {
                     Invoke("SettingsPage", tab, null);
                     Layout();
+                    if (tab==3)
+                    {
+                        var edit=Assert.Single(Descendants(root).OfType<Button>(),x=>x.Content as string==UiLanguage.T("编辑"));
+                        edit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Layout();
+                        Assert.Equal(2,Descendants(root).OfType<DatePicker>().Count());
+                        Invoke("Dismiss",false);
+                    }
                 }
                 Power(PowerModes.StatusChange);
                 Assert.False(owner.Revoked);

@@ -17,6 +17,12 @@ public sealed partial class PrivacyService
     private readonly Dictionary<Guid,long> confirmed = [];
     public event Action<Guid,Guid>? StopRequested;
     public int RecordingCount { get { lock(gate) return current.Count; } }
+    public Guid[]? RecordingInstances()
+    {
+        if (!Monitor.TryEnter(gate)) return null;
+        try { return current.Values.Any(x=>x.Now.Waiting) ? null : current.Keys.ToArray(); }
+        finally { Monitor.Exit(gate); }
+    }
 
     internal PrivacyNow[] Snapshot() => current.Values.Select(x=>x.Now).ToArray();
 
@@ -185,8 +191,17 @@ public sealed partial class PrivacyService
         foreach (var id in current.Keys.ToArray()) Close(id);
     }
 
-    private void Reevaluate()
+    private void Reevaluate(PrivacyPolicy previous)
     {
+        var before=previous.Options;
+        var after=policy.Options;
+        // Compare compiled rules separately. Empty raw arrays may have
+        // different identities after crossing the worker boundary.
+        bool entryOnly=(before.IdleMinutes!=after.IdleMinutes || before.MouseEntry!=after.MouseEntry)
+            && before with { IdleMinutes=after.IdleMinutes,MouseEntry=after.MouseEntry,
+                Directories=after.Directories,Rules=after.Rules } == after
+            && previous.Paused==policy.Paused && previous.Folders.SequenceEqual(policy.Folders)
+            && previous.Excluded.SequenceEqual(policy.Excluded) && previous.Rules.SequenceEqual(policy.Rules);
         foreach (var (id,live) in current.ToArray())
         {
             var result = policy.Decide(live.Now.Session.SourcePath,vault.MatchingKey);
@@ -195,7 +210,7 @@ public sealed partial class PrivacyService
                 if (!policy.Stopped) blocked[id] = live.Now.Session.MediaEpoch;
                 Close(id);
             }
-            else current[id] = live with { Permit=null,Now=live.Now with { MayPublish=false } };
+            else if (!entryOnly) current[id] = live with { Permit=null,Now=live.Now with { MayPublish=false } };
         }
     }
 

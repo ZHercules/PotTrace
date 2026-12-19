@@ -26,6 +26,7 @@ public sealed class PrivacySelection
     public bool Dirty => hidden != initiallyHidden || original.Count != selected.Count ||
         original.Values.Any(x => !selected.TryGetValue(x.SessionId, out var current) || current != x);
     public PrivacyGrant[] Grants => selected.Values.ToArray();
+    public SharingSnapshot Original => new(initiallyHidden, original.Values.ToArray());
     public PrivacyGrant? Get(Guid id) => selected.GetValueOrDefault(id);
 
     public PrivacySelection(IEnumerable<PrivacyHistory> rows, bool hidden,
@@ -38,10 +39,24 @@ public sealed class PrivacySelection
         initiallyHidden = this.hidden = hidden;
     }
 
+    public static bool CanBulk(PrivacyHistory row) =>
+        row.Session.IsValid && row.Session.EndedUtc!=null && !row.ExplicitPrivate;
+
+    public (int Count,bool? Checked) BulkState(IEnumerable<PrivacyHistory> rows)
+    {
+        int count=0, included=0;
+        foreach (var row in rows.Where(CanBulk))
+        {
+            count++;
+            if (selected.ContainsKey(row.Session.SessionId)) included++;
+        }
+        return (count, included==0 ? false : included==count ? true : null);
+    }
+
     public void Set(PrivacyHistory item, bool include, bool bulk = false)
     {
         var session = item.Session;
-        if (!session.IsValid || session.EndedUtc == null || (bulk && include && item.ExplicitPrivate)) return;
+        if (!session.IsValid || session.EndedUtc == null || (bulk && include && !CanBulk(item))) return;
         var id = session.SessionId;
         if (include == selected.ContainsKey(id)) return;
         Reviewed = false;

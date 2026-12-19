@@ -69,26 +69,7 @@ public sealed partial class PrivacyWindow
 
     // Both the ordinary statistics window and protected installations use the
     // same control. Its input contains only the rows in the applied filter.
-    public static bool? ShowManager(Window owner, IReadOnlyList<PrivacyMovie> movies, PrivacyLayout layout,
-        Action<PrivacyLayout, string?> apply)
-    {
-        var dialog = new Window
-        {
-            Owner = owner, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Width = 710, Height = 580, MinWidth = 585, MinHeight = 475, ShowInTaskbar = false
-        };
-        StyleWindow(dialog);
-        bool? result = null;
-        void Finish(bool? accepted) { result = accepted; dialog.Close(); }
-        var panel = ManagerContents(movies, layout, apply, Finish, out var input);
-        dialog.Content = Card(Scroll(panel), 20);
-        dialog.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; Finish(false); } };
-        dialog.Loaded += (_, _) => input.Focus();
-        dialog.ShowDialog();
-        return result;
-    }
-
-    private static FrameworkElement ManagerContents(IReadOnlyList<PrivacyMovie> movies, PrivacyLayout initial,
+    internal static FrameworkElement ManagerContents(IReadOnlyList<PrivacyMovie> movies, PrivacyLayout initial,
         Action<PrivacyLayout, string?> apply, Action<bool?> finish, out TextBox input)
     {
         var layout = initial.Available(movies);

@@ -12,7 +12,7 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
 {
     internal sealed record DirectoryToken(string Token, PrivacyDirectory Rule);
     internal sealed record AutoToken(string Token, PublishRule Rule);
-    internal sealed record Decision(bool Deny, bool Lock, bool Protect, bool Publish, string[] Ancestors);
+    internal sealed record Decision(bool Deny, bool Lock, bool Protect, bool Publish, string[] Ancestors, string? File=null);
 
     internal static PrivacyPolicy Default(bool paused) => new(Guid.NewGuid(), new(), paused, [], [], []);
     internal bool Stopped => Paused || (Options.Active && !Options.Record);
@@ -35,6 +35,9 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
         var rules = options.Rules.Select(r =>
         {
             CheckFields(r.Alias, r.Fields);
+            if (r.From>r.To || r.ThroughDay!=null && r.Day==null ||
+                r.Day is {} day && !Enum.IsDefined(day) || r.ThroughDay is {} last && !Enum.IsDefined(last))
+                throw new ArgumentException("Invalid publication range");
             if (r.Alias.Length == 0 && !r.Fields.HasFlag(VisibleFields.Count))
                 throw new ArgumentException("Anonymous publication requires an explicit count");
             return new AutoToken(Token(r.Directory, key), r with { Directory = "" });
@@ -106,7 +109,8 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
             if (parents.Any(Excluded.Contains)) return denied;
             var matched = Matching(parents).ToArray();
             return new(matched.Any(d=>!d.Record), matched.Any(d=>d.Lock), Options.Active || matched.Length > 0,
-                matched.All(d=>d.AllowPublish && !d.HideExisting), parents);
+                matched.All(d=>d.AllowPublish && !d.HideExisting), parents,
+                Rules.Any(r=>r.Rule.FileSource && r.Rule.Enabled) ? Token(path,key) : null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         { return denied; }
@@ -115,11 +119,11 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
     internal PrivacyGrant? Authorize(SessionRecord session, Decision decision)
     {
         if (!decision.Publish || decision.Deny) return null;
-        var day = TimeZoneInfo.ConvertTime(session.StartedUtc, TimeZoneInfo.FindSystemTimeZoneById(session.TimeZoneId)).DayOfWeek;
-        var matches = Rules.Where(item => (item.Rule.Recursive ? decision.Ancestors.Contains(item.Token) :
+        var opened = TimeZoneInfo.ConvertTime(session.StartedUtc, TimeZoneInfo.FindSystemTimeZoneById(session.TimeZoneId)).DateTime;
+        var matches = Rules.Where(item => (item.Rule.FileSource ? item.Token==decision.File :
+                item.Rule.Recursive ? decision.Ancestors.Contains(item.Token) :
                 decision.Ancestors.FirstOrDefault() == item.Token) &&
-                (item.Rule.Mode is null || item.Rule.Mode == session.Mode) &&
-                (item.Rule.Day is null || item.Rule.Day == day) &&
+                item.Rule.Matches(session.Mode,opened) &&
                 (!decision.Protect || item.Rule.IncludePrivacy)).Select(x=>x.Rule).ToArray();
         if (matches.Length == 0 || matches.Any(x=>x.Alias != matches[0].Alias)) return null;
         var fields = matches.Aggregate(Options.FieldLimit, (f, r) => f & r.Fields);

@@ -29,6 +29,126 @@ public sealed class PrivacyServiceTests : IDisposable
     }
 
     [Fact]
+    public void EarlierDirectoryRulesRemainEnabledAfterUpgrade()
+    {
+        var legacy=System.Text.Json.JsonSerializer.Deserialize<PublishRule>(
+            """{"Directory":"D:\\Sample","Alias":"Prior","Fields":1,"Recursive":true,"IncludePrivacy":false,"Mode":null,"Day":null}""")!;
+        Assert.True(legacy.Enabled);
+        Assert.False(legacy.FileSource);
+        Assert.True(legacy.Matches(CaptureMode.Detailed,DateTime.Today));
+    }
+
+    [Fact]
+    public async Task FileRulesUseInclusiveLocalDatesAndWeekdayRangesAndPreviewWithdrawal()
+    {
+        var svc=await Create();
+        using var owner=svc.Unlock(Password);
+        var date=DateOnly.FromDateTime(DateTimeOffset.UnixEpoch.LocalDateTime);
+        var rule=new PublishRule(Media,"Exact",FileSource:true,From:date,To:date,Day:DayOfWeek.Tuesday,
+            ThroughDay:DayOfWeek.Friday);
+        var policy=PrivacyPolicy.Compile(new(){Rules=[rule]},false,[],new byte[32]);
+        Assert.DoesNotContain(Path.GetFileName(Media),System.Text.Encoding.UTF8.GetString(policy.Encode()));
+        Assert.True((rule with {From=null,To=null,Day=DayOfWeek.Friday,ThroughDay=DayOfWeek.Monday})
+            .Matches(CaptureMode.Simple,new DateTime(2026,12,20)));
+        Assert.False(rule.Matches(CaptureMode.Simple,date.AddDays(1).ToDateTime(default)));
+        Assert.Throws<ArgumentException>(()=>owner.Save(owner.Settings with { Rules=[rule with { From=date.AddDays(1) }] }));
+        owner.Save(owner.Settings with { Hidden=false,Rules=[rule] });
+        var other=Path.Combine(root,"other.mp4");
+        File.WriteAllBytes(other,[]);
+        foreach (var path in new[]{Media,other})
+        {
+            var epoch=Guid.NewGuid();
+            Observe(svc,epoch,0,path:path);
+            Observe(svc,epoch,11000,path:path);
+            Observe(svc,epoch,12000,true,path);
+        }
+        Assert.Equal(1,Assert.Single(svc.Guest()).Count);
+        var reduced=owner.ReviewRules([rule with {Fields=VisibleFields.Count}]);
+        Assert.Equal(1,reduced.Narrowed);
+        Assert.Equal(VisibleFields.Count,Assert.Single(reduced.Groups).Fields);
+        PublishRule[] disabled=[rule with {Enabled=false}];
+        var impact=owner.ReviewRules(disabled);
+        Assert.Equal(1,impact.Withdrawn);
+        Assert.Single(svc.Guest());
+        owner.Save(owner.Settings with {Rules=disabled},impact.Expected);
+        Assert.Empty(svc.Guest());
+        owner.Save(owner.Settings with {Rules=[rule]});
+        Assert.Empty(svc.Guest());
+    }
+
+    [Fact]
+    public async Task ConcealmentIsOneWayAcrossWindowsAndRestartUntilOwnerResumes()
+    {
+        var svc=await Create();
+        using var owner=svc.Unlock(Password);
+        owner.Save(owner.Settings with { Hidden=false,Rules=[new(root,"Public")] });
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,11000);
+        Observe(svc,epoch,12000,true);
+        using var other=svc.Unlock(Password);
+        Assert.Single(svc.Guest());
+        Observe(svc,Guid.NewGuid(),0);
+        svc.Conceal();
+        svc.Conceal();
+        Assert.True(owner.Revoked && other.Revoked);
+        Assert.Empty(svc.Guest());
+        Assert.Equal(0,svc.RecordingCount);
+        var reopened=PrivacyService.Open(root);
+        Assert.True(reopened.CaptureStopped && reopened.Concealed);
+        using var access=reopened.Unlock(Password);
+        Assert.Empty(reopened.Guest());
+        access.Save(access.Settings with { IdleMinutes=15 });
+        Assert.Empty(reopened.Guest());
+        access.Resume();
+        Assert.False(reopened.CaptureStopped || reopened.Concealed);
+        Assert.Equal(1,Assert.Single(reopened.Guest()).Count);
+    }
+
+    [Fact]
+    public async Task RevocationUsesLatestGrantsAndRejectsStaleDraft()
+    {
+        var svc = await Create();
+        using var owner = svc.Unlock(Password);
+        owner.Save(owner.Settings with { Hidden=false, Rules=[new(root,"Same")] });
+        void Finish() {
+            var epoch=Guid.NewGuid();
+            Observe(svc,epoch,0);
+            Observe(svc,epoch,11000);
+            Observe(svc,epoch,12000,true);
+        }
+        Finish();
+        var first=Assert.Single(owner.History()).Grant!;
+        Finish();
+        Assert.Throws<InvalidOperationException>(()=>owner.Share(false,[],new(false,[first])));
+        Assert.Equal(2,Assert.Single(svc.Guest()).Count);
+        owner.Revoke(first.SessionId);
+        Assert.Equal(1,Assert.Single(svc.Guest()).Count);
+        Assert.Single(owner.History(),r=>r.Automatic&&r.Grant!=null&&r.Session.SessionId!=first.SessionId);
+        Assert.Single(owner.History(),r=>r.ExplicitPrivate&&r.Session.SessionId==first.SessionId);
+    }
+
+    [Fact]
+    public async Task ChangingEntryAndTimeoutPreservesOnlyAnExistingPermit()
+    {
+        var svc=await Create();
+        using var owner=svc.Unlock(Password);
+        owner.Save(owner.Settings with { Hidden=false, Rules=[new(root,"Same")] });
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        owner.Save(owner.Settings with { IdleMinutes=15 });
+        owner.Save(owner.Settings with { MouseEntry=false });
+        Assert.True(Assert.Single(owner.Current()).MayPublish);
+        Observe(svc,epoch,11000);
+        Observe(svc,epoch,12000,true);
+        Assert.Equal(1,Assert.Single(svc.Guest()).Count);
+        Observe(svc,Guid.NewGuid(),0);
+        owner.Save(owner.Settings with { Hidden=true,IdleMinutes=5 });
+        owner.Save(owner.Settings with { MouseEntry=true });
+        Assert.False(Assert.Single(owner.Current()).MayPublish);
+    }
+
+    [Fact]
     public async Task LockedPublicationUsesOnlyNormalApprovedEndsAndRevokesPerSession()
     {
         var svc = await Create();

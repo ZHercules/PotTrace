@@ -15,6 +15,8 @@ public sealed partial class PrivacyService
     private Func<bool, bool, Func<long,byte[]>, long, long>? capture;
     private long captureRevision;
     private bool guestPaused;
+    private volatile bool concealing;
+    public bool Concealed => concealing || vault?.Concealed == true;
     public event Action? Locked;
     public event Action? GuestChanged;
 
@@ -48,7 +50,7 @@ public sealed partial class PrivacyService
     public bool MouseEntry => policy.Options.MouseEntry;
     public TimeSpan RetryAfter => vault?.RetryAfter ?? TimeSpan.Zero;
     public bool Paused => policy.Paused || guestPaused;
-    public bool CaptureStopped => policy.Stopped || guestPaused || captureRevision < 0;
+    public bool CaptureStopped => policy.Stopped || guestPaused || captureRevision < 0 || Concealed;
     public void BindCapture(Func<bool,bool,Func<long,byte[]>,long,long> commit, bool keepPaused = false)
     {
         lock(gate)
@@ -94,6 +96,24 @@ public sealed partial class PrivacyService
             if (!NeedsRescue) vault.Pause();
             RefreshCapture();
             StopAll();
+        }
+    }
+
+    public void Conceal()
+    {
+        concealing=true;
+        lock(gate)
+        {
+            guestPaused=true;
+            try
+            {
+                Lock();
+                if (!NeedsRescue) vault.Pause(conceal:true);
+                RefreshCapture();
+                StopAll();
+                concealing=false;
+            }
+            finally { GuestChanged?.Invoke(); }
         }
     }
 
@@ -167,7 +187,7 @@ public sealed partial class PrivacyService
     {
         lock(gate)
         {
-            if (policy.Options.Hidden || unavailable) return [];
+            if (Concealed || policy.Options.Hidden || unavailable) return [];
             try { return PublicationLedger.Read(root,vault,policy.Revision); }
             catch (Exception e) when (Recoverable(e))
             {
@@ -264,10 +284,28 @@ public sealed partial class PrivacyService
         return result;
     }
 
-    internal PrivacyMovie[] Share(PrivacyAccess lease, bool hidden, IReadOnlyList<PrivacyGrant> grants, bool save) =>
+    internal void Revoke(PrivacyAccess lease,Guid sessionId) => Use(lease,archive=>
+    {
+        var rows=archive.History();
+        if (rows.Single(x=>x.Session.SessionId==sessionId).Grant!=null)
+            Share(lease,policy.Options.Hidden,rows.Where(x=>x.Session.SessionId!=sessionId)
+                .Select(x=>x.Grant).OfType<PrivacyGrant>().ToArray(),true);
+        return true;
+    },true);
+
+    private void CheckSnapshot(PrivacyHistory[] history,SharingSnapshot? expected)
+    {
+        if (expected!=null && (expected.Hidden!=policy.Options.Hidden ||
+            !history.Select(x=>x.Grant).OfType<PrivacyGrant>().ToHashSet().SetEquals(expected.Grants)))
+            throw new InvalidOperationException("Sharing changed since this draft was opened");
+    }
+
+    internal PrivacyMovie[] Share(PrivacyAccess lease, bool hidden, IReadOnlyList<PrivacyGrant> grants, bool save,
+        SharingSnapshot? expected=null) =>
         Use(lease, archive =>
         {
             var history = archive.History();
+            CheckSnapshot(history,expected);
             var state = Changes(history,grants.Select(g=>Limit(g,policy.Options)).ToArray());
             var visible = Preview(archive,hidden,history,state);
             if (save)
@@ -312,23 +350,27 @@ public sealed partial class PrivacyService
             return true;
         },true);
 
-    internal void Save(PrivacyAccess lease, PrivacySettings? options=null, string[]? exclusions=null, bool resume=false)
+    internal RuleImpact? Save(PrivacyAccess lease, PrivacySettings? options=null, string[]? exclusions=null, bool resume=false,
+        PublishRule[]? review=null,SharingSnapshot? expected=null)
     {
-        Use(lease, archive =>
+        return Use<RuleImpact?>(lease, archive =>
         {
             var previous = archive.Preferences();
-            var settings = options ?? previous.Settings;
+            var settings = review!=null ? previous.Settings with { Rules=review } : options ?? previous.Settings;
             bool activating = !previous.Settings.Active && settings.Active;
             bool pause = !resume && (policy.Paused || (previous.Settings.Active && !previous.Settings.Record && !settings.Active));
             var preferences = new ProtectedPreferences(settings, exclusions ?? previous.Excluded);
             var compiled = PrivacyPolicy.Compile(settings,pause,preferences.Excluded,vault.MatchingKey);
             var history = archive.History();
+            CheckSnapshot(history,expected);
             var changes = new Dictionary<Guid,Authorization>();
+            var directoriesChanged=!previous.Settings.Directories.SequenceEqual(settings.Directories);
+            var rulesChanged=directoriesChanged || !previous.Settings.Rules.SequenceEqual(settings.Rules);
             foreach (var row in history)
             {
                 var session = row.Session;
                 var id = session.SessionId;
-                if (!previous.Settings.Directories.SequenceEqual(settings.Directories) &&
+                if (directoriesChanged &&
                     compiled.HidesExisting(session.SourcePath,vault.MatchingKey))
                 {
                     changes[id] = new(null,true,false);
@@ -336,8 +378,7 @@ public sealed partial class PrivacyService
                 }
                 if (row.ExplicitPrivate) changes[id] = new(null,true,false);
                 if (row.Grant is not {} grant) continue;
-                if (row.Automatic && (!previous.Settings.Rules.SequenceEqual(settings.Rules) ||
-                    !previous.Settings.Directories.SequenceEqual(settings.Directories)))
+                if (row.Automatic && rulesChanged)
                 {
                     var permit = compiled.Authorize(session, compiled.Decide(session.SourcePath,vault.MatchingKey));
                     if (permit == null || permit.Alias != grant.Alias)
@@ -349,9 +390,19 @@ public sealed partial class PrivacyService
                 }
                 changes[id] = new(Limit(grant,settings),false,row.Automatic);
             }
+            if (review!=null)
+            {
+                var before=history.Select(x=>x.Grant).OfType<PrivacyGrant>().ToArray();
+                var after=changes.Values.Select(x=>x.Grant).OfType<PrivacyGrant>().ToArray();
+                var groups=after.Where(g=>g.Alias.Length!=0).GroupBy(g=>g.Alias)
+                    .Select(g=>new RuleGroup(g.Key,g.Count(),g.Aggregate(settings.FieldLimit,(mask,x)=>mask & x.Fields))).ToArray();
+                return new(before.Length-after.Length,
+                    before.Count(g=>changes[g.SessionId].Grant is {} next && next.Fields!=g.Fields),
+                    groups,new(previous.Settings.Hidden,before));
+            }
             Commit(lease,preferences,pause,changes,Preview(archive,settings.Hidden,history,changes),resume);
             if (activating) Lock();
-            return true;
+            return null;
         },true);
     }
 
@@ -368,11 +419,11 @@ public sealed partial class PrivacyService
         vault.SetPolicy(lease.Owner,next.Encode());
         policy = next;
         unavailable = false;
-        if(resume){vault.Resume(lease.Owner);guestPaused=false;}
+        if(resume){vault.Resume(lease.Owner);guestPaused=false;concealing=false;}
         foreach (var other in access.Where(x=>x!=lease).ToArray()) Release(other);
         try
         {
-            Reevaluate();
+            Reevaluate(previous);
             // Editing a display grant or an idle timeout must not cause a
             // fresh media epoch, a timing gap or reprocessing of queued data.
             if (resume || CaptureChanged(previous,next))
@@ -420,15 +471,22 @@ public sealed partial class PrivacyAccess : IDisposable
     public void StopRecording(Guid instance, Guid sessionId) => service.Live(this,()=>service.Override(instance,sessionId,true));
     public IReadOnlyList<PrivacyMovie> Preview(bool hidden, IReadOnlyList<PrivacyGrant> grants) => Worker == null
         ? service.Share(this,hidden,grants,false) : Remote<PrivacyMovie[]>(Operation.Preview,new Sharing(hidden,grants.ToArray()));
-    public void Share(bool hidden, IReadOnlyList<PrivacyGrant> grants)
+    public void Revoke(Guid sessionId)
     {
-        if (Worker == null) service.Share(this,hidden,grants,true);
-        else Remote<bool>(Operation.Share,new Sharing(hidden,grants.ToArray()));
+        if (Worker==null) service.Revoke(this,sessionId);
+        else Remote<bool>(Operation.Revoke,sessionId);
     }
-    public void Save(PrivacySettings settings)
+    public void Share(bool hidden, IReadOnlyList<PrivacyGrant> grants,SharingSnapshot? expected=null)
     {
-        if (Worker == null) service.Save(this,settings);
-        else Remote<bool>(Operation.Save,settings);
+        if (Worker == null) service.Share(this,hidden,grants,true,expected);
+        else Remote<bool>(Operation.Share,new Sharing(hidden,grants.ToArray(),expected));
+    }
+    public RuleImpact ReviewRules(PublishRule[] rules) => Worker==null
+        ? service.Save(this,review:rules)! : Remote<RuleImpact>(Operation.ReviewRules,rules);
+    public void Save(PrivacySettings settings, SharingSnapshot? expected=null)
+    {
+        if (Worker == null) service.Save(this,settings,expected:expected);
+        else Remote<bool>(Operation.Save,new SettingsUpdate(settings,expected));
     }
     public void Backup(string destination)
     {

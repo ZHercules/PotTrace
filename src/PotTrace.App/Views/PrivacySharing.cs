@@ -97,17 +97,25 @@ public sealed partial class PrivacyWindow
         var preview = Command("预览访客窗口", () => Preview(() => SettingsPage(1), selection));
         var all = Link("选择全部匹配项", () => { });
         var selectPage = Check("选择本页", false);
+        var selectMovie = Check("选择该影片", false);
         PrivacyHistory[] matches = [], pageRows = [];
+        PrivacyHistory[] movieRows = [];
+        int eligibleCount=0;
         bool Included(PrivacyHistory x) => selection.Get(x.Session.SessionId) != null;
         void Totals()
         {
             int added = selection.Added;
             fields.Visibility = added > 0 ? Visibility.Visible : Visibility.Collapsed;
             summary.Text = L.F($"已选 {selection.Count} 次观看  ·  新增 {added} 次  ·  收回 {selection.Removed} 次");
-            var set = pageRows.Where(x => !x.ExplicitPrivate && x.Session.EndedUtc != null).ToList();
-            var count = set.Count(Included);
-            selectPage.IsChecked = count == 0 ? false : count == set.Count ? true : null;
-            all.Visibility = count > 0 && count == set.Count && pageRows.Length < matches.Length
+            var pageState=selection.BulkState(pageRows);
+            selectPage.IsChecked=pageState.Checked;
+            selectPage.IsEnabled=pageState.Count>0;
+            movieRows=table.SelectedItem is DraftLine line
+                ? matches.Where(x=>MovieKey(x)==MovieKey(line.Item) && PrivacySelection.CanBulk(x)).ToArray() : [];
+            selectMovie.IsChecked=selection.BulkState(movieRows).Checked;
+            selectMovie.IsEnabled=movieRows.Length>0;
+            selectMovie.Content=L.F($"该影片匹配项（{movieRows.Length}）");
+            all.Visibility = eligibleCount>pageState.Count
                 ? Visibility.Visible : Visibility.Collapsed;
             edit.IsEnabled = table.SelectedItem is DraftLine row && Included(row.Item);
             string hint = selection.Hidden ? L.T("全部隐藏时只更新清单，访客仍看不到记录。") :
@@ -157,10 +165,11 @@ public sealed partial class PrivacyWindow
             table.SelectedItem = lines.FirstOrDefault(x => x.Item.Session.SessionId == chosen);
             if (table.SelectedItem != null) table.ScrollIntoView(table.SelectedItem);
             rows.Content = lines.Length == 0 ? Note("当前筛选无匹配记录") : table;
-            all.Content = L.F($"选择全部 {matches.Length} 条匹配项");
+            eligibleCount=matches.Count(PrivacySelection.CanBulk);
+            all.Content = L.F($"选择全部 {eligibleCount} 条可选匹配项");
             void Move(int page) { draft.Target = null; draft.Page = page; Refresh(); }
             if (more.Content is WrapPanel previous) previous.Children.Clear();
-            more.Content = Row(selectPage, all,
+            more.Content = Row(selectPage, selectMovie, all,
                 draft.Page > 0 ? Command("上一页", () => Move(draft.Page - 1)) : null,
                 pages > 1 ? Note(L.F($"第 {draft.Page + 1} / {pages} 页")) : null,
                 draft.Page + 1 < pages ? Command("下一页", () => Move(draft.Page + 1)) : null, edit);
@@ -184,7 +193,8 @@ public sealed partial class PrivacyWindow
             Refresh();
         }
 
-        selectPage.Click += (_, _) => Set(pageRows, selectPage.IsChecked == true, true);
+        selectPage.Click += (_, _) => Set(pageRows.Where(PrivacySelection.CanBulk), selectPage.IsChecked == true, true);
+        selectMovie.Click += (_, _) => Set(movieRows, selectMovie.IsChecked == true, true);
         all.Click += (_, _) => Set(matches, true, true);
         table.SelectionChanged += (_, _) =>
         {
@@ -235,13 +245,8 @@ public sealed partial class PrivacyWindow
         }
         var grants = selection.Grants;
         bool hidden = selection.Hidden;
-        var saved = settings;
-        _ = OwnerAction(a =>
-        {
-            if (a.Settings.Hidden != saved.Hidden) throw new InvalidOperationException();
-            if (!selection.StillCurrent(a.History())) throw new InvalidOperationException();
-            a.Share(hidden, grants);
-        }, () => ReloadOwner(() =>
+        var expected = selection.Original;
+        _ = OwnerAction(a => a.Share(hidden, grants, expected), () => ReloadOwner(() =>
         {
             draft.Selection = new(history, settings.Hidden, settings.FieldLimit);
             draft.Existing = false;
@@ -296,8 +301,11 @@ public sealed partial class PrivacyWindow
                 var bar = SectionBar("本人预览", returnTo,
                     compare ? Choice("当前生效", !pending, () => Switch(false)) : null,
                     compare ? Choice("保存后", pending, () => Switch(true)) : null);
-                ShowPage(Layout(MovieList(pending ? result : saved, state, false, Draw, Draw), bar,
-                    Gap(Note(pending ? "保存后 · 尚未应用" : "当前生效"), 9)), returnTo);
+                var footer=Text("",14,strong:true);
+                ShowPage(Layout(MovieList(pending && !service.Concealed ? result : saved, state, false, Draw, Draw), bar,
+                    Gap(Row(footer,Note(pending ? "保存后 · 尚未应用" : "当前生效")), 9)), returnTo);
+                refreshStatus=()=>footer.Text="●   "+app.RecordingSummary(service);
+                refreshStatus();
                 invalidatePreview = Expired;
             }
             Draw();

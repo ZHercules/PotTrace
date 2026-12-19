@@ -13,7 +13,7 @@ internal enum Operation : byte
     Initialize = 1, Create, Rescue, Reset, Unlock,
     Settings, Exclusions, SetExclusions, Resume, Delete, History, Preview, Share, Save,
     Backup, Restore, Pending, Confirm, Sources, Rename, Merge, Detach, Primary, Details, ReadExport,
-    Publish, Quarantine
+    Publish, Quarantine, Revoke, ReviewRules
 }
 
 internal sealed record WorkerStart(string Directory, string? BindingDirectory);
@@ -21,7 +21,8 @@ internal sealed record Migration(string Password, string Code, string[] Excluded
 internal sealed record Credentials(string Old, bool Recovery, string Password, string Code);
 internal sealed record RestoreRequest(string Password, string Path, string Credential, bool Recovery);
 internal sealed record Authentication(string Password, Guid[] Live);
-internal sealed record Sharing(bool Hidden, PrivacyGrant[] Grants);
+internal sealed record Sharing(bool Hidden, PrivacyGrant[] Grants, SharingSnapshot? Expected=null);
+internal sealed record SettingsUpdate(PrivacySettings Settings, SharingSnapshot? Expected);
 internal sealed record RenameRequest(string Key, string? Name);
 internal sealed record MergeRequest(Guid[] Sources, Guid Primary, string Name);
 internal sealed record PrimaryRequest(string Key, Guid Source);
@@ -230,14 +231,19 @@ internal sealed class PrivacyWorker : IDisposable
                 case Operation.SetExclusions: owner.SetExcludedDirectories(Decode<string[]>(data)); break;
                 case Operation.Resume: owner.Resume(); break;
                 case Operation.Delete: owner.Delete(Decode<Guid>(data)); break;
+                case Operation.Revoke: owner.Revoke(Decode<Guid>(data)); break;
                 case Operation.History: return owner.History();
                 case Operation.Preview:
                 case Operation.Share:
                     var share = Decode<Sharing>(data);
                     if (op == Operation.Preview) return owner.Preview(share.Hidden,share.Grants);
-                    owner.Share(share.Hidden,share.Grants);
+                    owner.Share(share.Hidden,share.Grants,share.Expected);
                     break;
-                case Operation.Save: owner.Save(Decode<PrivacySettings>(data)); break;
+                case Operation.ReviewRules: return owner.ReviewRules(Decode<PublishRule[]>(data));
+                case Operation.Save:
+                    var update=Decode<SettingsUpdate>(data);
+                    owner.Save(update.Settings,update.Expected);
+                    break;
                 case Operation.Backup: owner.Backup(Decode<string>(data)); break;
                 case Operation.Restore:
                     var restore = Decode<RestoreRequest>(data);

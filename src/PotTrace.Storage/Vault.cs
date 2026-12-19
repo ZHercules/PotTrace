@@ -26,6 +26,7 @@ public sealed partial class PrivacyVault
     public byte[] MatchingKey => state.Matching.ToArray();
     public byte[] PublicKeyMaterial => state.Public.ToArray();
     public bool UserPaused => state.UserPaused;
+    internal bool Concealed => state.Concealed;
     public TimeSpan RetryAfter => TimeSpan.FromTicks(Math.Max(0,state.RetryUtc-DateTime.UtcNow.Ticks));
     public static string NewRecoveryCode() => VaultKeys.NewRecoveryCode();
 
@@ -140,10 +141,11 @@ public sealed partial class PrivacyVault
         SwitchPolicy(owner,policy,state);
     }
 
-    public void Pause()
+    public void Pause(bool conceal=false)
     {
         Check();
-        if(!state.UserPaused) Save(state with { UserPaused=true });
+        if(!state.UserPaused || conceal && !state.Concealed)
+            Save(state with { UserPaused=true,Concealed=state.Concealed || conceal });
     }
 
     internal void ReserveCapture(long revision)
@@ -163,7 +165,7 @@ public sealed partial class PrivacyVault
     public void Resume(VaultOwner owner)
     {
         RequireOwner(owner);
-        if(state.UserPaused) Save(state with { UserPaused=false });
+        if(state.UserPaused || state.Concealed) Save(state with { UserPaused=false,Concealed=false });
     }
 
     private void SwitchPolicy(VaultOwner owner,byte[] policy,VaultBinding next)
@@ -329,7 +331,8 @@ public sealed partial class PrivacyVault
                 id.Signer.ToArray(),SHA256.HashData(header),1,SHA256.HashData(signedPolicy),writerSeed,
                 previous?.MatchingKey ?? VaultKeys.RandomKey(),previous?.PublicKeyMaterial ?? VaultKeys.RandomKey(),
                 VaultPosition.First(),VaultPosition.First(),UserPaused:previous?.UserPaused ?? false,
-                Restrictions:previous?.state.Restrictions, Published:previous?.state.Published);
+                Restrictions:previous?.state.Restrictions, Published:previous?.state.Published,
+                Concealed:previous?.Concealed ?? false);
             var result=new PrivacyVault(directory,binding);
             using var verifyPassword=result.Decrypt(password,false);
             using var verifyRecovery=result.Decrypt(recovery,true);

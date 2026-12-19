@@ -41,6 +41,19 @@ int main() try {
     privacy_fixture::Fixture f;
     f.protect(1,{{11,f.hidden}});
     Transport wire;
+    wire.connection=1;
+    auto activity=[&]{
+        auto key=wide("Local\\PotTrace.Status."+wire.instance);
+        auto mapping=OpenFileMappingW(FILE_MAP_READ,FALSE,key.c_str());
+        require(mapping!=nullptr,"anonymous activity not available");
+        auto value=static_cast<const LONG64*>(MapViewOfFile(mapping,FILE_MAP_READ,0,0,8));
+        CloseHandle(mapping);
+        require(value!=nullptr,"invalid anonymous activity");
+        auto state=*value;
+        UnmapViewOfFile(value);
+        require(GetTickCount64()-static_cast<ULONGLONG>(state>>2)<=2000,"expired activity");
+        return state&3;
+    };
     Surface view{};
     mpv_handle h;
     std::string recording;
@@ -48,6 +61,7 @@ int main() try {
         switch(++h.step){
         case 1: h.path=utf8(f.blocked.native());return MPV_EVENT_FILE_LOADED;
         case 2:
+            require(activity()==2,"blocked file reported as idle or recording");
             require(wire.path.empty() && h.clockQueries==0,"queried a blocked movie's playback clock");
             require(view.current>0,"blocking history also disabled Studio");
             require(wire.outgoing.size()==2 && wire.outgoing.back().json.find("\"privacyLock\":true")!=std::string::npos,
@@ -61,6 +75,7 @@ int main() try {
             require(wire.outgoing.size()==2,"duplicate directory lock");
             h.path=utf8(f.ordinary.native());return MPV_EVENT_FILE_LOADED;
         case 4:
+            require(activity()==3,"ordinary file did not clear blocked activity");
             require(wire.path==h.path && h.clockQueries>0,"ordinary video not captured");
             recording=wire.epoch;
             f.protect(2,{{32,{}}});f.update(2,true);Sleep(60);return MPV_EVENT_NONE;

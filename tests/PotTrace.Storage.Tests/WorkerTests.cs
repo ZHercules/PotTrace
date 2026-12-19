@@ -54,6 +54,8 @@ public sealed class WorkerTests
                 Rate=1,PositionMs=ms,Kind=end ? PlaybackEventKind.Stopped : PlaybackEventKind.Snapshot
             },CaptureMode.Detailed);
             Observe(0);
+            owner.Save(owner.Settings with { IdleMinutes=15,MouseEntry=false });
+            Assert.True(Assert.Single(owner.Current()).MayPublish);
             Observe(12500);
             using (var viewer=service.Unlock(password))
                 Assert.Null(Assert.Single(viewer.History()).Session.EndedUtc);
@@ -86,13 +88,22 @@ public sealed class WorkerTests
             Assert.Empty(check.Current());
             Assert.Single(check.History());
             Assert.True(service.AnyTimingBlock(instance));
+            Assert.Equal(1,check.ReviewRules([]).Withdrawn);
+            check.Revoke(item.Session.SessionId);
+            Assert.Empty(service.Guest());
+            Assert.True(Assert.Single(check.History()).ExplicitPrivate);
             check.Share(true,[]);
             Assert.Empty(service.Guest());
             service.Pause();
             check.Resume();
             Assert.False(service.Paused);
+            service.Conceal();
+            Assert.True(check.Revoked && service.Concealed);
+            using var resume=service.Unlock(password);
+            resume.Resume();
+            Assert.False(service.Concealed || service.Paused);
             service.Reset(password,false,replacement,PrivacyVault.NewRecoveryCode());
-            Assert.True(check.Revoked);
+            Assert.True(resume.Revoked);
             Assert.Throws<CryptographicException>(()=>service.Unlock(password));
             using (var again=service.Unlock(replacement)) Assert.Single(again.History());
             epoch=Guid.NewGuid();

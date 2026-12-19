@@ -4,6 +4,42 @@ using System.IO.MemoryMappedFiles;
 
 namespace PotTrace.App.Services;
 
+public static class RecordingStatus
+{
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern long GetTickCount64();
+    // Anonymous status is independent of the optional timer subscription.
+    // A positive recording verdict always requires a live host session.
+    private static int Read(Guid instance)
+    {
+        try
+        {
+            using var file=MemoryMappedFile.OpenExisting(@"Local\PotTrace.Status."+instance.ToString("D").ToUpperInvariant(),
+                MemoryMappedFileRights.Read);
+            using var view=file.CreateViewAccessor(0,8,MemoryMappedFileAccess.Read);
+            long data=view.ReadInt64(0);
+            long age=GetTickCount64()-(data>>2);
+            return age is >=0 and <=2000 ? (int)(data&3) : 0;
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or ArgumentException) { return 0; }
+    }
+
+    public static string Summary(IReadOnlyList<Guid> players, IReadOnlyCollection<Guid> recording, bool stopped)
+    {
+        if (recording.Any(x=>!players.Contains(x))) return "状态待确认";
+        bool hasRecording=false, skipped=false;
+        foreach (var id in players)
+        {
+            if (recording.Contains(id) && !stopped) { hasRecording=true; continue; }
+            var state=Read(id);
+            if (state==1) continue;
+            if (state==2 || state==3 && stopped) skipped=true;
+            else return "状态待确认";
+        }
+        return hasRecording ? skipped ? "部分窗口记录中" : "记录中" : skipped ? "未记录" : "等待播放";
+    }
+}
+
 // Only anonymous state reaches this page. Neither the watching-event protocol
 // nor any history object participates in this subscription.
 public sealed class TemporaryPlayback : IDisposable

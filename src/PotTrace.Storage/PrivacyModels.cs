@@ -16,10 +16,25 @@ public sealed record PrivacyGrant(Guid SessionId, string Alias, VisibleFields Fi
     public Guid PublicId { get; init; } = Guid.NewGuid();
 }
 public sealed record PrivacyHistory(SessionRecord Session, PrivacyGrant? Grant, bool ExplicitPrivate, bool Automatic);
+public sealed record SharingSnapshot(bool Hidden, PrivacyGrant[] Grants);
+public sealed record RuleGroup(string Alias, int Count, VisibleFields Fields);
+public sealed record RuleImpact(int Withdrawn, int Narrowed, RuleGroup[] Groups, SharingSnapshot Expected);
 public sealed record PrivacyDirectory(string Path, bool Recursive = true, bool Record = false,
     bool HideExisting = true, bool AllowPublish = false, bool Lock = true, bool Original = false, bool Exception = false);
 public sealed record PublishRule(string Directory, string Alias, VisibleFields Fields = VisibleFields.Summary,
-    bool Recursive = true, bool IncludePrivacy = false, CaptureMode? Mode = null, DayOfWeek? Day = null);
+    bool Recursive = true, bool IncludePrivacy = false, CaptureMode? Mode = null, DayOfWeek? Day = null,
+    bool Enabled = true, bool FileSource = false, DateOnly? From = null, DateOnly? To = null, DayOfWeek? ThroughDay = null)
+{
+    public bool Matches(CaptureMode mode, DateTime opened)
+    {
+        var date=DateOnly.FromDateTime(opened);
+        if (!Enabled || Mode!=null && Mode!=mode || date<From || date>To) return false;
+        if (Day is not {} first) return ThroughDay==null;
+        var last=ThroughDay ?? first;
+        var day=opened.DayOfWeek;
+        return first<=last ? first<=day && day<=last : day>=first || day<=last;
+    }
+}
 public sealed record PrivacySettings
 {
     public VisibleFields FieldLimit { get; init; } = VisibleFields.Summary | VisibleFields.Details;

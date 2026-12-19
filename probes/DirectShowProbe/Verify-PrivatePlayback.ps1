@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Package,
     [switch]$MatchRegisteredPlayer,
     [ValidateRange(0,10000)][int]$DelayConfirmationMs=0,
-    [ValidateSet('locked','approve','disabled','folder','deny','outside','resume','soak','beauty','original','originalFolder','cycles','delayed','timeout')]
+    [ValidateSet('Together','SkipFirst','BatchSecond')][string]$ConfirmationDelivery='Together',
+    [ValidateSet('locked','approve','disabled','folder','deny','outside','mixed','resume','soak','beauty','original','originalFolder','cycles','delayed','timeout')]
     [string[]]$Scenario=@('locked','approve','disabled','folder','deny','outside')
 )
 $ErrorActionPreference='Stop'
@@ -58,7 +59,7 @@ try {
     $component=if($studio){'Beauty'}else{'Core'}
     & "$bundle\Install.ps1" -PotPlayerPath $player -InstallRoot "$case\Programs" -DataRoot $data -Components $component -ConfigureEnvironment
     $bridge="$player\Extension\Playback\Statistics\pottrace-bridge.ini"
-    if($DelayConfirmationMs){
+    if($DelayConfirmationMs -or $ConfirmationDelivery -ne 'Together'){
         # In this disposable copy only, deliver the opening burst on a real
         # Time callback. Leave DirectShow, player clocks and positions intact.
         $scriptPath="$player\Extension\Playback\Statistics\PlaybackStatistics - PotTrace.as"
@@ -68,8 +69,10 @@ try {
         if($start -lt 0 -or $end -le $start){throw 'Unexpected player script'}
         $delayed=@'
 int pendingDuration = -1;
+int previousPosition = -1;
+bool sentFirst = false;
 bool pendingOpen = false;
-void PlaybackOpen(const string &in path) { pendingOpen = true; pendingDuration = -1; }
+void PlaybackOpen(const string &in path) { pendingOpen = true; pendingDuration = -1; previousPosition = -1; sentFirst = false; }
 void PlaybackStart(const string &in path,int duration) { pendingDuration = duration; }
 void PlaybackTime(const string &in path,int duration,int position)
 {
@@ -78,15 +81,27 @@ void PlaybackTime(const string &in path,int duration,int position)
         pendingOpen = false;
         Send("Open",path);
         Send("Start",path,pendingDuration);
+        if (SKIP_FIRST) return;
     }
+    if (BATCH_SECOND && sentFirst && previousPosition == -1) {
+        previousPosition = position;
+        return;
+    }
+    if (previousPosition >= 0) {
+        Send("Time",path,duration,previousPosition);
+        previousPosition = -2;
+    }
+    sentFirst = true;
     Send("Time",path,duration,position);
 }
 void PlaybackPause(const string &in path) { if (!pendingOpen) Send("Pause",path); }
 void PlaybackResume(const string &in path) { if (!pendingOpen) Send("Resume",path); }
 '@
         $delayed=$delayed.Replace('DELAY_MS',[string]$DelayConfirmationMs)
+        $delayed=$delayed.Replace('SKIP_FIRST',($ConfirmationDelivery -eq 'SkipFirst').ToString().ToLowerInvariant())
+        $delayed=$delayed.Replace('BATCH_SECOND',($ConfirmationDelivery -eq 'BatchSecond').ToString().ToLowerInvariant())
         [IO.File]::WriteAllText($scriptPath,$src.Substring(0,$start)+$delayed+[Environment]::NewLine+$src.Substring($end))
-        Write-Output "Test copy defers startup callbacks until a reported position of at least $DelayConfirmationMs ms."
+        Write-Output "Test copy defers startup callbacks until a reported position of at least $DelayConfirmationMs ms ($ConfirmationDelivery)."
     }
     $channel='test'+[guid]::NewGuid().ToString('N')
     [IO.File]::WriteAllText($bridge,[IO.File]::ReadAllText($bridge).Replace('Channel=main',"Channel=$channel"),[Text.Encoding]::Unicode)

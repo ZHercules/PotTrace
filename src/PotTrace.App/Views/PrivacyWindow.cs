@@ -110,7 +110,12 @@ public sealed partial class PrivacyWindow : Window
     private void KeyDownInWindow(object sender, KeyEventArgs e)
     {
         Activity();
-        if (e.Key == Key.L && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && !IsGuest)
+        if (e.Key == Key.P && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        {
+            e.Handled = true;
+            if (!e.IsRepeat) ConcealAll();
+        }
+        else if (e.Key == Key.L && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && !IsGuest)
         {
             e.Handled = true;
             LockAll();
@@ -139,6 +144,33 @@ public sealed partial class PrivacyWindow : Window
     {
         foreach (var window in app.Windows.OfType<PrivacyWindow>().ToArray()) window.Lock();
         _=Task.Run(service.Lock);
+    }
+
+    private async void ConcealAll()
+    {
+        // Clear all visible copies before waiting on the worker or disk.
+        var windows=app.Windows.OfType<PrivacyWindow>().ToArray();
+        foreach(var window in windows)
+        {
+            window.Lock();
+            window.guestLoad++;
+            window.guest=[];
+            window.page.Content=null;
+            window.shell.Visibility=Visibility.Hidden;
+        }
+        bool failed=false;
+        try { await Task.Run(service.Conceal); }
+        catch { failed=true; }
+        finally
+        {
+            foreach(var window in windows.Where(w=>!w.closed))
+            {
+                window.shell.Visibility=Visibility.Visible;
+                window.GuestHome();
+                if (failed) window.Notify("统计开关未能保存，请重试。");
+                else window.LoadGuest();
+            }
+        }
     }
 
     // Turn off taskbar and switcher previews while private content is on screen.

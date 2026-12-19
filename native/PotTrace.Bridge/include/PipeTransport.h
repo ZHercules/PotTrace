@@ -22,7 +22,34 @@ std::wstring sid(){HANDLE token=nullptr;if(!OpenProcessToken(GetCurrentProcess()
 using OpenStop=std::shared_ptr<void>;
 bool stopped(const OpenStop& signal){return signal && WaitForSingleObject(signal.get(),0)!=WAIT_TIMEOUT;}
 struct Out {long long seq;std::string json;RuleSnapshot rules;OpenStop stopSignal;};
+// Volatile advisory status only. Never enqueue, persist or use for access
+// decisions. The host independently verifies actual recording sessions.
+enum class Activity : LONG64 { Unknown, Idle, NotRecording, Open };
+class ActivitySignal {
+ OpenStop mapping;
+ LONG64* value=nullptr;
+ ULONGLONG last=0;
+ Activity previous=Activity::Unknown;
+public:
+ ~ActivitySignal(){if(value)UnmapViewOfFile(value);}
+ void report(const std::string& instance,Activity activity){
+  auto now=GetTickCount64();
+  if(previous==activity && now-last<250)return;
+  last=now;previous=activity;
+  if(!value){
+   auto name=L"Local\\PotTrace.Status."+wide(instance);
+   auto handle=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,8,name.c_str());
+   if(!handle)return;
+   if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(handle);return;}
+   mapping=OpenStop(handle,CloseHandle);
+   value=static_cast<LONG64*>(MapViewOfFile(handle,FILE_MAP_WRITE,0,0,8));
+   if(!value){mapping.reset();return;}
+  }
+  InterlockedExchange64(value,static_cast<LONG64>(now<<2)|static_cast<LONG64>(activity));
+ }
+};
 struct Transport {
+ ActivitySignal activity;
  std::atomic<bool> stop=false,suppressed=false;
  // Odd while a verified host is attached. A rapid reconnect must still
  // invalidate an in-memory preview of the previous connection.

@@ -56,10 +56,13 @@ public partial class App
         ShowHistory();
     }
 
-    private void ProtectedStatus(PrivacyService service)
+    internal string RecordingSummary(PrivacyService service)
     {
-        Status = service.CaptureStopped ? "统计已暂停" : service.RecordingCount > 0 ? "正在采集" :
-            IsMpv ? "等待 mpv 连接" : "等待 PotPlayer 连接";
+        if (!Settings.Enabled) return L.T("统计已关闭");
+        if (Settings.RecordingPaused || service.Paused || service.Concealed) return L.T("统计已暂停");
+        var recording=service.RecordingInstances();
+        return L.T(recording==null ? "状态待确认" :
+            Services.RecordingStatus.Summary(ConnectedPlayers,recording,service.CaptureStopped));
     }
 
     private void BindPrivacy(bool keepPaused)
@@ -76,7 +79,6 @@ public partial class App
             void Sync()
             {
                 Settings = Settings with { Enabled=true, RecordingPaused=paused, ExcludedDirectories=null };
-                ProtectedStatus(service);
             }
             if (Dispatcher.CheckAccess()) Sync();
             else Dispatcher.InvokeAsync(async () =>

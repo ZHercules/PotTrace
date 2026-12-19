@@ -125,6 +125,23 @@ int main(){try{
   check(!result.empty()&&result.front().at==uint64_t(1000+expected)&&result.front().position==expected,
         "delayed callback lost a verified opening or credited unobserved playback");
  }
+ for(int delay:{1800,1825,2000,3000,4050})for(bool missingFirst:{false,true}){
+  warm.reset();GraphTimeline clock;std::vector<uint64_t> opens;
+  for(int ms=0;ms<=6200;ms+=25){
+   auto p=ready(8,"D:/film.mp4",1000+ms,GraphState::Playing);p.confirmationRequired=true;
+   if(ms>=2000){
+    p.identityEpoch=2;p.witnessDuration=p.witnessStartDuration=14966;
+    if(!missingFirst||ms>=3000)p.witnessFirst=missingFirst?2500:1500;
+    if(ms>=2000+delay)p.witnessNext=missingFirst?3500:2500;
+   }
+   auto apply=[&]{for(auto& fact:warm.accept(p))for(auto& e:clock.apply(fact))
+    if(e.kind=="MediaOpened")opens.push_back(e.at);};
+   apply();
+   p.kind=GraphFactKind::Sample;p.position=ms;p.duration=14966;p.foregroundStart=ms==0;
+   apply();
+  }
+  check(opens.size()==1&&opens.front()==(delay>4000?3000:1000),"split Time delivery lost verified start or exceeded deadline");
+ }
  for(auto barrier:{"opening","policy","jump","missing","discontinuity"}){
   warm.reset();
   for(int ms=0;ms<=2500;ms+=25){

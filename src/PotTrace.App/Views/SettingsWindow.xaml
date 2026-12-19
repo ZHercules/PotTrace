@@ -1,25 +1,18 @@
 <Window x:Class="PotTrace.App.Views.SettingsWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:loc="clr-namespace:PotTrace.Localization" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="{loc:Tr 'PotTrace · 设置'}" Width="520" Height="660" MinWidth="420" MinHeight="420" WindowStartupLocation="CenterOwner"
+ Title="{loc:Tr '播放采集'}" Width="520" Height="510" MinWidth="420" MinHeight="420" WindowStartupLocation="CenterOwner"
  Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}" FontFamily="Microsoft YaHei UI">
  <DockPanel Margin="16">
-  <TextBlock DockPanel.Dock="Top" Text="{loc:Tr '统计设置'}" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,12"/>
+  <TextBlock DockPanel.Dock="Top" Text="{loc:Tr '播放采集'}" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,12"/>
   <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
    <Button DockPanel.Dock="Right" Content="{loc:Tr '保存设置'}" Click="SaveClick"/>
    <TextBlock Text="{loc:Tr '播放记录仅保存在本机。'}" Foreground="{DynamicResource MutedBrush}"/>
   </DockPanel>
   <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
-   <Button Content="{loc:Tr '管理记录…'}" Click="ManageClick" HorizontalAlignment="Left" Margin="0,0,0,10"/>
    <Border Style="{StaticResource Surface}"><StackPanel>
     <TextBlock Text="{loc:Tr '播放采集'}" Style="{StaticResource SectionTitle}"/>
     <CheckBox x:Name="CaptureEnabled" Content="{loc:Tr '启用播放统计'}" Margin="0,10,0,6"/>
     <TextBlock Text="{loc:Tr '采集模式'}"/><ComboBox x:Name="Mode" AutomationProperties.Name="{loc:Tr '采集模式'}" Margin="0,4"><ComboBoxItem Content="{loc:Tr '精简 · 次数、实际播放时长'}"/><ComboBoxItem Content="{loc:Tr '详细 · 同时保存片段与时间轴'}"/></ComboBox>
     <TextBlock Text="{loc:Tr '从下一次观看会话生效。切换主窗口视图不会改变采集模式。'}" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}"/>
-   </StackPanel></Border>
-   <Border Style="{StaticResource Surface}" Margin="0,8"><StackPanel>
-    <TextBlock Text="{loc:Tr '外观与快捷键'}" Style="{StaticResource SectionTitle}"/>
-    <TextBlock Text="{loc:Tr '界面主题'}" Margin="0,8,0,0"/><ComboBox x:Name="Theme" AutomationProperties.Name="{loc:Tr '界面主题'}" Margin="0,4"><ComboBoxItem Content="{loc:Tr '深色'}"/><ComboBoxItem Content="{loc:Tr '浅色'}"/></ComboBox>
-    <TextBlock Text="{loc:Tr '打开统计的全局快捷键'}" Margin="0,6,0,0"/><TextBox x:Name="Shortcut" AutomationProperties.Name="{loc:Tr '全局快捷键'}" Margin="0,4"/>
-    <TextBlock x:Name="ShortcutStatus" Foreground="{DynamicResource MutedBrush}"/>
    </StackPanel></Border>
    <Border Style="{StaticResource Surface}"><StackPanel>
     <TextBlock Text="{loc:Tr '排除目录'}" Style="{StaticResource SectionTitle}"/>

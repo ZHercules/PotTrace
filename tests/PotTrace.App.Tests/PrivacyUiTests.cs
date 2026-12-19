@@ -6,6 +6,31 @@ namespace PotTrace.App.Tests;
 
 public sealed class PrivacyUiTests
 {
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern long GetTickCount64();
+
+    [Fact]
+    public void AnonymousStatusExcludesIdleAndExpiresStaleReports()
+    {
+        var active=Guid.NewGuid();
+        var second=Guid.NewGuid();
+        var now=GetTickCount64();
+        using var map=System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(
+            @"Local\PotTrace.Status."+second.ToString("D").ToUpperInvariant(),8);
+        using var view=map.CreateViewAccessor();
+        string State(int code,long age=0)
+        {
+            view.Write(0,((now-age)<<2)| (uint)code);
+            return Services.RecordingStatus.Summary([active,second],[active],false);
+        }
+        Assert.Equal("记录中",State(1));
+        Assert.Equal("部分窗口记录中",State(2));
+        Assert.Equal("状态待确认",State(2,4000));
+        Assert.Equal("状态待确认",State(3));
+        Assert.Equal("未记录",Services.RecordingStatus.Summary([second],[],true));
+        Assert.Equal("等待播放",Services.RecordingStatus.Summary([],[],false));
+    }
+
     [Theory]
     [InlineData(2999, false)]
     [InlineData(3000, true)]
@@ -105,7 +130,11 @@ public sealed class PrivacyUiTests
         running = running with { Session = running.Session with { EndedUtc = null } };
         PrivacyHistory[] history = [History(12), History(14), History(10, explicitlyPrivate: true), running];
         var draft = new PrivacySelection(history, true);
+        Assert.Equal((2,(bool?)false),draft.BulkState(history));
+        draft.Set(history[0],true);
+        Assert.Equal((2,(bool?)null),draft.BulkState(history));
         foreach (var row in history) draft.Set(row, true, true);
+        Assert.Equal((2,(bool?)true),draft.BulkState(history));
         Assert.Equal(2, draft.Count);
         Assert.True(draft.Hidden);
         Assert.True(draft.RequiresPreview);

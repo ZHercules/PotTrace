@@ -24,6 +24,9 @@ public partial class MainWindow:Window
     private string? requestedMovie;
     private bool preserveSelection;
     private bool libraryDialogOpen;
+    private Border? listPanel;
+    private Action? backFromPanel;
+    private IInputElement? previousFocus;
     private Guid? currentSource;
     private string? currentName;
     private long currentNameRequest;
@@ -40,8 +43,14 @@ public partial class MainWindow:Window
         UpdateLanguageMenu();
         ShowProduct();
         PrivacyWindow.AttachEntry(this,ProductBadge,
-            ()=>!libraryDialogOpen && host.Privacy==null && Movies.ContextMenu?.IsOpen!=true,
+            ()=>listPanel==null && !libraryDialogOpen && host.Privacy==null && Movies.ContextMenu?.IsOpen!=true,
             ()=>PrivacyWindow.Setup(this,host));
+        PreviewKeyDown+=(_,e)=>
+        {
+            if(e.Key!=Key.Escape || backFromPanel==null || Keyboard.FocusedElement is System.Windows.Controls.ComboBox {IsDropDownOpen:true})return;
+            e.Handled=true;
+            backFromPanel();
+        };
         Overview.SegmentSelected += ShowSegment;
         Overview.SetModes(host.Settings.CompactClock, host.Settings.CompactHeat);
         Overview.ModesChanged += async (clock,heat) => await Run(() => host.SaveChartModesAsync(clock,heat));
@@ -49,7 +58,7 @@ public partial class MainWindow:Window
         var statusTimer=new DispatcherTimer(TimeSpan.FromSeconds(1),DispatcherPriority.Background,(_,_)=>UpdateStatus(),Dispatcher);statusTimer.Start();
         bool hadPlayer=false;
         var refreshTimer=new DispatcherTimer(TimeSpan.FromSeconds(5),DispatcherPriority.Background,async (_,_)=>{
-            if(!IsVisible || refreshing || Overview.IsBuilding || libraryDialogOpen || Movies.SelectedItems.Count>1 || Movies.ContextMenu?.IsOpen==true)return;
+            if(!IsVisible || refreshing || Overview.IsBuilding || listPanel!=null || libraryDialogOpen || Movies.SelectedItems.Count>1 || Movies.ContextMenu?.IsOpen==true)return;
             bool active=host.PlayerCount>0;
             if(active || hadPlayer)await Run(RefreshAsync);
             hadPlayer=active;
@@ -292,8 +301,37 @@ public partial class MainWindow:Window
         });
     }
 
-    internal async Task<bool?> ManageListAsync(Window owner)
+    private void Panel(UIElement contents,double width,IInputElement focus,Action back)
     {
+        if(listPanel!=null) Shell.Children.Remove(listPanel);
+        else previousFocus=Keyboard.FocusedElement;
+        HistoryPage.IsEnabled=false;
+        backFromPanel=back;
+        listPanel=PrivacyWindow.Shade(contents,width,focus);
+        Shell.Children.Add(listPanel);
+    }
+
+    private void ClosePanel()
+    {
+        if(listPanel==null)return;
+        Shell.Children.Remove(listPanel);
+        listPanel=null;
+        backFromPanel=null;
+        HistoryPage.IsEnabled=true;
+        if(previousFocus is UIElement { IsVisible:true } control)control.Focus();
+        previousFocus=null;
+        UpdateStatus();
+    }
+
+    private void ShowSettings(bool focusManager=false)
+    {
+        var settings=PrivacyWindow.SettingsContents(host,()=>_=Run(ManageListAsync),ClosePanel,focusManager,out var focus);
+        Panel(settings,485,focus,ClosePanel);
+    }
+
+    private async Task ManageListAsync()
+    {
+        var source=listPanel;
         async Task<PrivacyMovie[]> Rows(PrivacyLayout choice)
         {
             var scope=filter with {Sort=choice.Sort,Descending=choice.Descending,Limit=5000,Offset=0};
@@ -301,7 +339,7 @@ public partial class MainWindow:Window
             do
             {
                 var batch=await Task.Run(()=>repository.GetMoviesAsync(scope,default));
-                if(!owner.IsVisible)return [];
+                if(!IsVisible || listPanel!=source)return [];
                 rows.AddRange(batch.Select(x=>new PrivacyMovie(x.MovieKey,x.FileName,checked((int)x.OpenCount),
                     x.PlayedMs,x.LastOpened.LocalDateTime)));
                 if(batch.Count<scope.Limit)break;
@@ -310,22 +348,32 @@ public partial class MainWindow:Window
             return rows.ToArray();
         }
         var items=await Rows(layout);
-        if(!owner.IsVisible)return null;
-        string? key=null;
-        var result=PrivacyWindow.ShowManager(owner,items,layout,(choice,id)=>{layout=choice;key=id;});
-        if(result!=true)return result;
-        var sorted=await Rows(layout);
-        if(!owner.IsVisible)return null;
-        page=Math.Max(0,Array.FindIndex(sorted,x=>x.Key==key))/100;
-        requestedMovie=key;
-        Movies.RowHeight=layout.Compact?29:37;
-        Movies.Columns[1].Visibility=layout.Count?Visibility.Visible:Visibility.Collapsed;
-        Movies.Columns[2].Visibility=layout.Played?Visibility.Visible:Visibility.Collapsed;
-        Movies.Columns[3].Visibility=layout.Last?Visibility.Visible:Visibility.Collapsed;
-        await RefreshAsync();
-        return result;
+        if(!IsVisible || listPanel!=source)return;
+        async Task Apply(PrivacyLayout choice,string? key)
+        {
+            var sorted=await Rows(choice);
+            if(!IsVisible || listPanel!=source)return;
+            layout=choice;
+            page=Math.Max(0,Array.FindIndex(sorted,x=>x.Key==key))/100;
+            requestedMovie=key;
+            Movies.RowHeight=layout.Compact?29:37;
+            Movies.Columns[1].Visibility=layout.Count?Visibility.Visible:Visibility.Collapsed;
+            Movies.Columns[2].Visibility=layout.Played?Visibility.Visible:Visibility.Collapsed;
+            Movies.Columns[3].Visibility=layout.Last?Visibility.Visible:Visibility.Collapsed;
+            ClosePanel();
+            await RefreshAsync();
+        }
+        void Finish(bool? accepted)
+        {
+            if(accepted==false)ShowSettings(true);
+            else if(accepted==null)ClosePanel();
+        }
+        var contents=PrivacyWindow.ManagerContents(items,layout,(choice,key)=>_=Run(()=>Apply(choice,key)),Finish,out var search);
+        Panel(contents,690,search,()=>Finish(false));
+        source=listPanel;
     }
-    private void SettingsClick(object sender,RoutedEventArgs e){new SettingsWindow(host){Owner=this}.ShowDialog();UpdateStatus();}
+    private void SettingsClick(object sender,RoutedEventArgs e)=>ShowSettings();
+    private void CaptureClick(object sender,RoutedEventArgs e){new SettingsWindow(host){Owner=this}.ShowDialog();UpdateStatus();}
     private void RulesClick(object sender,RoutedEventArgs e)=>MessageBox.Show(this,L.T("当前影片停留严格超过 10 秒才计为一次打开；暂停只增加停留。\n累计时长为实际播放经过时间，重复观看重复累计。\n详细片段必须连续实际播放超过 5 秒，暂停、跳转、失联会截断；连续变速作为片段内事件记录。\n默认按完整文件名归并。可修改影片显示名称或管理来源；已验证的相同内容可汇总热度。\n采集模式从下一会话生效；旧精简记录没有明细。\n采样存在边界误差，不提供帧级精度。"),L.T("统计规则 · v1"));
     private async void ExportClick(object sender,RoutedEventArgs e)
     {

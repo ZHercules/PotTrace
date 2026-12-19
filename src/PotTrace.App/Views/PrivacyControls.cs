@@ -177,13 +177,14 @@ public sealed partial class PrivacyWindow
         return content;
     }
 
-    private static Border Shade(UIElement element, double width, IInputElement? focus)
+    internal static Border Shade(UIElement element, double width, IInputElement? focus)
     {
         var card = Card(Scroll(element), 23);
         card.MaxWidth = width;
         card.VerticalAlignment = VerticalAlignment.Center;
         card.Margin = new Thickness(16);
         var shade = new Border { Background = new SolidColorBrush(Color.FromArgb(64, 18, 24, 32)), Child = card };
+        System.Windows.Documents.TextElement.SetFontSize(shade,14);
         KeyboardNavigation.SetTabNavigation(shade, KeyboardNavigationMode.Cycle);
         if (focus != null) shade.Loaded += (_, _) => { if (shade.IsVisible) Keyboard.Focus(focus); };
         return shade;
