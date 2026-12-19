@@ -54,7 +54,8 @@ try
         var parent=mode is "folder" or "deny" or "originalFolder" ? folder : fixture;
         string media=Path.Combine(parent,mode+"_"+Guid.NewGuid().ToString("N")+".mp4");
         File.Copy(Path.Combine(fixture,mode=="soak"?"long.mp4":studio?"studio.mp4":"a.mp4"),media);
-        try { await Play(fixture,media,mode); }
+        long duration;
+        try { duration=await Play(fixture,media,mode); }
         finally
         {
             await Task.Delay(500);
@@ -97,6 +98,13 @@ try
             var played=mode=="soak" ? session.PlayedMs is >177000 and <181500 : session.PlayedMs is >12000 and <16500;
             Require(session.IsValid && played && session.EndedUtc!=null &&
                 session.EndReason is "Completed" or "MediaClosed" or "Stopped","Incomplete playback");
+            // One full traversal at 1x. Pause time must not affect the result.
+            if (mode is not ("resume" or "timeout"))
+            {
+                long error=session.PlayedMs-duration;
+                Console.WriteLine($"  player={duration} ms error={error:+0;-0;0} ms");
+                Require(Math.Abs(error)<=500,"Playback differs from PotPlayer by more than 500 ms");
+            }
             if (mode=="resume")
                 Require(session.Interruptions==1 && session.Quality?.Breaks is [var interruption] &&
                     (interruption.EndUtc-interruption.StartUtc)?.TotalMilliseconds>=3000 &&
@@ -112,6 +120,12 @@ try
                 "Detailed and short intervals do not account for all playback");
             if(mode=="cycles") Require(session.ShortPlayedMs==session.PlayedMs,"Short intervals were merged across pauses");
             else Require(details.Segments.Length>0,"Missing playback segments");
+            if(mode is "folder" or "outside" or "approve" or "soak")
+            {
+                long first=details.Segments.Min(s=>s.StartMs);
+                Console.WriteLine($"  first detailed position={first} ms");
+                Require(first is >=0 and <=500,"The first detailed segment missed the opening");
+            }
         }
         Console.WriteLine($"{mode} PASS   owner={count} guest={guest.Count} sealed={pending} bytes unlock={watch.ElapsedMilliseconds} ms");
     }
@@ -137,7 +151,7 @@ static void Require(bool valid,string reason)
     if (!valid) throw new InvalidDataException(reason);
 }
 
-static async Task Play(string fixture,string media,string mode)
+static async Task<long> Play(string fixture,string media,string mode)
 {
     var start=new ProcessStartInfo("python") { UseShellExecute=false,CreateNoWindow=true,
         WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true };
@@ -147,7 +161,11 @@ static async Task Play(string fixture,string media,string mode)
     var output=proc.StandardOutput.ReadToEndAsync();
     var errors=proc.StandardError.ReadToEndAsync();
     await proc.WaitForExitAsync();
-    Console.Write(await output);
+    string report=await output;
+    Console.Write(report);
     Console.Error.Write(await errors);
     Require(proc.ExitCode==0,"Live playback failed");
+    const string prefix="duration_ms=";
+    string value=report.Split('\n').Single(line=>line.StartsWith(prefix,StringComparison.Ordinal));
+    return long.Parse(value.AsSpan(prefix.Length),System.Globalization.CultureInfo.InvariantCulture);
 }

@@ -18,6 +18,8 @@
 
 ```powershell
 ./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -MatchRegisteredPlayer -DelayConfirmationMs 1200 -Scenario folder,locked,deny,outside
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -DelayConfirmationMs 5000 -Scenario folder,locked
 ./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -MatchRegisteredPlayer -Scenario delayed,timeout,cycles,approve
 ./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -Scenario resume,soak
 ./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $studioFullDir -Scenario beauty,original,originalFolder
@@ -28,6 +30,10 @@
 默认场景依次覆盖上锁期间暂停和恢复、正常结束后只公开别名和次数、全局停记、中文目录内仅本人记录、目录内禁记及目录外恢复。每次解锁前先检查访客结果和统计目录中是否含有本次合成片名的明文，再核对本人的会话、片段和中断。可在 `-Scenario` 中重复 `locked` 进行多次启动验证。测试不检查播放器自己的播放列表、Windows 最近文件、真实影片或鼠标验证入口。
 
 `-MatchRegisteredPlayer` 只读取当前用户的播放器登记路径和渲染器配置，核对启动器和核心库的 SHA-256、无相邻 INI 和 DWORD 类型的 `VideoRen2=15`。实播使用新建的独立 INI，不会把日用用户配置复制给测试播放器。
+
+`-DelayConfirmationMs` 默认为 0，使用原有回调。正值只改动一次性播放器副本中的统计脚本，等首次达到指定媒体位置的真实进度回调到达后再发送打开、开始及进度。在此之前，脚本不转发暂停和恢复。播放器、DirectShow 实际采样及数据库写入均按正常时钟运行。参数表示最早允许报告的媒体位置，实际送达时间可能更晚。
+
+对正常完整播放的每条记录，检查实播毫秒数与 PotPlayer 报告片长的绝对差不超过 500 毫秒。对 `folder`、`outside`、`approve` 和 `soak` 还检查首个详细片段起点不晚于 500 毫秒。暂停时间单独核对。刻意制造中断的 `resume` 和 `timeout` 保留各自的缺口检查，停记场景检查没有新增记录。
 
 | 场景 | 操作与预期 |
 | --- | --- |

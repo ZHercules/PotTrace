@@ -36,7 +36,7 @@ public:
   if(kind=="Start"&&duration>0)startDuration=duration;
   if(kind=="Time"&&duration>0&&position>=0&&position<=duration){
    if(first<0){first=position;total=duration;}
-   else if(next<0&&duration==total&&position>first)next=position;
+   else if(next<0&&duration==total&&position-first>=250)next=position;
   }
  }
  Proof observation(std::string_view source,uint64_t begin){

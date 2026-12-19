@@ -156,6 +156,33 @@ int main(){int failures=0;
   fact.opening=93;fact.binding=2;graphCallback(s,fact,utc());
   check(!s.path.empty()&&!s.outgoing.empty(),"fresh open did not resume");
  });
+ test("Approved source retains a burst of named startup observations",[]{
+  privacy_fixture::Fixture f;f.protect(1,{{13,f.hidden}});
+  State s;s.graphMode=s.collectorMode=s.confirmCallbackPath=true;s.policyFile=f.policy;
+  struct Restore {State* previous=state;~Restore(){state=previous;}} restore;
+  state=&s;updateCapture(s);s.item.enable(true);
+  auto path=utf8(f.blocked.native());
+  auto send=[&](const std::string& fields){
+   auto line=fields+"\t"+path;
+   PotTrace_Enqueue(reinterpret_cast<const uint8_t*>(line.data()),uint32_t(line.size()));
+  };
+  auto burst=[&]{
+   send("Open\t-1\t-1");send("Start\t14966\t-1");send("Time\t14966\t375");
+  };
+  auto other=utf8(f.ordinary.native());
+  check(PotTrace_AllowSource(other.data(),uint32_t(other.size()),1,2)>0,"other source refused");
+  burst();
+  check(!s.item.current(GetTickCount64()+1),"another graph authorized this callback");
+  check(PotTrace_AllowSource(path.data(),uint32_t(path.size()),1,1)>0,"directory approval failed");
+  burst();resolveCurrent(s);
+  send("Time\t14966\t400");send("Time\t14966\t1375");
+  auto proof=s.item.observation(path,GetTickCount64()+1);
+  check(proof.epoch&&proof.first==375&&proof.next==1375&&proof.startDuration==14966,"startup witnesses lost during directory resolution");
+  check(!s.surface.view->current&&s.current.restrictions.lock,"approval lost Studio or lock restrictions");
+  f.protect(2,{{11,f.hidden}});f.update(2);updateCapture(s);s.item.enable(true);
+  burst();resolveCurrent(s);
+  check(!s.item.current(GetTickCount64()+1),"revoked approval authorized a callback");
+ });
  test("Directory decisions precede graph queue and never expose the lock target",[]{
   privacy_fixture::Fixture f;f.protect(1,{{11,f.hidden}});
   State s;s.graphMode=s.collectorMode=s.confirmCallbackPath=true;s.policyFile=f.policy;

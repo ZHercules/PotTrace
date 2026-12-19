@@ -3,6 +3,7 @@
 #include "PlaybackWarmup.h"
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 using namespace pottrace;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
 GraphFact ready(uint64_t binding,std::string path,uint64_t at,GraphState state=GraphState::Paused){
@@ -79,6 +80,67 @@ int main(){try{
    recoveredStart=warm.accept(p);
   }
   check(recoveredStart.front().at==(playerRunning?1000:1150),"unverified or omitted foreground opening observation");
+ }
+ for(int shift:{-8,0,600}){
+  warm.reset();
+  std::vector<GraphFact> trace;
+  for(int ms=0;ms<=5100;ms+=25){
+   auto state=ms>=2000&&ms<4000?GraphState::Paused:GraphState::Playing;
+   auto p=ready(8,"D:/film.mp4",1000+ms,state);p.opening=42;p.generation=ms<2000?7:ms<4000?9:11;
+   p.confirmationRequired=true;p.foregroundStart=ms==0;
+   if(ms>=1875){p.identityEpoch=2;p.witnessFirst=1489;p.witnessDuration=p.witnessStartDuration=14966;}
+   if(ms==5100)p.witnessNext=2976;
+   auto append=[&]{auto events=warm.accept(p);trace.insert(trace.end(),events.begin(),events.end());};
+   append();
+   p.kind=GraphFactKind::Sample;p.duration=14966;p.position=ms<2000?ms:ms<4000?2000:ms-2000+shift;
+   append();
+  }
+  if(shift==600){
+   check(trace.empty()||std::none_of(trace.begin(),trace.end(),[](auto& e){return e.identityEpoch&&e.at<2875;}),
+         "seek during pause credited earlier playback");
+   continue;
+  }
+  GraphTimeline timeline;std::vector<GraphTransition> boundaries;
+  for(auto& fact:trace)for(auto& e:timeline.apply(fact)){
+   if(e.kind=="MediaOpened"||e.kind=="Paused"||e.kind=="Resumed")boundaries.push_back(e);
+  }
+  check(boundaries.size()==3&&boundaries[0].at==1000&&boundaries[1].at==3000&&boundaries[2].at==5000,
+        "early pause expired the opening or lost pause boundaries");
+ }
+ for(int first:{375,1375,5375})for(bool foreground:{false,true})for(bool started:{false,true}){
+  warm.reset();
+  std::vector<GraphFact> result;
+  for(int ms=0;ms<=first+1400;ms+=25){
+   auto p=ready(8,"D:/film.mp4",1000+ms,GraphState::Playing);p.kind=GraphFactKind::Sample;
+   p.confirmationRequired=true;p.duration=14966;p.position=ms;p.foregroundStart=foreground&&ms==0;
+   p.positionDiscontinuity=ms==0;
+   if(ms>=first+400){
+    p.identityEpoch=2;p.witnessFirst=first;p.witnessDuration=14966;
+    if(started)p.witnessStartDuration=14966;
+    if(ms==first+1400)p.witnessNext=first+1000;
+   }
+   result=warm.accept(p);
+  }
+  auto expected=foreground&&started?0:first;
+  check(!result.empty()&&result.front().at==uint64_t(1000+expected)&&result.front().position==expected,
+        "delayed callback lost a verified opening or credited unobserved playback");
+ }
+ for(auto barrier:{"opening","policy","jump","missing","discontinuity"}){
+  warm.reset();
+  for(int ms=0;ms<=2500;ms+=25){
+   auto p=ready(8,"D:/film.mp4",1000+ms,GraphState::Playing);p.kind=GraphFactKind::Sample;
+   p.confirmationRequired=true;p.duration=14966;p.position=ms;p.foregroundStart=ms==0;
+   auto reason=std::string_view(barrier);
+   p.opening=reason=="opening"&&ms>=500?2:1;
+   p.policyEpoch=reason=="policy"&&ms>=500?2:1;
+   if(reason=="jump"&&ms==500)p.position=2000;
+   if(reason=="missing"&&ms>=500&&ms<700)continue;
+   p.positionDiscontinuity=reason=="discontinuity"&&ms==500;
+   if(ms>=1500){p.identityEpoch=2;p.witnessFirst=1375;p.witnessDuration=p.witnessStartDuration=14966;}
+   if(ms==2500)p.witnessNext=2375;
+   auto events=warm.accept(p);
+   check(events.empty()||events.front().at>=1500,"startup crossed a break in the evidence");
+  }
  }
  GraphTimeline t;
  check(t.apply(ready(1,"C:/not-ready.mp4",90,GraphState::Stopped)).empty(),"stopped connected renderer must not admit a movie");

@@ -54,7 +54,7 @@ struct State : Transport {
  CurrentOpen current;
  // A worker resolves each source outside the fence. A packet must match its
  // approved binding and name before it can enter the warmup queue.
- struct Approval {uint64_t binding=0;std::string source;bool lock=false;};
+ struct Approval {uint64_t binding=0;std::string source;DirectoryDecision decision;RuleSnapshot rules;};
  std::mutex approvalGate;
  std::array<Approval,4> approvals{};
  std::atomic<uint64_t> policySince{0};
@@ -134,6 +134,19 @@ bool currentCallback(State& s,std::string_view kind,std::string_view path,RuleSn
  if(c.resolved&&!c.approved.empty()&&path!=c.approved){
   c.approved.clear();c.resolved=c.studioReady=false;
  }
+ // The graph worker can finish the directory check before PotPlayer
+ // dispatches Open, Start and Time together. Reuse only its exact verdict
+ // without waiting for I/O or retaining any unapproved position.
+ if(!c.resolved && s.confirmCallbackPath && rules->capture() && !s.suppressed &&
+    !path.empty() && (c.pending.empty()||c.pending==path)){
+  std::unique_lock approval(s.approvalGate,std::try_to_lock);
+  if(approval)for(const auto& a:s.approvals){
+   if(!a.binding||a.rules!=rules||a.source!=path)continue;
+   c.restrictions.tighten(a.decision);
+   c.approved=path;c.pending.clear();c.resolved=true;
+   break;
+  }
+ }
  if(!c.resolved && c.pending.empty()){
   if(path.empty()){c.restrictions=DirectoryDecision::uncertain();c.resolved=true;}
   else c.pending=path;
@@ -151,7 +164,7 @@ void resolveCurrent(State& s){
   lock.unlock();
   auto decision=s.rules->decide(candidate);
   lock.lock();
-  if(!c.open||c.generation!=generation)return;
+  if(!c.open||c.generation!=generation||c.resolved)return;
   c.pending.clear();c.restrictions.tighten(decision);c.resolved=true;
   if(!c.restrictions.block&&s.rules->capture()&&!s.pluginDisabled&&!s.suppressed){
    c.approved=candidate;
@@ -430,7 +443,7 @@ extern "C" __declspec(dllexport) int32_t PotTrace_AllowSource(const char* path,u
  auto slot=std::find_if(slots.begin(),slots.end(),[&](const auto& a){return a.binding==binding;});
  if(decision.block){if(slot!=slots.end())*slot={};return 0;}
  if(slot==slots.end())slot=std::min_element(slots.begin(),slots.end(),[](const auto& a,const auto& b){return a.binding<b.binding;});
- *slot={binding,std::string(path,length),decision.lock};
+ *slot={binding,std::string(path,length),decision,permit};
  return 1;
 }catch(...){return -1;}
 extern "C" __declspec(dllexport) int32_t PotTrace_RetireGraph(uint64_t binding,uint64_t at){
@@ -457,9 +470,9 @@ extern "C" __declspec(dllexport) int32_t PotTrace_Graph(const PotTraceGraphPacke
    if(!lock||p->published.load()!=permit)return 2;
    const auto& slots=p->approvals;
    auto approved=std::find_if(slots.begin(),slots.end(),[&](const auto& a){return a.binding==packet->binding&&
-     a.binding && (!packet->pathLength || a.source==std::string_view(packet->path,packet->pathLength));});
+     a.binding && a.rules==permit && (!packet->pathLength || a.source==std::string_view(packet->path,packet->pathLength));});
    if(approved==slots.end())return 2;
-   f.privacyLock=approved->lock;
+   f.privacyLock=approved->decision.lock;
   }
   if(packet->pathLength)f.path.assign(packet->path,packet->pathLength);
   if(corroborate){

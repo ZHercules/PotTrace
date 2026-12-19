@@ -162,6 +162,7 @@ def play(folder, media, mode):
         expected = 180000 if mode == "soak" else 15000
         if abs(duration - expected) > 100:
             raise RuntimeError(f"Unexpected clip length {duration}")
+        print(f"duration_ms={duration}", flush=True)
         time.sleep(2)
         modules = {Path(m.path) for m in psutil.Process(proc.pid).memory_maps()}
         loaded = [name for name in ("PotTrace.Collector.ax", "PotTrace.Bridge.dll") if plugin / name in modules]

@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$PlayerDirectory,
     [Parameter(Mandatory)][string]$Package,
     [switch]$MatchRegisteredPlayer,
+    [ValidateRange(0,10000)][int]$DelayConfirmationMs=0,
     [ValidateSet('locked','approve','disabled','folder','deny','outside','resume','soak','beauty','original','originalFolder','cycles','delayed','timeout')]
     [string[]]$Scenario=@('locked','approve','disabled','folder','deny','outside')
 )
@@ -57,6 +58,36 @@ try {
     $component=if($studio){'Beauty'}else{'Core'}
     & "$bundle\Install.ps1" -PotPlayerPath $player -InstallRoot "$case\Programs" -DataRoot $data -Components $component -ConfigureEnvironment
     $bridge="$player\Extension\Playback\Statistics\pottrace-bridge.ini"
+    if($DelayConfirmationMs){
+        # In this disposable copy only, deliver the opening burst on a real
+        # Time callback. Leave DirectShow, player clocks and positions intact.
+        $scriptPath="$player\Extension\Playback\Statistics\PlaybackStatistics - PotTrace.as"
+        $src=[IO.File]::ReadAllText($scriptPath)
+        $start=$src.IndexOf('void PlaybackOpen(')
+        $end=$src.IndexOf('void PlaybackComplete(')
+        if($start -lt 0 -or $end -le $start){throw 'Unexpected player script'}
+        $delayed=@'
+int pendingDuration = -1;
+bool pendingOpen = false;
+void PlaybackOpen(const string &in path) { pendingOpen = true; pendingDuration = -1; }
+void PlaybackStart(const string &in path,int duration) { pendingDuration = duration; }
+void PlaybackTime(const string &in path,int duration,int position)
+{
+    if (pendingOpen) {
+        if (position < DELAY_MS || pendingDuration <= 0) return;
+        pendingOpen = false;
+        Send("Open",path);
+        Send("Start",path,pendingDuration);
+    }
+    Send("Time",path,duration,position);
+}
+void PlaybackPause(const string &in path) { if (!pendingOpen) Send("Pause",path); }
+void PlaybackResume(const string &in path) { if (!pendingOpen) Send("Resume",path); }
+'@
+        $delayed=$delayed.Replace('DELAY_MS',[string]$DelayConfirmationMs)
+        [IO.File]::WriteAllText($scriptPath,$src.Substring(0,$start)+$delayed+[Environment]::NewLine+$src.Substring($end))
+        Write-Output "Test copy defers startup callbacks until a reported position of at least $DelayConfirmationMs ms."
+    }
     $channel='test'+[guid]::NewGuid().ToString('N')
     [IO.File]::WriteAllText($bridge,[IO.File]::ReadAllText($bridge).Replace('Channel=main',"Channel=$channel"),[Text.Encoding]::Unicode)
     $ffmpeg=python -c "import site; site.addsitedir('.tools/python'); import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
