@@ -99,12 +99,11 @@ internal sealed class VaultInbox(string folder,VaultIdentity id)
         return next;
     }
 
-    internal void Read(VaultBinding state,VaultOwner? owner=null,Action<byte[],VaultPosition>? consume=null,
-        Action<VaultPosition>? committed=null) =>
-        Read(state.Head,state.Tail,owner?.Recipient,consume,committed);
+    internal void Read(VaultBinding state,VaultOwner? owner=null,Action<byte[],VaultPosition>? consume=null) =>
+        Read(state.Head,state.Tail,owner?.Recipient,consume);
 
     private void Read(VaultPosition cursor,VaultPosition tail,KeyPair? recipient,
-        Action<byte[],VaultPosition>? consume,Action<VaultPosition>? committed)
+        Action<byte[],VaultPosition>? consume)
     {
         VaultFiles.Regular(folder);
         while(cursor.Sequence < tail.Sequence)
@@ -141,7 +140,6 @@ internal sealed class VaultInbox(string folder,VaultIdentity id)
                     finally { CryptographicOperations.ZeroMemory(payload); }
                 }
                 finally { CryptographicOperations.ZeroMemory(inner); }
-                committed?.Invoke(cursor);
             }
         }
     }
@@ -172,7 +170,7 @@ internal sealed class VaultInbox(string folder,VaultIdentity id)
             if(length>VolumeBytes+MaxBatch+SignatureSize+HeaderSize*2+BoxOverhead ||
                 (tail.Volume==cursor.Volume ? tail.Offset!=length : length<VolumeBytes || tail.Offset!=0))
                 throw new InvalidDataException("Incomplete sealed volume.");
-            Read(cursor,tail,recipient,(bytes,_)=>consume(bytes),null);
+            Read(cursor,tail,recipient,(bytes,_)=>consume(bytes));
             verifiedVolume();
             remaining-=2;
             if(remaining<0 || remaining>0 && tail.Volume==cursor.Volume)

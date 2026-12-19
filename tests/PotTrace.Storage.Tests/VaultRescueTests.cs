@@ -47,7 +47,44 @@ public sealed class VaultRescueTests : IDisposable
     {
         using var owner=vault.Unlock(Password);
         var archive=new PrivacyArchive(owner.Database,policy.Revision);
-        vault.Drain(owner,archive.Import);
+        vault.Drain(owner,archive);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(128)]
+    public async Task InvalidUpdateRollsBackItsWholeImportGroupAndBothCursors(int committed)
+    {
+        var vault=await Create();
+        for(int i=0;i<=committed;i++) vault.Append(Batch(Session()));
+        vault.Append("{"u8.ToArray());
+        Assert.Throws<JsonException>(()=>Archive(vault));
+        Assert.Equal(committed,VaultFiles.Load(Data).Head.Sequence);
+        using var owner=vault.Unlock(Password);
+        using var connection=owner.Database.Open();
+        Assert.Equal(committed,VaultInbox.ArchiveHead(connection).Sequence);
+        using var query=Database.Command(connection,null,"SELECT COUNT(*) FROM Imported");
+        Assert.Equal((long)committed,query.ExecuteScalar());
+        using var sessions=Database.Command(connection,null,"SELECT COUNT(*) FROM Session");
+        Assert.Equal((long)committed,sessions.ExecuteScalar());
+    }
+
+    [Fact]
+    public async Task MultipleImportGroupsCommitEachSessionOnceAcrossRestart()
+    {
+        var vault=await Create();
+        for(int i=0;i<135;i++) vault.Append(Batch(Session()));
+        Archive(vault);
+        vault=PrivacyVault.Open(Data);
+        Archive(vault);
+        using var owner=vault.Unlock(Password);
+        using var connection=owner.Database.Open();
+        var state=VaultFiles.Load(Data);
+        Assert.Equal(135,state.Head.Sequence);
+        Assert.Equal(state.Head.Sequence,VaultInbox.ArchiveHead(connection).Sequence);
+        using var query=Database.Command(connection,null,"SELECT COUNT(*) FROM Session");
+        Assert.Equal(135L,query.ExecuteScalar());
+        Assert.Empty(Directory.GetFiles(Data,"*.sealed",SearchOption.AllDirectories));
     }
 
     [Theory]

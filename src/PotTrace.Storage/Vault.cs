@@ -185,9 +185,42 @@ public sealed partial class PrivacyVault
         Save(state with { Tail=next });
     }
 
-    public void Drain(VaultOwner owner,Action<byte[]> import) => Drain(owner,(bytes,_)=>import(bytes));
+    public void Drain(VaultOwner owner,Action<byte[]> import) =>
+        DrainCore(owner,(bytes,_,_)=>{ import(bytes); return true; });
 
-    internal void Drain(VaultOwner owner,Action<byte[],VaultPosition> import)
+    internal void Drain(VaultOwner owner,PrivacyArchive archive)
+    {
+        // Stream verified observations into bounded transactions. The database
+        // cursor commits alongside its rows, then the binding can advance.
+        SqliteConnection? connection=null;
+        SqliteTransaction? transaction=null;
+        int count=0, size=0;
+        try
+        {
+            DrainCore(owner,(bytes,cursor,last)=>
+            {
+                connection ??= owner.Database.Open();
+                transaction ??= connection.BeginTransaction();
+                archive.Import(connection,transaction,bytes);
+                size+=bytes.Length;
+                count++;
+                if(!last && count<128 && size<1024*1024 && cursor.Offset!=0) return false;
+                VaultInbox.MarkArchive(connection,transaction,cursor);
+                transaction.Commit();
+                transaction.Dispose();
+                transaction=null;
+                count=size=0;
+                return true;
+            });
+        }
+        finally
+        {
+            transaction?.Dispose();
+            connection?.Dispose();
+        }
+    }
+
+    private void DrainCore(VaultOwner owner,Func<byte[],VaultPosition,bool,bool> import)
     {
         RequireOwner(owner);
         var initial=state;
@@ -195,14 +228,16 @@ public sealed partial class PrivacyVault
         var inbox=Inbox;
         VaultPosition ArchivePosition(VaultPosition cursor) =>
             cursor.Sequence==initial.Tail.Sequence && cursor.Offset>0 ? cursor.NextVolume() : cursor;
-        inbox.Read(initial,owner,(bytes,cursor)=>import(bytes,ArchivePosition(cursor)),position =>
+        inbox.Read(initial,owner,(bytes,position)=>
         {
+            if(owner.Closed) throw new ObjectDisposedException(nameof(VaultOwner));
+            var cursor=ArchivePosition(position);
+            if(!import(bytes,cursor,position.Sequence==initial.Tail.Sequence)) return;
             if(owner.Closed) throw new ObjectDisposedException(nameof(VaultOwner));
             // Retire a partially filled volume once the snapshot is fully archived.
             if(position.Sequence==initial.Tail.Sequence && position.Offset>0)
             {
-                var next=ArchivePosition(position);
-                Save(state with { Head=next,Tail=next });
+                Save(state with { Head=cursor,Tail=cursor });
             }
             else Save(state with { Head=position });
         });

@@ -62,16 +62,13 @@ internal sealed class PrivacyArchive(Database db, Guid revision)
         cmd.ExecuteNonQuery();
     }
 
-    internal void Import(byte[] plaintext,VaultPosition position)
+    internal void Import(SqliteConnection c, SqliteTransaction tx, byte[] plaintext)
     {
         var batch = JsonSerializer.Deserialize<SealedUpdate>(plaintext) ?? throw new InvalidDataException();
-        using var c = db.Open();
-        using var tx = c.BeginTransaction();
         using var check = Database.Command(c,tx,"INSERT OR IGNORE INTO Imported VALUES($id,$digest)",
             ("$id",batch.Id.ToString()),("$digest",SHA256.HashData(plaintext)));
         int added=check.ExecuteNonQuery();
-        VaultInbox.MarkArchive(c,tx,position);
-        if (added == 0) { tx.Commit(); return; }
+        if (added == 0) return;
         IngestionWriter.Persist(c,tx,batch.Update);
         foreach(var row in batch.Update.Sessions)
         {
@@ -87,7 +84,6 @@ internal sealed class PrivacyArchive(Database db, Guid revision)
             var entry = batch.Revision == revision ? pair.Value : new Authorization(null,true,false);
             Store(c,tx,pair.Key,entry);
         }
-        tx.Commit();
     }
 
     // After a crash, only the last acknowledged observation survives.

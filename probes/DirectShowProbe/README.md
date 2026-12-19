@@ -12,6 +12,20 @@
 
 ## 复现
 
+### 隐私播放实测
+
+使用与当前源码匹配的已解压 PotPlayer Standard 测试包和干净的 x64 播放器目录。先关闭其他 PotPlayer 实例。运行前需具备 .NET 10 桌面运行时及 SDK、Python、psutil 和 imageio-ffmpeg。
+
+```powershell
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir
+```
+
+脚本只复制白名单内的播放器组件，在 `out/pp-private-*` 创建独立 INI、宿主数据、WebView2 目录和随机通信通道。它使用真实播放器、安装包中的采集器和宿主，播放 15 秒的合成静音片段。本人设置、验证和结果读取使用同一源码构建的数据进程，凭据随机生成且不写进命令行。只向本次启动进程的窗口发送暂停、恢复和关闭命令。测试退出时清理该临时安装自己的本机绑定，测试目录仅供排查。
+
+场景依次覆盖上锁期间暂停和恢复、正常结束后只公开别名和次数、全局停记、中文目录内仅本人记录、目录内禁记及目录外恢复。每次解锁前先检查访客结果和统计目录中是否含有本次合成片名的明文，再核对本人的会话、片段和中断。测试不检查播放器自己的播放列表、Windows 最近文件、真实影片、图像效果或鼠标验证入口。
+
+### 原始采集探针
+
 本机使用 MSVC 19.51 / CMake Visual Studio 18 2026 / Windows SDK / Python 3.12。Python 依赖：`imageio-ffmpeg`（本次 0.8.1）、`psutil`（7.2.2）、Pillow；UI 配置辅助脚本另需 pywinauto / pywin32。工具路径沿用本仓库已有本机探针约定。
 
 ```powershell

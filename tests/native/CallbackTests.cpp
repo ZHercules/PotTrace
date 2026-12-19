@@ -53,6 +53,37 @@ int main(){int failures=0;
  });
  test("Graph disable preserves workers for later re-enable",[]{State s;s.graphMode=true;auto previous=state;state=&s;PotTrace_Shutdown();state=previous;
   check(!s.stop,"script finalization killed graph workers permanently");});
+ test("Protected graph limits smooth progress but preserves edges and the last point",[]{
+  privacy_fixture::Fixture f;f.protect(1,{});State s;s.graphMode=true;s.policyFile=f.policy;updateCapture(s);
+  GraphTransition e;e.epoch=1;e.path="C:/a.mp4";e.state="Playing";e.duration=50000;
+  auto push=[&](uint64_t at,const char* kind){
+   e.kind=kind;e.at=at;e.position=at;graphTransitions(s,{e},"2026-11-17T00:00:01.000Z",at);
+  };
+  push(1000,"MediaOpened");
+  for(uint64_t t=1010;t<=1990;t+=10)push(t,"Snapshot");
+  e.state="Paused";push(2000,"Paused");
+  check(s.outgoing.size()>=8&&s.outgoing.size()<=13,"expected bounded protected snapshot frequency");
+  check(s.outgoing.front().json.find("MediaOpened")!=std::string::npos,"lost opening");
+  check(s.outgoing[s.outgoing.size()-2].json.find("\"positionMs\":1990")!=std::string::npos,"lost last position");
+  check(s.outgoing.back().json.find("Paused")!=std::string::npos,"lost pause");
+  e.state="Playing";push(2100,"Resumed");push(2110,"Snapshot");
+  e.gap=true;push(2120,"Seeked");
+  check(s.outgoing.back().json.find("\"quality\":\"Gap\"")!=std::string::npos,"lost seek gap");
+  check(s.outgoing[s.outgoing.size()-2].json.find("\"positionMs\":2110")!=std::string::npos,"lost position before seek");
+  for(size_t i=0;i<s.outgoing.size();i++)check(s.outgoing[i].seq==static_cast<long long>(i+1),"coalescing created a sequence gap");
+ });
+ test("A policy change revokes pending protected progress before a later boundary",[]{
+  privacy_fixture::Fixture f;f.protect(1,{});State s;s.graphMode=true;s.policyFile=f.policy;updateCapture(s);
+  GraphTransition e;e.epoch=7;e.path="C:/private.mp4";e.state="Playing";e.duration=50000;
+  e.at=1000;e.position=1000;e.kind="MediaOpened";graphTransitions(s,{e},utc(),e.at);
+  e.at=1025;e.position=1025;e.kind="Snapshot";graphTransitions(s,{e},utc(),e.at);
+  check(s.outgoing.size()==1,"sample was not held");
+  f.update(2);f.protect(2,{});updateCapture(s);
+  e.epoch=8;e.path="C:/other.mp4";e.at=1200;e.position=0;e.kind="MediaOpened";
+  graphTransitions(s,{e},utc(),e.at);
+  check(s.outgoing.size()==1&&s.outgoing.front().json.find("other.mp4")!=std::string::npos,
+        "old path escaped during a policy change");
+ });
  test("Privacy protocol stamps even the first callback",[]{State s;deliver(s,"Open");
   check(s.outgoing.front().json.find("\"captureRevision\":0")!=std::string::npos,"missing revision");
   check(s.outgoing.front().json.find("\"privacyLock\":false")!=std::string::npos,"missing privacy decision");});

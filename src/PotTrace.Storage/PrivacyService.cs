@@ -116,7 +116,7 @@ public sealed partial class PrivacyService
         {
             var archive = new PrivacyArchive(owner.Database, policy.Revision);
             archive.Initialize();
-            vault.Drain(owner,archive.Import);
+            vault.Drain(owner,archive);
             archive.FinishInterrupted(live);
             Reconcile(lease,archive);
             return lease;
@@ -188,7 +188,7 @@ public sealed partial class PrivacyService
             var restricted = old.Settings with { Hidden=true, Rules=[] };
             var next = PrivacyPolicy.Compile(restricted,true,old.Excluded,vault.MatchingKey);
             StopAll();
-            vault.Drain(lease.Owner,archive.Import);
+            vault.Drain(lease.Owner,archive);
             var previous = policy;
             vault.Restore(targetPassword,path,backupCredential,recovery,next.Encode());
             policy=next;
@@ -227,7 +227,7 @@ public sealed partial class PrivacyService
         {
             if (lease.Revoked || !access.Contains(lease)) throw new ObjectDisposedException(nameof(PrivacyAccess));
             var archive = new PrivacyArchive(lease.Owner.Database,policy.Revision);
-            if (drain) vault.Drain(lease.Owner,archive.Import);
+            if (drain) vault.Drain(lease.Owner,archive);
             return action(archive);
         }
     }

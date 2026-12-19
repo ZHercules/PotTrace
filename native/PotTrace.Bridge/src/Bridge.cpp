@@ -26,6 +26,7 @@ std::string shiftedUtc(const std::string& stamp,int64_t deltaMs){
 }
 struct Raw {std::string text;ULONGLONG at;std::string stamp;RuleSnapshot rules;};
 struct GraphRaw {GraphFact fact;std::string stamp;uint64_t lossSerial=0;RuleSnapshot rules;};
+struct GraphProgress {GraphTransition point;std::string stamp;uint64_t referenceAt;};
 struct GraphRetirement {std::atomic<uint64_t> binding{0};uint64_t at=0;};
 // Only the current open is eligible. The player callback can supply a path
 // even during a pause. Keep at most one transient name for the local resolver,
@@ -64,6 +65,7 @@ struct State : Transport {
  std::string withdrawnEpoch;
  bool openingLocked=false;
  PlaybackWarmup warmup;
+ std::optional<GraphProgress> progress;
  std::atomic<uint64_t> firstCallback{0},firstReady{0},firstMatched{0};
  std::atomic<bool> pluginDisabled=false,scriptKnown=false;std::mutex rawGate;
  std::deque<Raw> raw;size_t rawBytes=0;bool rawGap=false;
@@ -76,7 +78,7 @@ State* state=nullptr;std::mutex initGate;
 void forgetCapture(State& s){
  s.policySince=GetTickCount64();
  s.item.enable(false);
- s.warmup.reset();s.timeline.forgetMedia();s.graphEpoch=0;
+ s.warmup.reset();s.timeline.forgetMedia();s.graphEpoch=0;s.progress.reset();
  s.active=false;s.last=s.rateAt=s.ratePos=s.warmSamples=0;
  s.path.clear();s.epoch.clear();s.duration=s.pos=0;s.rateWindowFrom=0;s.playState="Unknown";
  {std::lock_guard lock(s.approvalGate);s.approvals={};}
@@ -246,8 +248,7 @@ void callback(State& s,const Raw& raw){
  emit(s,kind=="Pause"?"Paused":kind=="Resume"?"Resumed":kind=="Complete"?"Completed":"MediaClosed",now,raw.stamp);
  s.last=now;s.rateAt=now;s.ratePos=s.pos;if(kind=="Close"||kind=="Complete"){s.active=false;s.epoch.clear();s.path.clear();}
 }
-void graphTransitions(State& s,const std::vector<GraphTransition>& transitions,const std::string& stamp,uint64_t referenceAt){
- for(const auto& e:transitions){
+void graphEvent(State& s,const GraphTransition& e,const std::string& stamp,uint64_t referenceAt){
   if(s.graphEpoch!=e.epoch){
    std::lock_guard lock(s.current.gate);
    const auto generation=s.current.open?s.current.generation:0;
@@ -263,6 +264,34 @@ void graphTransitions(State& s,const std::vector<GraphTransition>& transitions,c
   s.openingLocked|=notify;
   emit(s,e.kind,e.at,shiftedUtc(stamp,static_cast<int64_t>(e.at)-static_cast<int64_t>(referenceAt)),e.gap,notify);
   if(!s.active){s.path.clear();s.epoch.clear();}
+}
+void flushProgress(State& s){
+ if(!s.progress)return;
+ auto& p=*s.progress;
+ graphEvent(s,p.point,p.stamp,p.referenceAt);
+ s.progress.reset();
+}
+constexpr uint64_t progressIntervalMs=125;
+void graphTransitions(State& s,const std::vector<GraphTransition>& transitions,const std::string& stamp,uint64_t referenceAt){
+ for(const auto& e:transitions){
+  // The graph still evaluates every sample. Before assigning wire sequence
+  // numbers, keep only the latest smooth position between protected writes.
+  // Flush that actual observation before every boundary, including a gap.
+  if(s.rules->protectedInstall() && e.kind=="Snapshot" && !e.gap && s.active &&
+     s.graphEpoch==e.epoch && s.path==e.path && s.playState=="Playing" && e.state=="Playing" &&
+     e.rateKnown==s.rateKnown && e.estimatedRate==s.rateEstimated && e.rate==s.rate &&
+     s.durationKnown && e.duration==s.duration && s.positionKnown && e.position &&
+     e.at>s.last && e.at-s.last<=2*progressIntervalMs &&
+     *e.position>(s.progress ? *s.progress->point.position : s.pos) &&
+     (!s.progress || e.at>s.progress->point.at) && *e.position-s.pos<=500){
+   if(e.at-s.last<progressIntervalMs){
+    s.progress=GraphProgress{e,stamp,referenceAt};
+    continue;
+   }
+   s.progress.reset();
+  }
+  flushProgress(s);
+  graphEvent(s,e,stamp,referenceAt);
  }
 }
 void graphCallback(State& s,const GraphFact& fact,const std::string& stamp){
@@ -290,6 +319,7 @@ void observe(State* p){auto& s=*p;EnumWindows(findWindow,reinterpret_cast<LPARAM
    graphCallback(s,raw.fact,raw.stamp);
   }
   drainGraphRetirements(s);
+  if(s.progress && GetTickCount64()>=s.last+progressIntervalMs)flushProgress(s);
   if(s.suppressed){
    if(!wasSuppressed){
     forgetCapture(s);
