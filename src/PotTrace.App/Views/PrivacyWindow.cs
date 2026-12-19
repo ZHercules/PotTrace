@@ -126,7 +126,10 @@ public sealed partial class PrivacyWindow : Window
     private void SessionChanged(object? sender, SessionSwitchEventArgs e)
         => Dispatcher.InvokeAsync(Lock, DispatcherPriority.Send);
     private void PowerChanged(object? sender, PowerModeChangedEventArgs e)
-        => Dispatcher.InvokeAsync(Lock, DispatcherPriority.Send);
+    {
+        // A battery level or AC adapter change is not a sleep transition.
+        if (e.Mode != PowerModes.StatusChange) Dispatcher.InvokeAsync(Lock, DispatcherPriority.Send);
+    }
     private void AllLocked()
     {
         if (Dispatcher.CheckAccess()) Lock();

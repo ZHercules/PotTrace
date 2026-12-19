@@ -122,7 +122,10 @@ public sealed partial class PrivacyWindow
         internal void Reset() => Cancel(this, EventArgs.Empty);
 
         private void Switch(object? sender, SessionSwitchEventArgs e) => host.Dispatcher.InvokeAsync(() => Cancel(sender, e));
-        private void Power(object? sender, PowerModeChangedEventArgs e) => host.Dispatcher.InvokeAsync(() => Cancel(sender, e));
+        private void Power(object? sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode != PowerModes.StatusChange) host.Dispatcher.InvokeAsync(() => Cancel(sender, e));
+        }
         private void Closed(object? sender, EventArgs e) => Dispose();
 
         public void Dispose()

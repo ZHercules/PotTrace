@@ -122,15 +122,21 @@ void emit(Transport& s,std::string kind,ULONGLONG now,const std::string& stamp,b
 #endif
  s.outBytes+=j.size();s.outgoing.push_back({seq,std::move(j),s.rules,signal});
 }
-bool transfer(HANDLE pipe,bool write,void* data,DWORD length){
+constexpr DWORD pipeIoTimeoutMs=2000;
+constexpr DWORD protectedGraphAckTimeoutMs=5000;
+bool transfer(HANDLE pipe,bool write,void* data,DWORD length,DWORD timeoutMs=pipeIoTimeoutMs){
  auto bytes=static_cast<char*>(data);while(length){OVERLAPPED ov{};ov.hEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);DWORD count=0;
   BOOL ok=write?WriteFile(pipe,bytes,length,&count,&ov):ReadFile(pipe,bytes,length,&count,&ov);
-  if(!ok&&GetLastError()==ERROR_IO_PENDING){if(WaitForSingleObject(ov.hEvent,2000)!=WAIT_OBJECT_0){CancelIoEx(pipe,&ov);WaitForSingleObject(ov.hEvent,INFINITE);CloseHandle(ov.hEvent);return false;}ok=GetOverlappedResult(pipe,&ov,&count,FALSE);}
+  if(!ok&&GetLastError()==ERROR_IO_PENDING){if(WaitForSingleObject(ov.hEvent,timeoutMs)!=WAIT_OBJECT_0){CancelIoEx(pipe,&ov);WaitForSingleObject(ov.hEvent,INFINITE);CloseHandle(ov.hEvent);return false;}ok=GetOverlappedResult(pipe,&ov,&count,FALSE);}
   CloseHandle(ov.hEvent);if(!ok||count==0)return false;bytes+=count;length-=count;
  }return true;
 }
 bool send(HANDLE pipe,std::string json){DWORD len=static_cast<DWORD>(json.size());return transfer(pipe,true,&len,4)&&transfer(pipe,true,json.data(),len);}
-bool receive(HANDLE pipe,std::string& json){DWORD len=0;if(!transfer(pipe,false,&len,4)||len==0||len>1024*1024)return false;json.resize(len);return transfer(pipe,false,json.data(),len);}
+bool receive(HANDLE pipe,std::string& json,DWORD headerTimeoutMs=pipeIoTimeoutMs){
+ DWORD len=0;
+ if(!transfer(pipe,false,&len,4,headerTimeoutMs)||len==0||len>1024*1024)return false;
+ json.resize(len);return transfer(pipe,false,json.data(),len);
+}
 // Two portable copies can share a channel name. Verify the executable and
 // login session using the connected pipe before releasing protected events.
 bool expectedHost(HANDLE pipe,const std::wstring& expected,DWORD session) {
@@ -175,7 +181,11 @@ void transport(Transport* p){auto& s=*p;if(s.channel.empty()){auto file=s.folder
     if(s.published.load()==permit)discardQueue(s);
     continue;
    }
-   ok=send(pipe,std::move(frame))&&receive(pipe,response);if(!ok)break;
+   // The protected DirectShow host confirms the batch only after sealing
+   // every observation. Give it time to commit before forcing a reconnect.
+   // Only the sender waits. Broken pipes still fail immediately.
+   auto ackWait=s.graphMode&&s.collectorMode&&permit->protectedInstall()?protectedGraphAckTimeoutMs:pipeIoTimeoutMs;
+   ok=send(pipe,std::move(frame))&&receive(pipe,response,ackWait);if(!ok)break;
    if(response.find("UserExit")!=std::string::npos){s.suppressed=true;break;}
    auto at=response.find("\"ackSequence\":");if(at==std::string::npos){ok=false;break;}
    long long ack=0;try{ack=std::stoll(response.substr(at+14));}catch(...){ok=false;break;}

@@ -156,7 +156,10 @@ public sealed partial class PrivacyWindow
             Shield(owner, false);
         }
         void SessionChange(object? sender, SessionSwitchEventArgs e) => owner.Dispatcher.InvokeAsync(() => Leave(sender, e));
-        void Power(object? sender, PowerModeChangedEventArgs e) => owner.Dispatcher.InvokeAsync(() => Leave(sender, e));
+        void Power(object? sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode != PowerModes.StatusChange) owner.Dispatcher.InvokeAsync(() => Leave(sender, e));
+        }
         void VisibilityChange(object sender, DependencyPropertyChangedEventArgs e) { if (!owner.IsVisible) Leave(sender, EventArgs.Empty); }
         void Escape(object sender, KeyEventArgs e)
         {

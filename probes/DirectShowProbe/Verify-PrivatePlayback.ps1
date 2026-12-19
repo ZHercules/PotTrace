@@ -1,9 +1,12 @@
-﻿# Use an unpacked Standard package and clean x64 player binaries. Never launch
+﻿# Use an unpacked Standard or Studio package and clean x64 player binaries. Never launch
 # the input player or copy its INI, playlists, extensions or personal profile.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PlayerDirectory,
-    [Parameter(Mandatory)][string]$Package
+    [Parameter(Mandatory)][string]$Package,
+    [switch]$MatchRegisteredPlayer,
+    [ValidateSet('locked','approve','disabled','folder','deny','outside','resume','soak','beauty','original','originalFolder','cycles','delayed','timeout')]
+    [string[]]$Scenario=@('locked','approve','disabled','folder','deny','outside')
 )
 $ErrorActionPreference='Stop'
 $repo=Split-Path (Split-Path $PSScriptRoot)
@@ -16,6 +19,22 @@ $priorLocal=$env:LOCALAPPDATA
 $priorRuntime=$env:DOTNET_ROOT
 Push-Location $repo
 try {
+    if($MatchRegisteredPlayer){
+        $profile='Registry::HKEY_CURRENT_USER\Software\DAUM'
+        $exe=Get-ItemPropertyValue -LiteralPath "$profile\PotPlayer64" -Name ProgramPath
+        $registered=Split-Path -LiteralPath $exe
+        $settings=Get-Item -LiteralPath "$profile\PotPlayerMini64\Settings"
+        if((Test-Path -LiteralPath "$registered\PotPlayerMini64.ini") -or
+            $settings.GetValueKind('VideoRen2') -ne 'DWord' -or $settings.GetValue('VideoRen2') -ne 15){
+            throw 'Expected a registered D3D11 player without an adjacent INI'
+        }
+        foreach($name in 'PotPlayerMini64.exe','PotPlayer64.dll'){
+            if((Get-FileHash -LiteralPath "$registered\$name").Hash -ne (Get-FileHash -LiteralPath "$source\$name").Hash){
+                throw 'Player binaries do not match the registered version'
+            }
+        }
+        Write-Output 'Registered player matches both binaries and D3D11. Playback uses the disposable INI.'
+    }
     $project=Join-Path $PSScriptRoot 'PrivatePlayback\PrivatePlayback.csproj'
     & "$repo\scripts\dotnet.ps1" -Arguments @('build',$project,'-c','Release','-p:RestoreLockedMode=true','-m:1','-nr:false')
     if($LASTEXITCODE){throw 'Probe build failed'}
@@ -34,7 +53,9 @@ try {
     Set-Content -LiteralPath "$player\PotPlayerMini64.ini" -Encoding Unicode -Value '[Settings]',
         'VideoRen2=15','RepeatPlay2=1','SeamlessPlay=0','PauseOnMin=0','AutoPauseResume=0',
         '[PotTraceFixture]','Isolated=1'
-    & "$bundle\Install.ps1" -PotPlayerPath $player -InstallRoot "$case\Programs" -DataRoot $data -Components Core -ConfigureEnvironment
+    $studio=@($Scenario | Where-Object {$_ -in 'beauty','original','originalFolder'}).Count -gt 0
+    $component=if($studio){'Beauty'}else{'Core'}
+    & "$bundle\Install.ps1" -PotPlayerPath $player -InstallRoot "$case\Programs" -DataRoot $data -Components $component -ConfigureEnvironment
     $bridge="$player\Extension\Playback\Statistics\pottrace-bridge.ini"
     $channel='test'+[guid]::NewGuid().ToString('N')
     [IO.File]::WriteAllText($bridge,[IO.File]::ReadAllText($bridge).Replace('Channel=main',"Channel=$channel"),[Text.Encoding]::Unicode)
@@ -42,7 +63,15 @@ try {
     if($LASTEXITCODE){throw 'Install imageio-ffmpeg for the synthetic clip'}
     & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'color=c=blue:s=320x180:r=30:d=15' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\a.mp4"
     if($LASTEXITCODE){throw 'Clip generation failed'}
-    & "$PSScriptRoot\PrivatePlayback\bin\Release\net10.0-windows\PrivatePlayback.exe" $case
+    if ($studio) {
+        & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'color=c=0x996655:s=640x360:r=30:d=15' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\studio.mp4"
+        if($LASTEXITCODE){throw 'Studio clip generation failed'}
+    }
+    if ($Scenario -contains 'soak') {
+        & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'testsrc2=s=320x180:r=30:d=180' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\long.mp4"
+        if($LASTEXITCODE){throw 'Long clip generation failed'}
+    }
+    & "$PSScriptRoot\PrivatePlayback\bin\Release\net10.0-windows\PrivatePlayback.exe" $case @Scenario
     if($LASTEXITCODE){throw 'Private playback probe failed'}
 }finally{
     $env:LOCALAPPDATA=$priorLocal

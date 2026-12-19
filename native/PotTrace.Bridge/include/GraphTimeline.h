@@ -173,6 +173,12 @@ public:
   else if(f.positionDiscontinuity)kind="PositionDiscontinuity";
   else if(f.estimatedRate?f.rateChange:current.rate!=f.rate)kind="RateChanged";
   else if(current.state=="Buffering")kind="BufferingEnded";
+  // The renderer can correct the paused position slightly on its first
+  // running sample. Use the collector's 30ms clock tolerance only within
+  // one query window. Re-anchor without crediting the uncertain interval.
+  else if(current.kind=="Resumed"&&f.at-current.at<=50&&f.generation==generation&&
+          current.duration==f.duration&&current.position&&*f.position>=0&&
+          *f.position<*current.position&&*current.position-*f.position<=30)kind="PositionDiscontinuity";
   else if(current.position&&(*f.position<*current.position||std::abs(double(*f.position-*current.position)-(f.at-current.at)*f.rate)>std::max(500.,(f.at-current.at)*f.rate*.2))){kind="Seeked";gap=true;}
   current.position=f.position;current.duration=f.duration;current.rate=f.rate;current.state=desired;
   current.rateKnown=f.rateKnown;current.estimatedRate=f.estimatedRate;current.rateWindowFrom=f.rateWindowFrom;

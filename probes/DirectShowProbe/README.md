@@ -14,15 +14,32 @@
 
 ### 隐私播放实测
 
-使用与当前源码匹配的已解压 PotPlayer Standard 测试包和干净的 x64 播放器目录。先关闭其他 PotPlayer 实例。运行前需具备 .NET 10 桌面运行时及 SDK、Python、psutil 和 imageio-ffmpeg。
+使用与当前源码匹配的已解压 PotPlayer 测试包和干净的 x64 播放器目录。先关闭其他 PotPlayer 实例。运行前需具备 .NET 10 桌面运行时及 SDK、Python、psutil 和 imageio-ffmpeg。Studio 画面测试使用 Studio Full、Pillow、pywin32 和 pywinauto。
 
 ```powershell
 ./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -MatchRegisteredPlayer -Scenario delayed,timeout,cycles,approve
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -Scenario resume,soak
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $studioFullDir -Scenario beauty,original,originalFolder
 ```
 
 脚本只复制白名单内的播放器组件，在 `out/pp-private-*` 创建独立 INI、宿主数据、WebView2 目录和随机通信通道。它使用真实播放器、安装包中的采集器和宿主，播放 15 秒的合成静音片段。本人设置、验证和结果读取使用同一源码构建的数据进程，凭据随机生成且不写进命令行。只向本次启动进程的窗口发送暂停、恢复和关闭命令。测试退出时清理该临时安装自己的本机绑定，测试目录仅供排查。
 
-场景依次覆盖上锁期间暂停和恢复、正常结束后只公开别名和次数、全局停记、中文目录内仅本人记录、目录内禁记及目录外恢复。每次解锁前先检查访客结果和统计目录中是否含有本次合成片名的明文，再核对本人的会话、片段和中断。测试不检查播放器自己的播放列表、Windows 最近文件、真实影片、图像效果或鼠标验证入口。
+默认场景依次覆盖上锁期间暂停和恢复、正常结束后只公开别名和次数、全局停记、中文目录内仅本人记录、目录内禁记及目录外恢复。每次解锁前先检查访客结果和统计目录中是否含有本次合成片名的明文，再核对本人的会话、片段和中断。可在 `-Scenario` 中重复 `locked` 进行多次启动验证。测试不检查播放器自己的播放列表、Windows 最近文件、真实影片或鼠标验证入口。
+
+`-MatchRegisteredPlayer` 只读取当前用户的播放器登记路径和渲染器配置，核对启动器和核心库的 SHA-256、无相邻 INI 和 DWORD 类型的 `VideoRen2=15`。实播使用新建的独立 INI，不会把日用用户配置复制给测试播放器。
+
+| 场景 | 操作与预期 |
+| --- | --- |
+| `delayed` | 暂停再继续，播放器保持前进，单独挂起测试统计进程 2.6 秒。检查恢复后没有中断。 |
+| `timeout` | 同样挂起统计进程 6.3 秒。检查超时重连产生一次缺口，已配置自动公开的记录仍仅本人可见。 |
+| `cycles` | 交替暂停和继续 12 次。检查每次状态变化以及所有短段的合计播放时长。 |
+| `resume` | 暂停视频，挂起本次播放器进程 4 秒后恢复。检查缺口未计时且没有自动公开。电脑保持运行。 |
+| `soak` | 实播 180 秒合成动态图，每 30 秒核对实际位置，最后核对总时长和中断。 |
+| `beauty` | 显示合成色块和 Studio 面板，在同一暂停帧上开启提亮再关闭，检查绑定、色值及恢复。 |
+| `original`、`originalFolder` | 分别由全局隐私播放和隐私目录强制保持原画。尝试开启效果，检查视频未绑定且色值不变。 |
+
+Studio 场景需保持测试视频窗口无遮挡。仅从测试视频区域读取单点色值，不保存截图。故障注入前按路径和进程身份核对测试对象。不要在挂起测试进程期间强制终止脚本。
 
 ### 原始采集探针
 

@@ -9,6 +9,29 @@ GraphFact ready(uint64_t binding,std::string path,uint64_t at,GraphState state=G
  GraphFact f;f.binding=binding;f.path=std::move(path);f.at=f.begin=at;f.state=state;f.qualified=true;return f;
 }
 int main(){try{
+ // Time since resume and backwards offset from real DirectShow samples.
+ auto resumePoint=[](uint64_t elapsed,int64_t position,bool resume=true){
+  GraphTimeline timeline;
+  auto fact=ready(1,"C:/resume.mp4",4000,resume?GraphState::Paused:GraphState::Playing);
+  timeline.apply(fact);
+  fact.kind=GraphFactKind::Sample;fact.position=2100;fact.duration=14966;
+  timeline.apply(fact);
+  fact.state=GraphState::Playing;fact.begin=fact.at=4130;
+  if(resume){
+   fact.kind=GraphFactKind::Ready;fact.generation=1;
+   check(timeline.apply(fact).at(0).kind=="Resumed","missing resume");
+  }
+  fact.kind=GraphFactKind::Sample;fact.begin=fact.at=4130+elapsed;fact.position=position;
+  return timeline.apply(fact).at(0);
+ };
+ for(auto [dt,offset]:std::vector<std::pair<int,int>>{{8,1},{2,7},{4,6},{7,2}}){
+  auto jitter=resumePoint(dt,2100-offset);
+  check(!jitter.gap&&jitter.kind=="PositionDiscontinuity"&&jitter.position==2100-offset,"resume clock adjustment caused a false gap");
+ }
+ check(resumePoint(8,2069).gap,"larger retreat after resume lost its gap");
+ check(resumePoint(80,2099).gap,"late retreat lost its gap");
+ check(resumePoint(8,2099,false).gap,"mid-playback retreat lost its gap");
+ check(resumePoint(1800,2099).gap,"missing heartbeat at resume ignored");
  PlaybackWarmup warm;
  auto observePoint=[&](uint64_t at,int64_t pos,uint64_t epoch){
   auto f=ready(1,"C:/one/episode.mp4",at,GraphState::Playing);f.kind=GraphFactKind::Sample;

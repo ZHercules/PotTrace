@@ -9,6 +9,7 @@ using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace PotTrace.App.Tests;
 
@@ -23,8 +24,10 @@ public sealed class PrivacyUiWindowTests
         foreach (var node in Descendants(child)) yield return node;
     }
 
-    [Fact]
-    public async Task ManagerIsGuestOnlyAndLockRemovesAllOwnerAndVerificationContentOnSta()
+    [Theory]
+    [InlineData(PowerModes.Suspend)]
+    [InlineData(PowerModes.Resume)]
+    public async Task ManagerIsGuestOnlyAndPowerTransitionRemovesOwnerAndVerificationContentOnSta(PowerModes transition)
     {
         const string password = "temporary test password";
         using var sandbox = new ScratchDirectory();
@@ -59,6 +62,11 @@ public sealed class PrivacyUiWindowTests
                 }
                 void Invoke(string method, params object?[] arguments) =>
                     typeof(PrivacyWindow).GetMethod(method, Private)!.Invoke(window, arguments);
+                void Power(PowerModes mode)
+                {
+                    Invoke("PowerChanged", null, new PowerModeChangedEventArgs(mode));
+                    window.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                }
                 void CheckGuest()
                 {
                     Layout();
@@ -92,7 +100,9 @@ public sealed class PrivacyUiWindowTests
                 Layout();
                 var entry = Assert.Single(Descendants(root).OfType<PasswordBox>());
                 entry.Password = "temporary input";
-                window.Lock();
+                Power(PowerModes.StatusChange);
+                Assert.Equal("temporary input", entry.Password);
+                Power(transition);
                 Assert.Empty(entry.Password);
                 CheckGuest();
 
@@ -117,7 +127,9 @@ public sealed class PrivacyUiWindowTests
                     Invoke("SettingsPage", tab, null);
                     Layout();
                 }
-                window.Lock();
+                Power(PowerModes.StatusChange);
+                Assert.False(owner.Revoked);
+                Power(transition);
                 Assert.True(owner.Revoked);
                 CheckGuest();
                 Assert.Null(typeof(PrivacyWindow).GetField("edits", Private)!.GetValue(window));

@@ -8,6 +8,118 @@ import time
 from run_collector_probe import ROOT, guard, psutil, send, u, windows
 
 
+def studio_frame(proc, handle, plugin, modules, query, original):
+    """Measure only the owned, stationary color patch. Never save a screenshot."""
+    import ctypes
+    import json
+    import mmap
+    import struct
+    import win32event
+    import win32gui as gui
+    import win32process
+    from PIL import ImageGrab
+    from pywinauto import Application
+
+    def until(read, seconds=6):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline and proc.poll() is None:
+            value = read()
+            if value:
+                return value
+            time.sleep(.08)
+        raise RuntimeError("Studio check timed out")
+
+    meta = json.loads((plugin / "pottrace-install.json").read_text("utf-8-sig"))
+    panel_dir = Path(meta["ActiveDirectory"]).resolve(strict=True)
+    player = Path(proc.args[0]).parent
+    if (meta["StudioRenderer"] != "D3D11" or not panel_dir.is_relative_to(player.parent / "Programs")
+            or plugin / "ReShade64.dll" not in modules or player / "PotTraceFace.addon64" not in modules):
+        raise RuntimeError("Expected the isolated D3D11 Studio installation")
+
+    def owned(hwnd):
+        return win32process.GetWindowThreadProcessId(hwnd)[1] == proc.pid
+
+    if not owned(handle):
+        raise RuntimeError("Player window changed")
+    gui.ShowWindow(handle, 4)
+    gui.SetWindowPos(handle, -1, 20, 20, 0, 0, 0x51)
+    until(lambda: query(0x5004) >= 4500)
+    query(0x5007, 1)
+    until(lambda: query(0x5006) == 1)
+    time.sleep(1)
+    paused_at = query(0x5004)
+    children = []
+
+    def video(child, _):
+        parent = gui.GetParent(child)
+        if (gui.IsWindowVisible(child) and gui.GetClassName(child).startswith("Afx:")
+                and (parent == handle or (gui.GetParent(parent) == handle and gui.GetClassName(parent) == "AfxWnd140su"))
+                and gui.GetClientRect(child)[2] >= 160 and gui.GetClientRect(child)[3] >= 90):
+            children.append(child)
+    gui.EnumChildWindows(handle, video, None)
+    surface, = children
+    _, _, w, h = gui.GetClientRect(surface)
+
+    def patch():
+        x, y = gui.ClientToScreen(surface, (w // 3, h // 2))
+        if not owned(surface) or not owned(gui.WindowFromPoint((x, y))) or query(0x5004) != paused_at:
+            raise RuntimeError("The synthetic test patch is unavailable or paused position changed")
+        return ImageGrab.grab(bbox=(x, y, x + 1, y + 1), all_screens=True).getpixel((0, 0))[:3]
+
+    kernel = ctypes.windll.kernel32
+    created = ctypes.c_longlong()
+    rest = (ctypes.c_longlong * 3)()
+    if not kernel.GetProcessTimes(ctypes.c_void_p(int(proc._handle)), ctypes.byref(created),
+                                  ctypes.byref(rest, 0), ctypes.byref(rest, 8), ctypes.byref(rest, 16)):
+        raise RuntimeError("Missing test process clock")
+    name = f"Local\\PotTrace.PotPlayer.{proc.pid}.{created.value}"
+    kernel.OpenFileMappingW.restype = ctypes.c_void_p
+    reader = kernel.OpenFileMappingW(4, False, name)
+    if not reader:
+        raise RuntimeError("Missing media signal")
+    try:
+        signal = mmap.mmap(-1, 16, tagname=name, access=mmap.ACCESS_READ)
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(reader))
+    with signal:
+        baseline = patch()
+        if max(abs(a-b) for a, b in zip(baseline, (153, 102, 85))) > 18:
+            raise RuntimeError("Unexpected test patch color")
+        event = win32event.OpenEvent(2, False, "Local\\PotTrace.Studio." + panel_dir.name)
+        win32event.SetEvent(event)
+        event.Close()
+
+        def panel_handle():
+            for p in psutil.process_iter(["pid", "name"]):
+                if (p.info["name"] or "").lower() == "pottrace.beautypreview.exe" and Path(p.exe()) == panel_dir / "PotTrace.BeautyPreview.exe":
+                    for win in windows(p.pid):
+                        if gui.IsWindowVisible(win["hwnd"]) and "PotTrace Studio" in gui.GetWindowText(win["hwnd"]):
+                            return win["hwnd"]
+        panel = until(panel_handle)
+        window = Application(backend="uia").connect(handle=panel).window(handle=panel)
+        toggle = window.child_window(auto_id="SwitchEffect").wrapper_object()
+        until(toggle.is_enabled)
+        window.child_window(auto_id="Lift").wrapper_object().iface_range_value.SetValue(100)
+        window.child_window(auto_id="Smooth").wrapper_object().iface_range_value.SetValue(0)
+        toggle.invoke()
+        time.sleep(.8)
+        current, bound = struct.unpack_from("<ii", signal)
+        changed = patch()
+        print("D3D11", w, h, "bound", bool(bound), "patch", baseline, changed, flush=True)
+        if original:
+            if current or bound or baseline != changed:
+                raise RuntimeError("Original-only policy exposed an effect")
+        else:
+            if not current or abs(current) != bound or changed[1] - baseline[1] < 10:
+                raise RuntimeError("Expected a visible lift on the bound Studio frame")
+            toggle.invoke()
+            until(lambda: patch() == baseline)
+        if query(0x5006) != 1:
+            raise RuntimeError("Studio changed playback state")
+    query(0x5007, 2)
+    time.sleep((15000 - paused_at) / 1000 + .7)
+
+
 def play(folder, media, mode):
     base = folder.resolve(strict=True)
     player = base / "player"
@@ -47,7 +159,8 @@ def play(folder, media, mode):
         else:
             raise RuntimeError("The test fixture did not start playing")
         duration = query(0x5002)
-        if not 14900 <= duration <= 15100:
+        expected = 180000 if mode == "soak" else 15000
+        if abs(duration - expected) > 100:
             raise RuntimeError(f"Unexpected clip length {duration}")
         time.sleep(2)
         modules = {Path(m.path) for m in psutil.Process(proc.pid).memory_maps()}
@@ -55,18 +168,65 @@ def play(folder, media, mode):
         print(mode, "playing", duration, "loaded", loaded, flush=True)
         if len(loaded) != 2:
             raise RuntimeError("The installed collector and bridge must both load")
-        if mode == "locked":
+        studio = mode in ("beauty", "original", "originalFolder")
+        if studio:
+            studio_frame(proc, handle, plugin, modules, query, mode != "beauty")
+        if mode in ("locked", "resume", "delayed", "timeout"):
             query(0x5007, 1)
-            time.sleep(2)
+            time.sleep(1)
+            if mode == "resume":
+                owned = psutil.Process(proc.pid)
+                if Path(owned.exe()) != exe or query(0x5006) != 1:
+                    raise RuntimeError("Cannot suspend an unverified test player")
+                owned.suspend()
+                try:
+                    time.sleep(4)
+                finally:
+                    owned.resume()
+            time.sleep(1)
             if query(0x5006) != 1:
                 raise RuntimeError("Pause did not take effect")
             query(0x5007, 2)
-        if mode == "stop":
-            time.sleep(10)
-            query(0x5006)
-            send(handle, 0x319, handle, 13 << 16)
-        else:
-            time.sleep(13.7)
+        if mode == "soak":
+            for index in range(5):
+                time.sleep(30)
+                position = query(0x5004)
+                print("sample", position, flush=True)
+                if abs(position - (32000 + index * 30000)) > 2500:
+                    raise RuntimeError("Player stopped advancing")
+        if mode == "cycles":
+            for _ in range(12):
+                query(0x5007, 1)
+                time.sleep(.25)
+                query(0x5007, 2)
+                time.sleep(.75)
+            time.sleep(4.7)
+        elif mode in ("delayed", "timeout"):
+            # Stall only this sandbox's statistics host. The player/collector
+            # continue sampling, with a live pipe and unacknowledged events.
+            import json
+            time.sleep(4)
+            record = json.loads((plugin / "pottrace-install.json").read_text("utf-8-sig"))
+            exe_host = (Path(record["ActiveDirectory"]) / "PotTrace.exe").resolve(strict=True)
+            if not exe_host.is_relative_to(base / "Programs"):
+                raise RuntimeError("Unexpected statistics host")
+            host, = [p for p in psutil.process_iter(["name"])
+                     if (p.info["name"] or "").lower() == "pottrace.exe" and Path(p.exe()) == exe_host
+                     and "--background" in p.cmdline()]
+            before = query(0x5004)
+            delay = 2.6 if mode == "delayed" else 6.3
+            host.suspend()
+            try:
+                time.sleep(delay)
+            finally:
+                host.resume()
+            after = query(0x5004)
+            print("delayed host while playing", before, after, flush=True)
+            if after - before < delay * 1000 - 400:
+                raise RuntimeError("Player did not keep advancing")
+            time.sleep(9.7 - delay)
+        elif not studio:
+            time.sleep(28.7 if mode == "soak" else 13.7)
         print(mode, "end state", query(0x5006), flush=True)
         time.sleep(1)
     finally:

@@ -6,7 +6,7 @@ using PotTrace.App;
 using PotTrace.Storage;
 
 if (args is ["--privacy-worker",var nonce]) return PrivacyService.RunWorker(nonce);
-var fixture=Path.GetFullPath(args.Single());
+var fixture=Path.GetFullPath(args[0]);
 var root=Path.Combine(fixture,"data");
 var writer=Path.Combine(root,".pottrace.writer");
 if (Path.GetDirectoryName(fixture)!=Path.Combine(Environment.CurrentDirectory,"out") ||
@@ -28,16 +28,19 @@ try
     File.WriteAllBytes(Path.Combine(root,"privacy.enabled"),"PTC1"u8.ToArray());
     var folder=Directory.CreateDirectory(Path.Combine(fixture,"私密 目录")).FullName;
     int count=0;
-    foreach (var mode in new[]{"locked","approve","disabled","folder","deny","outside"})
+    Require(args.Length>1,"Select a playback scenario");
+    foreach (var mode in args.Skip(1))
     {
-        bool active=mode is "locked" or "approve" or "disabled";
+        bool studio=mode is "beauty" or "original" or "originalFolder";
+        Require(studio || mode is "locked" or "approve" or "disabled" or "folder" or "deny" or "outside" or "resume" or "soak" or "cycles" or "delayed" or "timeout","Unknown scenario");
+        bool active=mode is not ("folder" or "deny" or "outside" or "originalFolder");
         bool recorded=mode is not ("deny" or "disabled");
         service.BindCapture((stop,_,encode,prepared)=>ProtectedCapture.Install(root,stop,encode,prepared));
         using (var owner=service.Unlock(password))
             owner.Save(owner.Settings with {
-                Active=active,Record=mode!="disabled",Hidden=mode=="locked",
-                Rules=mode=="approve" ? [new(fixture,"Allowed",VisibleFields.Count,IncludePrivacy:true)] : [],
-                Directories=active ? [] : [new(folder,Record:mode=="folder",Lock:true)]
+                Active=active,Record=mode!="disabled",Hidden=mode=="locked",Original=mode=="original",
+                Rules=mode is "approve" or "resume" or "timeout" ? [new(fixture,"Allowed",VisibleFields.Count,IncludePrivacy:true)] : [],
+                Directories=active ? [] : [new(folder,Record:mode is "folder" or "originalFolder",Lock:true,Original:mode=="originalFolder")]
             });
         // Leaving non-recording mode retains the pause until the owner resumes.
         if (service.Paused)
@@ -48,12 +51,15 @@ try
         }
         service.Lock();
         service.PrepareNextCapture();
-        var parent=mode is "folder" or "deny" ? folder : fixture;
+        var parent=mode is "folder" or "deny" or "originalFolder" ? folder : fixture;
         string media=Path.Combine(parent,mode+"_"+Guid.NewGuid().ToString("N")+".mp4");
-        File.Copy(Path.Combine(fixture,"a.mp4"),media);
-        await Play(fixture,media,mode);
-        await Task.Delay(500);
-        for (int i=0;File.Exists(writer)&&i<150;i++) await Task.Delay(200);
+        File.Copy(Path.Combine(fixture,mode=="soak"?"long.mp4":studio?"studio.mp4":"a.mp4"),media);
+        try { await Play(fixture,media,mode); }
+        finally
+        {
+            await Task.Delay(500);
+            for (int i=0;File.Exists(writer)&&i<150;i++) await Task.Delay(200);
+        }
         Require(!File.Exists(writer),"Statistics host is still running");
         long pending=Directory.GetFiles(root,"*.sealed",SearchOption.AllDirectories).Sum(f=>new FileInfo(f).Length);
         Require(recorded ? pending>0 : pending==0,"Unexpected sealed observations");
@@ -85,11 +91,27 @@ try
             Require(row.Automatic==(mode=="approve"),"Incorrect publication status");
             Console.WriteLine($"  played={session.PlayedMs} ms stay={session.StayMs} ms ended={session.EndReason} interruptions={session.Interruptions} cause={session.LastInterruption}");
             var details=check.Details(session.SessionId);
-            Console.WriteLine("  events "+string.Join(", ",details.Timeline.Take(25).Select(t=>$"{t.Kind}@{t.PositionMs}")));
-            Require(session.IsValid && session.PlayedMs is >12000 and <16500 &&
-                session.EndedUtc!=null && session.Interruptions==0,"Incomplete playback");
-            if (mode=="locked") Require(session.StayMs-session.PlayedMs>=1500,"Pause was counted as playing");
-            Require(details.Segments.Length>0,"Missing playback segments");
+            Console.WriteLine("  events "+string.Join(", ",details.Timeline.Take(25).Select(t=>$"#{t.Sequence} {t.Kind}@{t.PositionMs}+{(t.AtUtc-session.StartedUtc).TotalMilliseconds:F0}ms")));
+            foreach(var gap in session.Quality?.Breaks ?? [])
+                Console.WriteLine($"  {gap.Reason} at {(gap.StartUtc-session.StartedUtc).TotalMilliseconds:F0}ms for {(gap.EndUtc-gap.StartUtc)?.TotalMilliseconds:F0}ms");
+            var played=mode=="soak" ? session.PlayedMs is >177000 and <181500 : session.PlayedMs is >12000 and <16500;
+            Require(session.IsValid && played && session.EndedUtc!=null &&
+                session.EndReason is "Completed" or "MediaClosed" or "Stopped","Incomplete playback");
+            if (mode=="resume")
+                Require(session.Interruptions==1 && session.Quality?.Breaks is [var interruption] &&
+                    (interruption.EndUtc-interruption.StartUtc)?.TotalMilliseconds>=3000 &&
+                    session.StayMs<18000,"Suspension was missed or counted as viewing time");
+            else if (mode=="timeout") Require(session.Interruptions==1 && session.LastInterruption=="Gap",
+                "Long acknowledgement timeout did not interrupt the session");
+            else Require(session.Interruptions==0,"Unexpected playback interruption");
+            if (mode is "locked" or "delayed") Require(session.StayMs-session.PlayedMs>=1500,"Pause was counted as playing");
+            if (mode=="cycles") Require(details.Timeline.Count(t=>t.Kind=="Paused")==12 &&
+                details.Timeline.Count(t=>t.Kind=="Resumed")>=12,"Lost pause transitions");
+            // Only intervals longer than five seconds have a detailed segment.
+            Require(details.Segments.Sum(s=>s.PlayedMs)+session.ShortPlayedMs==session.PlayedMs,
+                "Detailed and short intervals do not account for all playback");
+            if(mode=="cycles") Require(session.ShortPlayedMs==session.PlayedMs,"Short intervals were merged across pauses");
+            else Require(details.Segments.Length>0,"Missing playback segments");
         }
         Console.WriteLine($"{mode} PASS   owner={count} guest={guest.Count} sealed={pending} bytes unlock={watch.ElapsedMilliseconds} ms");
     }
