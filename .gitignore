@@ -23,6 +23,14 @@ pottrace-install.json
 pottrace-bridge.ini
 pottrace-collector.ini
 capture-policy.json
+privacy.enabled
+privacy.capture
+*.ptbackup
+*.binding
+*.sealed
+*.wrap
+*.private.db-*
+.pottrace.writer
 ReShade.ini
 ReShadePreset.ini
 ReShade_Setup_*.exe

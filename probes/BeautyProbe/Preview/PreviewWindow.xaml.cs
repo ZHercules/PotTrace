@@ -221,7 +221,8 @@ public partial class PreviewWindow : Window
             Feedback.Text = L.T("已停止调节 · ") + error.Message;
             try { await Task.Run(player.Reset); }
             catch (Exception) { ShowFeedback("恢复失败，请检查播放器和组件"); }
-            if (!IsVisible && !player.Exited && !closing) Show();
+            // A target change or forced-original rule must leave a hidden
+            // panel hidden. Feedback is available on the next explicit open.
         }
         finally
         {
@@ -247,7 +248,7 @@ public partial class PreviewWindow : Window
     private async Task Finish()
     {
         try { await Task.Run(player.Reset); }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, L.T("PotTrace · 恢复测试画面失败")); }
+        catch (Exception) { ShowFeedback("恢复失败，请检查播放器和组件"); }
         finished = true;
         Close();
     }

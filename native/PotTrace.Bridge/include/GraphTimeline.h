@@ -24,11 +24,15 @@ struct GraphFact {
  double rate=1;
  bool estimatedRate=false,rateKnown=true,rateChange=false;uint64_t rateWindowFrom=0;
  bool positionDiscontinuity=false;
+ uint64_t opening=0;
+ bool privacyLock=false;
 };
 struct GraphTransition {
  uint64_t epoch=0,at=0;std::string path,kind,state;
  std::optional<int64_t> position,duration;double rate=1;bool gap=false;
  bool estimatedRate=false,rateKnown=true;uint64_t rateWindowFrom=0;
+ uint64_t opening=0;
+ bool privacyLock=false;
 };
 // Single consumer. Facts have already passed connection/lifecycle proof; this
 // reducer never obtains identity from a title, command line or delayed script.
@@ -49,6 +53,13 @@ class GraphTimeline {
   out.push_back(emit("Paused",pendingPause->at));lastFact=pendingPause->at;pendingPause.reset();
  }
 public:
+ // Only playback state expires with the policy. Binding IDs continue to
+ // advance for the life of the process, including the retirement watermark.
+ void forgetMedia(){
+  live.clear();streamOrigins.clear();pendingPause.reset();current={};
+  binding=epoch=lastFact=lastHealth=lastState=generation=publishedAt=0;
+  active=healthKnown=false;
+ }
  std::vector<GraphTransition> interrupt(uint64_t at){
   streamOrigins.clear();
   if(!active)return {};
@@ -119,6 +130,7 @@ public:
    if(!active){
     binding=f.binding;generation=f.generation;active=true;lastFact=lastState=lastHealth=f.at;healthKnown=true;
     current={++epoch,f.at,f.path,"MediaOpened",name(f.state),streamOrigin,std::nullopt,1,false};
+    current.opening=f.opening;current.privacyLock=f.privacyLock;
     current.estimatedRate=f.estimatedRate;current.rateKnown=!f.estimatedRate&&f.rateKnown;
     publishedAt=f.at;out.push_back(current);return out;
    }

@@ -1,0 +1,339 @@
+namespace PotTrace.App.Views;
+
+using Microsoft.Win32;
+using PotTrace.Storage;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using System.Runtime.InteropServices;
+
+public sealed partial class PrivacyWindow : Window
+{
+    private readonly App app;
+    private readonly PrivacyService service;
+    private readonly Grid shell = new();
+    private readonly ContentControl page = new();
+    private readonly DispatcherTimer clock;
+    private readonly ListState guestList = new();
+    private ListState ownerList = new() { Details = true };
+    private PrivacyAccess? access;
+    private PrivacySettings settings = new();
+    private IReadOnlyList<PrivacyHistory> history = [];
+    private IReadOnlyList<PrivacyMovie> guest = [];
+    private bool guestFailed;
+    private bool authenticating;
+    private bool editor;
+    private long generation;
+    private long guestLoad;
+    private long lastInput = Environment.TickCount64;
+    private Action? back;
+    private Action? cancelModal;
+    private Action? refreshStatus;
+    private Action? refreshNow;
+    private Action? clearAuth;
+    private Action? refreshManager;
+    private EntryEvents? entry;
+    private IInputElement? focusBeforeModal;
+    private Border? modal;
+    private TextBlock? feedback;
+    private ContextMenu? activeMenu;
+    private bool closed;
+    private bool pickingFile;
+    private int idleMinutes = 5;
+
+    public bool IsGuest => access == null && !authenticating && !editor;
+
+    public PrivacyWindow(App app)
+    {
+        this.app = app;
+        service = app.Privacy ?? throw new InvalidOperationException();
+        StyleWindow(this);
+        Width = 1180; Height = 780; MinWidth = 860; MinHeight = 580;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        page.Margin = new Thickness(17, 10, 17, 12);
+        page.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        page.VerticalContentAlignment = VerticalAlignment.Stretch;
+        shell.Children.Add(page);
+        Content = shell;
+        clock = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Normal, Tick, Dispatcher);
+        service.Locked += AllLocked;
+        service.GuestChanged += GuestChanged;
+        SystemEvents.SessionSwitch += SessionChanged;
+        SystemEvents.PowerModeChanged += PowerChanged;
+        PreviewKeyDown += KeyDownInWindow;
+        PreviewMouseDown += (_, _) => Activity();
+        PreviewMouseWheel += (_, _) => Activity();
+        Deactivated += (_, _) => { if (authenticating || editor) Lock(); };
+        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) Lock(); };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible)
+            {
+                clock.Start();
+                if (IsGuest) LoadGuest();
+            }
+            else { clock.Stop(); Lock(); }
+        };
+        Closed += (_, _) =>
+        {
+            closed = true;
+            clock.Stop();
+            service.Locked -= AllLocked;
+            service.GuestChanged -= GuestChanged;
+            SystemEvents.SessionSwitch -= SessionChanged;
+            SystemEvents.PowerModeChanged -= PowerChanged;
+            Lock();
+        };
+        GuestHome();
+    }
+
+    private void Activity() => lastInput = Environment.TickCount64;
+    private void Tick(object? sender, EventArgs e)
+    {
+        if (access?.Revoked == true) { Lock(); return; }
+        var elapsed = Environment.TickCount64 - lastInput;
+        if ((authenticating && elapsed >= 30000) || (!IsGuest && elapsed >= idleMinutes * 60000L))
+        {
+            Lock();
+            return;
+        }
+        refreshStatus?.Invoke();
+        refreshNow?.Invoke();
+        if (IsGuest && modal == null && titleLanguage != L.Current.Code) GuestHome();
+    }
+
+    private void KeyDownInWindow(object sender, KeyEventArgs e)
+    {
+        Activity();
+        if (e.Key == Key.L && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && !IsGuest)
+        {
+            e.Handled = true;
+            LockAll();
+        }
+        else if (e.Key == Key.Escape && (cancelModal ?? back) is { } close &&
+                 Keyboard.FocusedElement is not ComboBox { IsDropDownOpen: true } && activeMenu?.IsOpen != true)
+        {
+            e.Handled = true;
+            close();
+        }
+    }
+
+    private void SessionChanged(object? sender, SessionSwitchEventArgs e)
+        => Dispatcher.InvokeAsync(Lock, DispatcherPriority.Send);
+    private void PowerChanged(object? sender, PowerModeChangedEventArgs e)
+        => Dispatcher.InvokeAsync(Lock, DispatcherPriority.Send);
+    private void AllLocked()
+    {
+        if (Dispatcher.CheckAccess()) Lock();
+        else Dispatcher.InvokeAsync(Lock, DispatcherPriority.Send);
+    }
+    private void LockAll()
+    {
+        foreach (var window in app.Windows.OfType<PrivacyWindow>().ToArray()) window.Lock();
+        service.Lock();
+    }
+
+    // Turn off taskbar and switcher previews while private content is on screen.
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
+    private bool Pick(CommonDialog dialog)
+    {
+        var session = access;
+        if (session == null || session.Revoked) return false;
+        pickingFile = true;
+        try { return dialog.ShowDialog(this) == true && access == session && !session.Revoked; }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or COMException or InvalidOperationException)
+        { Notify("操作未完成"); return false; }
+        finally { pickingFile = false; }
+    }
+    private static void Shield(Window window, bool on)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd != IntPtr.Zero) SetWindowDisplayAffinity(hwnd, on ? 0x11u : 0u);
+    }
+
+    public void Lock()
+    {
+        entry?.Reset();
+        if (IsGuest && modal == null && !closed) return;
+        generation++;
+        shell.Visibility = Visibility.Hidden;
+        if (pickingFile)
+        {
+            var owner = new WindowInteropHelper(this).Handle;
+            var popup = GetWindow(owner, 6); // GW_ENABLEDPOPUP
+            if (popup != IntPtr.Zero && popup != owner && GetWindow(popup, 4) == owner)
+                PostMessage(popup, 0x10, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE on our own file picker
+        }
+        page.Content = null;
+        if (activeMenu != null) activeMenu.IsOpen = false;
+        activeMenu = null;
+        entry?.Dispose();
+        entry = null;
+        var session = access;
+        access = null;
+        Dismiss(false);
+        editor = authenticating = false;
+        if (IsKeyboardFocusWithin) Keyboard.ClearFocus();
+        FocusManager.SetFocusedElement(this, null);
+        settings = new();
+        history = [];
+        ownerList = new() { Details = true };
+        edits = null;
+        refreshNow = refreshStatus = back = null;
+        feedback = null;
+        session?.Dispose();
+        if (closed) return;
+        guest = [];
+        if (!IsVisible) GuestHome();
+        shell.Visibility = Visibility.Visible;
+        Shield(this, false);
+        if (IsVisible) LoadGuest();
+    }
+
+    private void GuestChanged()
+    {
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (closed) return;
+            if (access?.Revoked == true) { Lock(); return; }
+            if (access == null)
+            {
+                guest = [];
+                // A withdrawal must not leave an old grid, including the
+                // manager's independent copy, readable during the next load.
+                if (refreshManager != null) Dismiss(false);
+                if (!editor) page.Content = null;
+                LoadGuest();
+            }
+        }, DispatcherPriority.Send);
+    }
+
+    private async void LoadGuest()
+    {
+        var id = ++guestLoad;
+        IReadOnlyList<PrivacyMovie> rows;
+        bool failed;
+        try { rows = await Task.Run(service.Guest); failed = false; }
+        catch { rows = []; failed = true; }
+        if (id != guestLoad || access != null || closed || editor) return;
+        if (page.Content == null || !guest.SequenceEqual(rows) || guestFailed != failed)
+        {
+            guest = rows;
+            guestFailed = failed;
+            GuestHome();
+            refreshManager?.Invoke();
+        }
+    }
+
+    private void ShowPage(UIElement body, Action? goBack = null, FrameworkElement? badge = null)
+    {
+        generation++;
+        entry?.Dispose();
+        entry = null;
+        titleLanguage = L.Current.Code;
+        Title = L.T("PotTrace · 播放统计");
+        back = goBack;
+        refreshNow = refreshStatus = null;
+        feedback = Text("", 13, "AccentBrush", true);
+        feedback.Visibility = Visibility.Collapsed;
+        page.Content = Layout(body, bottom: feedback);
+        if (badge != null || access != null)
+            entry = new EntryEvents(this, badge ?? page, () => modal == null && !editor && activeMenu?.IsOpen != true,
+                () => badge != null && service.MouseEntry, () => { if (access == null) Authenticate(); else ReturnHome(); });
+    }
+    private string titleLanguage = "";
+
+    private void Notify(string key)
+    {
+        if (feedback == null) return;
+        feedback.Text = L.T(key);
+        feedback.Visibility = Visibility.Visible;
+    }
+
+    private void Dialog(UIElement contents, double width, Action? cancel = null, IInputElement? focus = null)
+    {
+        if (modal == null) focusBeforeModal = Keyboard.FocusedElement;
+        else shell.Children.Remove(modal);
+        refreshManager = null;
+        cancelModal = cancel ?? (() => Dismiss());
+        page.IsEnabled = false;
+        modal = Shade(contents, width, focus);
+        shell.Children.Add(modal);
+    }
+
+    private void Dismiss(bool restore = true)
+    {
+        cancelModal = refreshManager = null;
+        clearAuth?.Invoke();
+        clearAuth = null;
+        if (modal != null) shell.Children.Remove(modal);
+        modal = null;
+        page.IsEnabled = true;
+        if (restore && focusBeforeModal is UIElement { IsVisible: true } target) target.Focus();
+        focusBeforeModal = null;
+    }
+
+    private void Confirm(string heading, string message, string accept, Action confirm, string cancel = "取消")
+    {
+        var cancelButton = Command(cancel, () => Dismiss());
+        Dialog(Stack(Heading(heading), Gap(Text(message), 12, 15),
+            Bar(new Border(), cancelButton, Command(accept, () => { Dismiss(false); confirm(); }, true))),
+            510, focus: cancelButton);
+    }
+
+    private Button LockButton()
+    {
+        var button = Command("立即上锁", LockAll, true);
+        System.Windows.Automation.AutomationProperties.SetName(button, L.T("立即上锁所有统计窗口"));
+        return button;
+    }
+
+    private static TextBlock Badge() => Text("PotTrace", 17, "AccentBrush", true);
+
+    private FrameworkElement SectionBar(string title, Action goBack, params UIElement?[] extras)
+        => Gap(Bar(Row(Badge(), Text(L.T(title), 22, strong: true)), Row(extras),
+            Command("←  返回", goBack), LockButton()), bottom: 14);
+
+    private async Task OwnerAction(Action<PrivacyAccess> work, Action success)
+    {
+        if (access is not { } current) return;
+        var id = generation;
+        try
+        {
+            await Task.Run(() => work(current));
+            if (id == generation && access == current) success();
+        }
+        catch
+        {
+            if (id == generation && access == current) Notify("操作未完成，记录可能已变化。请重新核对。");
+        }
+    }
+
+    private async void ReloadOwner(Action? after = null)
+    {
+        if (access is not { } current) return;
+        var id = ++generation;
+        try
+        {
+            var snapshot = await Task.Run(() => (Settings: current.Settings, History: current.History()));
+            if (access != current || generation != id) return;
+            settings = snapshot.Settings;
+            idleMinutes = settings.IdleMinutes;
+            history = snapshot.History;
+            (after ?? OwnerHome)();
+        }
+        catch
+        {
+            if (access != current || generation != id) return;
+            ShowPage(Stack(SectionBar("本人视图", Lock), Command("暂时无法加载，重试", () => ReloadOwner())));
+        }
+    }
+}

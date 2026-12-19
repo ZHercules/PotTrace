@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 
 namespace PotTrace.BeautyPreview;
 
@@ -17,9 +16,10 @@ internal sealed class TestPlayer
     private const uint Command = 0x111, Query = 0x400, SetRedraw = 11;
     private readonly Process process;
     private readonly nint main;
-    private readonly string directory, connectionString;
+    private readonly string directory;
     private readonly OwnedShader? shader;
     private readonly MemoryMappedViewAccessor? mpv;
+    private MemoryMappedViewAccessor? potPlayer;
     public bool IsMpv => mpv != null;
     private readonly bool rendererReady = true;
     public bool RendererReady => mpv != null ? mpv.ReadInt32(12) == 1 : rendererReady;
@@ -39,7 +39,7 @@ internal sealed class TestPlayer
         if (!SupportsFace) throw new InvalidOperationException(L.T("未安装精准面部组件"));
         face ??= new FacePreview(process, main, models);
     }
-    private (string Title, string Session, long Duration, nint Surface)? bound;
+    private (int Token, nint Surface)? bound;
     public bool Exited => process.HasExited;
     public nint Main => main;
     public string SettingsPath { get; }
@@ -81,7 +81,6 @@ internal sealed class TestPlayer
         Installed = D3D11 = true;
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
         directory = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
-        connectionString = "";
         SettingsPath = Path.Combine(root, "Data", "settings.json");
         Statistics = Path.Combine(directory, "PotTrace.exe");
         L.SetLanguage(L.ReadPreference(SettingsPath));
@@ -94,9 +93,7 @@ internal sealed class TestPlayer
             !string.Equals(process.MainModule?.FileName, Path.Combine(root, "mpv.exe"), StringComparison.OrdinalIgnoreCase) ||
             !File.Exists(Path.Combine(root, "PotTraceFace.addon64")))
             throw new InvalidOperationException(L.T("播放器已更换"));
-        var name = FormattableString.Invariant($@"Local\PotTrace.Mpv.{pid}.{process.StartTime.ToFileTimeUtc()}");
-        using var file = MemoryMappedFile.OpenExisting(name, MemoryMappedFileRights.ReadWrite);
-        mpv = file.CreateViewAccessor(0, 16);
+        mpv = OpenSignal("Mpv");
         while (!process.HasExited)
         {
             process.Refresh();
@@ -168,11 +165,6 @@ internal sealed class TestPlayer
             File.Exists(Path.Combine(AppContext.BaseDirectory, "PotTrace.FaceHost.exe")) &&
             File.Exists(Path.Combine(models, "face_landmarker.task"));
         SupportsBody &= SupportsFace && File.Exists(Path.Combine(models, "pose_landmarker_lite.task"));
-        connectionString = new SqliteConnectionStringBuilder
-        {
-            DataSource = Path.Combine(data, "pottrace.db"), Mode = SqliteOpenMode.ReadOnly, DefaultTimeout = 1
-        }.ToString();
-
         var exe = Verified(Path.Combine(folder, "PotPlayerMini64.exe"),
             installed && state.TryGetProperty("LauncherHash", out var launcher) ? launcher.GetString() ?? "" :
             "6F0F63BEE95D6715E0656F8B0BCBCCE0CC3B27F03F012C8B8C4C34557A2E1CB7");
@@ -215,22 +207,20 @@ internal sealed class TestPlayer
             "BDD42462F4690F64C35BABD177F8A15BD31F020E2177D50FEA0C227ADD43E00D");
     }
 
-    private string Session(string title)
+    // The two adapters expose the same four integers. Only the player writes
+    // the signed current token. Zero also covers a forced-original policy.
+    private MemoryMappedViewAccessor OpenSignal(string adapter)
     {
-        using var connection = new SqliteConnection(connectionString);
-        connection.Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT Id, json_extract(Payload,'$.SourcePath') FROM Session
-            WHERE json_extract(Payload,'$.EndedUtc') IS NULL LIMIT 2
-            """;
-        using var reader = command.ExecuteReader();
-        if (!reader.Read()) throw new InvalidOperationException(L.T("请先打开影片并等待统计连接"));
-        var session = reader.GetString(0);
-        var name = Path.GetFileName(reader.GetString(1));
-        if (name.Length == 0 || !title.Contains(name, StringComparison.OrdinalIgnoreCase) || reader.Read())
+        var name = FormattableString.Invariant($@"Local\PotTrace.{adapter}.{process.Id}.{process.StartTime.ToFileTimeUtc()}");
+        try
+        {
+            using var file = MemoryMappedFile.OpenExisting(name, MemoryMappedFileRights.ReadWrite);
+            return file.CreateViewAccessor(0, 16);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
             throw new InvalidOperationException(L.T("无法唯一确认当前影片"));
-        return session;
+        }
     }
 
     private void CheckOwner(nint window)
@@ -273,40 +263,24 @@ internal sealed class TestPlayer
 
     public void Check(bool refresh = true)
     {
-        if (mpv != null)
-        {
-            CheckOwner(main);
-            var currentToken = mpv.ReadInt32(0);
-            if (currentToken == 0 || IsIconic(main) || !IsWindowVisible(main))
-                throw new InvalidOperationException(L.T("mpv 视频窗口未就绪"));
-            long token = Math.Abs((long)currentToken);
-            if (bound.HasValue && bound.Value.Duration != token)
-                throw new InvalidOperationException(L.T("影片或视频窗口已变化"));
-            paused = currentToken < 0;
-            bound = ("mpv", "", token, main);
-            mpv.Write(4, (int)token);
-            if (refresh && face != null)
-            {
-                face.Pulse(paused);
-                if (paused && face.Retry) Repaint(main);
-            }
-            return;
-        }
-        var state = Send(main, Query, 0x5006);
-        if (IsIconic(main) || !IsWindowVisible(main) || state is not (1 or 2))
+        CheckOwner(main);
+        var signal = mpv ?? (potPlayer ??= OpenSignal("PotPlayer"));
+        int active = signal.ReadInt32(0);
+        if (active is 0 or int.MinValue || IsIconic(main) || !IsWindowVisible(main))
+            throw new InvalidOperationException(L.T("无法唯一确认当前影片"));
+        long state = IsMpv ? (active < 0 ? 1 : 2) : Send(main, Query, 0x5006);
+        if (state is not (1 or 2))
             throw new InvalidOperationException(L.T("请保持影片可见"));
         paused = state == 1;
-        var duration = Send(main, Query, 0x5002);
-        var title = new StringBuilder(1024);
-        GetWindowTextW(main, title, title.Capacity);
-        var current = (title.ToString(), Session(title.ToString()), duration, Surface());
-        if (duration <= 0 || (bound != null && bound != current))
+        var current = (Token: Math.Abs(active), Surface: IsMpv ? main : Surface());
+        if ((bound != null && bound != current) || Math.Abs((long)signal.ReadInt32(0)) != current.Token)
             throw new InvalidOperationException(L.T("影片或视频窗口已变化"));
         bound = current;
+        signal.Write(4, current.Token);
         if (refresh && face != null)
         {
             face.Pulse(paused);
-            if (paused && face.Retry) Repaint(current.Item4);
+            if (paused && face.Retry) Repaint(current.Surface);
         }
     }
 
@@ -404,7 +378,7 @@ internal sealed class TestPlayer
         }
         finally
         {
-            mpv?.Write(4, 0);
+            (mpv ?? potPlayer)?.Write(4, 0);
             bound = null;
             shader?.Restore();
         }
@@ -421,7 +395,6 @@ internal sealed class TestPlayer
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint h, out Rect rect);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint h, out uint owner);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(nint h, StringBuilder text, int count);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(nint h, StringBuilder text, int count);
     [DllImport("user32.dll")] private static extern nint SendMessageTimeoutW(nint h, uint msg, nint wp, nint lp, uint flags, uint ms, out nint result);
     [DllImport("user32.dll")] private static extern bool PostMessageW(nint h, uint msg, nint wp, nint lp);
     [DllImport("user32.dll")] private static extern bool RedrawWindow(nint h, nint rect, nint region, uint flags);

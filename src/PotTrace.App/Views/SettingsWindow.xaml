@@ -8,6 +8,7 @@
    <TextBlock Text="{loc:Tr '播放记录仅保存在本机。'}" Foreground="{DynamicResource MutedBrush}"/>
   </DockPanel>
   <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+   <Button Content="{loc:Tr '管理记录…'}" Click="ManageClick" HorizontalAlignment="Left" Margin="0,0,0,10"/>
    <Border Style="{StaticResource Surface}"><StackPanel>
     <TextBlock Text="{loc:Tr '播放采集'}" Style="{StaticResource SectionTitle}"/>
     <CheckBox x:Name="CaptureEnabled" Content="{loc:Tr '启用播放统计'}" Margin="0,10,0,6"/>

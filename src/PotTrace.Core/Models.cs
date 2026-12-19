@@ -17,6 +17,9 @@ public sealed record SessionRecord
     public bool IsValid {get;init;}
     public CaptureMode Mode {get;init;}
     public string? EndReason {get;init;}
+    // null identifies sessions written before interruption tracking.
+    public int? Interruptions {get;init;}
+    public string? LastInterruption {get;init;}
 }
 public sealed record SessionDayRecord(Guid SessionId,DateOnly Date,long StayMs,long PlayedMs,long ShortPlayedMs);
 public sealed record SegmentRecord(Guid SegmentId,Guid SessionId,Guid SourceId,int Order,DateTimeOffset StartedUtc,DateTimeOffset EndedUtc,long StartMs,long EndMs,long PlayedMs,double? Rate,string EndReason)

@@ -33,11 +33,15 @@ public partial class MainWindow:Window
     private bool refreshing;
     private bool refreshAgain;
     private HistoryFilter filter=new();
+    private PrivacyLayout layout=new();
     public MainWindow(App host)
     {
         this.host=host;repository=new(host.Database);library=new(host.Database);vm=new((scope,ct)=>Task.Run(()=>repository.GetMoviesAsync(scope,ct),ct),host.Settings.Mode);InitializeComponent();
         UpdateLanguageMenu();
         ShowProduct();
+        PrivacyWindow.AttachEntry(this,ProductBadge,
+            ()=>!libraryDialogOpen && host.Privacy==null && Movies.ContextMenu?.IsOpen!=true,
+            ()=>PrivacyWindow.Setup(this,host));
         Overview.SegmentSelected += ShowSegment;
         Overview.SetModes(host.Settings.CompactClock, host.Settings.CompactHeat);
         Overview.ModesChanged += async (clock,heat) => await Run(() => host.SaveChartModesAsync(clock,heat));
@@ -68,7 +72,8 @@ public partial class MainWindow:Window
     {
         var selected=requestedMovie ?? (Movies.SelectedItem as MovieRow)?.MovieKey;
         requestedMovie=null;
-        filter=new(FromDate.SelectedDate is {} f?DateOnly.FromDateTime(f):null,ToDate.SelectedDate is {} t?DateOnly.FromDateTime(t):null,Search.Text.Trim() is {Length:>0} text?text:null,Offset:page*100,Limit:100);
+        filter=new(FromDate.SelectedDate is {} f?DateOnly.FromDateTime(f):null,ToDate.SelectedDate is {} t?DateOnly.FromDateTime(t):null,Search.Text.Trim() is {Length:>0} text?text:null,Offset:page*100,Limit:100)
+            {Sort=layout.Sort,Descending=layout.Descending};
         var initialSelection=Movies.SelectedItem as MovieRow;
         await vm.RefreshAsync(filter,default);
         if(libraryDialogOpen || Movies.ContextMenu?.IsOpen==true)return;
@@ -90,6 +95,7 @@ public partial class MainWindow:Window
     }
     private void UpdateStatus(bool refreshName=false)
     {
+        if(host.Privacy!=null)return;
         PauseButton.Content=!host.Settings.Enabled?L.T("启用统计"):host.Settings.RecordingPaused?L.T("恢复统计"):L.T("暂停统计");
         StatusText.Text=L.F($"{(!host.Settings.Enabled?L.T("统计已关闭"):host.Settings.RecordingPaused?L.T("统计已暂停"):host.PlayerCount==0?(host.IsMpv?L.T("等待 mpv 连接"):L.T("等待 PotPlayer 连接")):host.Status)}  ·  {host.PlayerCount} 个播放器  ·  {(host.Settings.Mode==CaptureMode.Simple?L.T("精简"):L.T("详细"))}采集  ·  时长按实际播放时间累计");
         var latest=host.Latest;
@@ -286,6 +292,39 @@ public partial class MainWindow:Window
         });
     }
 
+    internal async Task<bool?> ManageListAsync(Window owner)
+    {
+        async Task<PrivacyMovie[]> Rows(PrivacyLayout choice)
+        {
+            var scope=filter with {Sort=choice.Sort,Descending=choice.Descending,Limit=5000,Offset=0};
+            var rows=new List<PrivacyMovie>();
+            do
+            {
+                var batch=await Task.Run(()=>repository.GetMoviesAsync(scope,default));
+                if(!owner.IsVisible)return [];
+                rows.AddRange(batch.Select(x=>new PrivacyMovie(x.MovieKey,x.FileName,checked((int)x.OpenCount),
+                    x.PlayedMs,x.LastOpened.LocalDateTime)));
+                if(batch.Count<scope.Limit)break;
+                scope=scope with {Offset=rows.Count};
+            }while(true);
+            return rows.ToArray();
+        }
+        var items=await Rows(layout);
+        if(!owner.IsVisible)return null;
+        string? key=null;
+        var result=PrivacyWindow.ShowManager(owner,items,layout,(choice,id)=>{layout=choice;key=id;});
+        if(result!=true)return result;
+        var sorted=await Rows(layout);
+        if(!owner.IsVisible)return null;
+        page=Math.Max(0,Array.FindIndex(sorted,x=>x.Key==key))/100;
+        requestedMovie=key;
+        Movies.RowHeight=layout.Compact?29:37;
+        Movies.Columns[1].Visibility=layout.Count?Visibility.Visible:Visibility.Collapsed;
+        Movies.Columns[2].Visibility=layout.Played?Visibility.Visible:Visibility.Collapsed;
+        Movies.Columns[3].Visibility=layout.Last?Visibility.Visible:Visibility.Collapsed;
+        await RefreshAsync();
+        return result;
+    }
     private void SettingsClick(object sender,RoutedEventArgs e){new SettingsWindow(host){Owner=this}.ShowDialog();UpdateStatus();}
     private void RulesClick(object sender,RoutedEventArgs e)=>MessageBox.Show(this,L.T("当前影片停留严格超过 10 秒才计为一次打开；暂停只增加停留。\n累计时长为实际播放经过时间，重复观看重复累计。\n详细片段必须连续实际播放超过 5 秒，暂停、跳转、失联会截断；连续变速作为片段内事件记录。\n默认按完整文件名归并。可修改影片显示名称或管理来源；已验证的相同内容可汇总热度。\n采集模式从下一会话生效；旧精简记录没有明细。\n采样存在边界误差，不提供帧级精度。"),L.T("统计规则 · v1"));
     private async void ExportClick(object sender,RoutedEventArgs e)

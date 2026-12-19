@@ -1,0 +1,150 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using PotTrace.App.Settings;
+using PotTrace.Storage;
+
+namespace PotTrace.App;
+
+public partial class App
+{
+    public async Task EnablePrivacyAsync(string password, string recoveryCode)
+    {
+        if (Privacy != null || migrating || stopping) throw new InvalidOperationException();
+        migrating = true;
+        await settingsGate.WaitAsync();
+        await ingestionGate.WaitAsync();
+        var old = Settings;
+        try
+        {
+            capturePolicy ??= new(Path.Combine(dataDirectory,"capture-policy.json"));
+            await capturePolicy.UpdateAsync(false,true,default);
+            await Writer.SetCaptureEnabledAsync(false,default);
+            var protectedService = await Task.Run(() => PrivacyService.Create(dataDirectory,password,recoveryCode,
+                Database,old.ExcludedDirectories ?? [],!old.Enabled || old.RecordingPaused));
+            Privacy = protectedService;
+            Latest = null;
+            window?.Close();
+            window = null;
+            Writer = null!;
+            Database = null!;
+            Settings = old with { ExcludedDirectories=null };
+            await SettingsStore.SaveAsync(Settings,default);
+            BindPrivacy(false);
+        }
+        catch
+        {
+            if (PrivacyVault.Exists(dataDirectory))
+            {
+                // No legacy fallback, even when migration was interrupted.
+                window?.Hide();
+                Shutdown(1);
+            }
+            else
+            {
+                await Writer.SetCaptureEnabledAsync(old.Enabled && !old.RecordingPaused,default);
+                if (capturePolicy != null) await capturePolicy.UpdateAsync(old.Enabled,old.RecordingPaused,default);
+            }
+            throw;
+        }
+        finally
+        {
+            ingestionGate.Release();
+            settingsGate.Release();
+            migrating = false;
+        }
+        ShowHistory();
+    }
+
+    private void ProtectedStatus(PrivacyService service)
+    {
+        Status = service.CaptureStopped ? "统计已暂停" : service.RecordingCount > 0 ? "正在采集" :
+            IsMpv ? "等待 mpv 连接" : "等待 PotPlayer 连接";
+    }
+
+    private void BindPrivacy(bool keepPaused)
+    {
+        var service = Privacy ?? throw new InvalidOperationException();
+        service.StopRequested += ProtectedCapture.SignalStop;
+        var marker = Path.Combine(dataDirectory,"privacy.enabled");
+        if (!File.Exists(marker)) File.WriteAllBytes(marker, "PTC1"u8.ToArray());
+        Settings = Settings with { ExcludedDirectories=null };
+        service.BindCapture((stop, paused, encode) =>
+        {
+            var revision = ProtectedCapture.Install(dataDirectory,stop,encode);
+            void Sync()
+            {
+                Settings = Settings with { Enabled=true, RecordingPaused=paused, ExcludedDirectories=null };
+                ProtectedStatus(service);
+            }
+            if (Dispatcher.CheckAccess()) Sync();
+            else Dispatcher.InvokeAsync(async () =>
+            {
+                await settingsGate.WaitAsync();
+                try { Sync(); await SettingsStore.SaveAsync(Settings,default); }
+                catch (Exception e) when (e is UnauthorizedAccessException or IOException) { Log(e); }
+                finally { settingsGate.Release(); }
+            });
+            return revision;
+        },keepPaused);
+    }
+
+}
+
+public static class ProtectedCapture
+{
+    public static void SignalStop(Guid instance, Guid epoch)
+    {
+        string name=@"Local\PotTrace.Stop."+instance.ToString("D").ToUpperInvariant()+"."+epoch.ToString("D").ToUpperInvariant();
+        try
+        {
+            if (EventWaitHandle.TryOpenExisting(name,out var signal))
+                using (signal) signal.Set();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or WaitHandleCannotBeOpenedException)
+        {
+            // The service always blocks this epoch, even after the player exits.
+        }
+    }
+    public static long Install(string directory, bool stopped, Func<long,byte[]> encode)
+    {
+        string filename = Path.Combine(directory,"capture-policy.json");
+        long previous = 0;
+        if (File.Exists(filename))
+        {
+            try
+            {
+                using var file = File.OpenRead(filename);
+                if (file.Length <= 4096) previous = JsonSerializer.Deserialize<CapturePolicy>(file)?.Revision ?? 0;
+            }
+            catch (JsonException) { /* A malformed old grant never supplies the new state. */ }
+        }
+        long revision = Math.Max(DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond,checked(previous + 1));
+        var rules = encode(revision);
+        try
+        {
+            // Native readers require both files and identical revisions. The
+            // intermediate state blocks capture regardless of update order.
+            Replace(Path.Combine(directory,"privacy.capture"),
+                ProtectedData.Protect(rules,null,DataProtectionScope.CurrentUser));
+            Replace(filename,JsonSerializer.SerializeToUtf8Bytes(new CapturePolicy(true,stopped,revision)));
+            return revision;
+        }
+        finally { CryptographicOperations.ZeroMemory(rules); }
+    }
+
+    private static void Replace(string path,byte[] contents)
+    {
+        string stage = path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try
+        {
+            using (var file = new FileStream(stage,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            {
+                file.Write(contents);
+                file.Flush(true);
+            }
+            File.Move(stage,path,true);
+        }
+        finally { if(File.Exists(stage))File.Delete(stage); }
+    }
+}

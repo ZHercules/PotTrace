@@ -2,6 +2,7 @@
 #include "../../native/PotTrace.Bridge/src/Bridge.cpp"
 #include <iostream>
 #include <stdexcept>
+#include "PrivacyFixture.h"
 namespace {
 long long hostState=1,hostPosition=0,hostDuration=120000;
 bool hostAvailable=true;
@@ -52,6 +53,146 @@ int main(){int failures=0;
  });
  test("Graph disable preserves workers for later re-enable",[]{State s;s.graphMode=true;auto previous=state;state=&s;PotTrace_Shutdown();state=previous;
   check(!s.stop,"script finalization killed graph workers permanently");});
+ test("Privacy protocol stamps even the first callback",[]{State s;deliver(s,"Open");
+  check(s.outgoing.front().json.find("\"captureRevision\":0")!=std::string::npos,"missing revision");
+  check(s.outgoing.front().json.find("\"privacyLock\":false")!=std::string::npos,"missing privacy decision");});
+ test("Protected recording requires a matching, intact local rule set",[]{
+  privacy_fixture::Fixture f; State s;s.policyFile=f.policy;
+  refreshPolicy(s);
+  check(!s.rules->capture(),"missing rules permitted capture");
+  f.protect(2,{});refreshPolicy(s);
+  check(!s.rules->capture(),"mismatched revision permitted capture");
+  f.protect(1,{{11,f.hidden},{16,f.allowed.parent_path()}});
+  refreshPolicy(s);check(s.rules->capture(),"valid protected policy rejected");
+  auto privateResult=s.rules->decide(utf8(f.blocked.native()));
+  check(privateResult.block&&privateResult.lock,"private child did not inherit restrictions");
+  check(!s.rules->decide(utf8(f.ordinary.native())).block,"matched sibling with common prefix");
+  check(!s.rules->decide(utf8(f.allowed.native())).block,"confirmed child exception ignored");
+  check(s.rules->decide("C:\\definitely-absent\\file.mp4").block,"unresolved target accepted");
+  check(s.rules->decide("\\\\share\\x.mp4").block,"network path accepted");
+  check(s.rules->decide("C:\\movie.mp4:stream").block,"alternate stream accepted");
+  s.path=utf8(f.ordinary.native());emit(s,"MediaOpened",10,utc());
+  check(!s.outgoing.empty(),"ordinary movie not captured");
+  auto old=s.rules;f.update(2,true);
+  check(!old->current(f.policy),"stale retry remained authorized");
+  refreshPolicy(s);check(s.outgoing.empty()&&s.path.empty(),"pause retained media");
+  f.update(3);f.protect(3,{{32,{}}});refreshPolicy(s);
+  check(s.rules->capture()&&s.rules->original,"global original should only block effects");
+  std::ofstream(f.rules).put('!');refreshPolicy(s);
+  check(!s.rules->capture(),"damaged package permitted capture");
+  f.update(4);f.protect(4,{{128,{}}});refreshPolicy(s);
+  check(s.rules->trusted()&&!s.rules->capture()&&!s.rules->original,"protected stop failed or disabled Studio");
+  f.update(5);f.protect(5,{{160,{}}});refreshPolicy(s);
+  check(s.rules->trusted()&&!s.rules->capture()&&s.rules->original,"combined stop/original grant invalid");
+  f.update(6);f.protect(6,{{67,f.hidden},{16,f.allowed.parent_path()}});refreshPolicy(s);
+  check(s.rules->decide(utf8(f.allowed.native())).block,"child exception bypassed legacy exclusion");
+ });
+ test("Per-open withdrawal drops queued events and expires on a real open",[]{
+  privacy_fixture::Fixture f; State s;s.policyFile=f.policy;f.protect(1,{});refreshPolicy(s);
+  s.epoch=guid();s.path=utf8(f.ordinary.native());emit(s,"MediaOpened",1,utc());
+  auto name=wide("Local\\PotTrace.Stop."+s.instance+"."+s.epoch);
+  auto signal=OpenEventW(EVENT_MODIFY_STATE,FALSE,name.c_str());
+  check(signal&&SetEvent(signal),"unable to stop a protected open");
+  CloseHandle(signal);
+  emit(s,"Snapshot",2,utc());
+  check(s.outgoing.empty()&&!s.outBytes,"old media survived an owner stop");
+  f.update(2);f.protect(2,{});refreshPolicy(s);s.epoch=s.signalEpoch;
+  emit(s,"Snapshot",3,utc());check(s.outgoing.empty(),"policy change resumed a stopped film");
+  s.epoch=guid();s.path=utf8(f.ordinary.native());emit(s,"MediaOpened",4,utc());
+  check(s.outgoing.size()==1,"reopening a movie did not reset the stop signal");
+ });
+ test("Directory decisions precede graph queue and never expose the lock target",[]{
+  privacy_fixture::Fixture f;f.protect(1,{{11,f.hidden}});
+  State s;s.graphMode=s.collectorMode=s.confirmCallbackPath=true;s.policyFile=f.policy;
+  struct Restore {State* previous=state;~Restore(){state=previous;}} restore;
+  state=&s;
+  updateCapture(s);
+  auto path=utf8(f.blocked.native());
+  auto script=[&](const std::string& action){
+   auto line=action+"\t12345\t123\t"+path;
+   PotTrace_Enqueue(reinterpret_cast<const uint8_t*>(line.data()),uint32_t(line.size()));
+   resolveCurrent(s);
+  };
+  script("Open");check(s.outgoing.empty(),"preload locked the owner window");
+  script("Start");script("Time");
+  check(s.outgoing.size()==1 && s.outgoing.front().json.find("\"privacyLock\":true")!=std::string::npos,
+        "directory did not issue exactly one anonymous lock event");
+  check(s.outgoing.front().json.find("hidden-token")==std::string::npos &&
+        s.outgoing.front().json.find("\"positionMs\":null")!=std::string::npos && !s.item.current(GetTickCount64()+1),
+        "blocked callback retained media");
+  check(PotTrace_AllowSource(path.data(),uint32_t(path.size()),1,1)==0,"blocked graph source authorized");
+  PotTraceGraphPacket packet;packet.path=path.data();packet.pathLength=uint32_t(path.size());
+  packet.binding=1;packet.qualified=1;packet.state=2;packet.captureRevision=1;packet.begin=packet.at=GetTickCount64();
+  check(PotTrace_Graph(&packet)==2 && s.graphBytes==0,"unapproved observation reached warmup");
+  auto segment=packet;segment.kind=2;segment.path=nullptr;segment.pathLength=0;segment.position=456;
+  check(PotTrace_Graph(&segment)==2 && s.graphBytes==0,"unapproved progress reached the stream origin cache");
+  auto token=s.surface.view->current;
+  check(token>0,"Studio unavailable during directory block");
+  script("Pause");check(s.surface.view->current==-token,"pause changed Studio media token");
+  script("Resume");check(s.surface.view->current==token,"resume changed Studio media token");
+  script("Close");check(s.surface.view->current==0,"old Studio token survived close");
+  path=utf8(f.ordinary.native());script("Open");script("Start");
+  check(s.surface.view->current!=token && s.surface.view->current!=0,"new video reused the old Studio token");
+  check(PotTrace_AllowSource(path.data(),uint32_t(path.size()),1,1)>0,"ordinary source rejected");
+  packet.path=path.data();packet.pathLength=uint32_t(path.size());packet.captureRevision=1;
+  Sleep(20);packet.begin=packet.at=GetTickCount64();
+  check(PotTrace_Graph(&packet)==0 && s.graphBytes>0,"allowed observation rejected");
+  GraphFact fact;fact.binding=1;fact.qualified=true;fact.begin=fact.at=packet.at;
+  fact.state=GraphState::Playing;fact.path=path;graphCallback(s,fact,utc());
+  auto recording=s.epoch;check(!recording.empty(),"ordinary open did not supply a token");
+  f.protect(2,{{32,{}}});f.update(2,true);updateCapture(s);
+  check(s.surface.view->current==0 && !s.graphBytes && s.outgoing.empty() && s.path.empty(),"old buffers survived pause");
+  f.protect(3,{});f.update(3);updateCapture(s);
+  check(PotTrace_Graph(&packet)==2,"late result crossed revision");
+  fact.binding=2;fact.begin=fact.at=GetTickCount64();graphCallback(s,fact,utc());
+  check(s.epoch==recording,"changing policy invented a new film");
+  script("Close");script("Open");script("Start");
+  fact.kind=GraphFactKind::Closed;graphCallback(s,fact,utc());
+  fact.kind=GraphFactKind::Ready;fact.binding=3;graphCallback(s,fact,utc());
+  check(s.epoch!=recording,"actual reopen reused a media epoch");
+ });
+ test("A graph-only open and transient invalid rules survive a policy refresh",[]{
+  privacy_fixture::Fixture f;f.protect(1,{});
+  State s;s.graphMode=true;s.policyFile=f.policy;updateCapture(s);
+  GraphFact fact;fact.binding=1;fact.opening=110;fact.qualified=true;fact.begin=fact.at=500;
+  fact.state=GraphState::Playing;fact.path=utf8(f.ordinary.native());fact.privacyLock=true;
+  graphCallback(s,fact,utc());
+  check(s.outgoing.back().json.find("\"privacyLock\":true")!=std::string::npos,"missing open lock");
+  auto recording=s.epoch;
+  f.protect(2,{});updateCapture(s);
+  check(!s.rules->capture()&&s.path.empty(),"mixed policy files failed open");
+  f.update(2);updateCapture(s);
+  fact.binding=2;fact.begin=fact.at=600;graphCallback(s,fact,utc());
+  check(recording==s.epoch&&s.outgoing.back().json.find("\"privacyLock\":false")!=std::string::npos,"same graph re-locked");
+  f.protect(3,{});f.update(3);updateCapture(s);
+  fact.binding=3;fact.opening=111;fact.begin=fact.at=700;graphCallback(s,fact,utc());
+  check(recording!=s.epoch,"new graph reused a previous epoch");
+ });
+ test("Changing an idle policy does not mark the next open as interrupted",[]{
+  privacy_fixture::Fixture f;f.protect(1,{});
+  State s;s.graphMode=true;s.policyFile=f.policy;updateCapture(s);
+  emit(s,"InstanceStarted",1,utc());
+  f.update(2);f.protect(2,{});updateCapture(s);
+  GraphFact fact;fact.binding=1;fact.qualified=true;fact.begin=fact.at=2;
+  fact.state=GraphState::Playing;fact.path=utf8(f.ordinary.native());graphCallback(s,fact,utc());
+  check(s.outgoing.size()==1&&s.outgoing.front().json.find("\"quality\":\"Observed\"")!=std::string::npos,
+        "idle switch prevented publication of the next session");
+ });
+ test("A same-user pipe from a different installation cannot receive protected frames",[]{
+  auto name=L"\\\\.\\pipe\\PotTrace.Tests."+wide(guid());
+  HANDLE server=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE,
+      PIPE_TYPE_BYTE|PIPE_REJECT_REMOTE_CLIENTS,1,1024,1024,0,nullptr);
+  check(server!=INVALID_HANDLE_VALUE,"cannot create isolated pipe");
+  std::unique_ptr<void,decltype(&CloseHandle)> listener(server,CloseHandle);
+  HANDLE client=CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);
+  check(client!=INVALID_HANDLE_VALUE,"cannot connect to isolated pipe");
+  std::unique_ptr<void,decltype(&CloseHandle)> peer(client,CloseHandle);
+  DWORD session=0;ProcessIdToSessionId(GetCurrentProcessId(),&session);
+  wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);
+  check(expectedHost(client,executable,session),"wrongly rejected the matching host");
+  check(!expectedHost(client,L"C:\\other-copy\\PotTrace.exe",session),"accepted a different executable");
+  check(!expectedHost(client,executable,session+1),"accepted a different login session");
+ });
  test("Terminal close survives a full sample queue",[]{State s;s.graphMode=true;auto previous=state;state=&s;
   GraphFact open;open.binding=1;open.qualified=true;open.at=open.begin=100;open.path="C:/movie.mp4";open.state=GraphState::Paused;
   graphCallback(s,open,"2026-11-18T00:00:00.100Z");

@@ -63,8 +63,15 @@ class Playback {
     LONG generation=0;
     bool seeking=false, refresh=false;
     long long next=0, nextPolicy=0;
-    std::wstring policy;
     bool loaded=false, anchored=false, capturing=false;
+    bool blocked=false,original=false,lockSent=false;
+    std::string openId;
+    void setSurface(bool paused) {
+        if (!surface) return;
+        auto current=loaded && !original && !wire.rules->original ? (paused?-generation:generation) : 0;
+        InterlockedExchange(&surface->current,current);
+        if (!current) InterlockedExchange(&surface->bound,0);
+    }
     void forget() {
         sampler=Sampler{};
         wire.path.clear(); wire.epoch.clear(); wire.playState="Unknown";
@@ -73,30 +80,32 @@ class Playback {
     void checkPolicy(long long at) {
         if (at<nextPolicy && !wire.suppressed) return;
         nextPolicy=at+50;
-        bool enabled=!wire.suppressed && pottrace::ReadCapturePolicy(policy).allowed();
-        if (enabled==capturing) return;
+        auto changed=refreshPolicy(wire);
+        bool enabled=!wire.suppressed && wire.rules->capture();
+        if (!changed && enabled==capturing) return;
         capturing=enabled;
-        if (!enabled) {
-            forget();
+        forget();
+        if (wire.suppressed) {
             std::lock_guard lock(wire.outGate);
-            wire.outgoing.clear();
-            wire.outBytes=0;
-            wire.outGap=true;
-        } else if (loaded) {
+            discardQueue(wire);
+        }
+        if (loaded) {
             // New epoch and time origin, same Studio film and edits.
             begin();
             if (anchored) restarted();
         }
     }
-    void push(const Sample& s) {
+    void push(const Sample& s,bool privacyLock=false) {
         wire.pos=s.position;
         wire.rate=s.rate;
         wire.playState=s.state;
-        emit(wire,std::string(s.kind),s.at,utc(),s.gap);
+        emit(wire,std::string(s.kind),s.at,utc(),s.gap,privacyLock);
     }
     void close(bool eof=false) {
         loaded=anchored=false;
-        if (surface) InterlockedExchange(&surface->current,0);
+        openId.clear();
+        blocked=original=lockSent=false;
+        setSurface(false);
         if (auto end=sampler.close(now(),eof)) {
             push(*end);
             wire.path.clear(); wire.epoch.clear(); wire.playState="Unknown";
@@ -110,19 +119,40 @@ class Playback {
         if (property(h,"current-tracks/video/id").empty() || flag(h,"current-tracks/video/image") ||
             flag(h,"current-tracks/video/albumart")) return;
         loaded=true;
-        ++generation;
-        if (surface) InterlockedExchange(&surface->current,flag(h,"pause")?-generation:generation);
-        if (capturing) begin();
+        generation=generation==LONG_MAX ? 1 : generation+1;
+        begin();
     }
     void begin() {
+        // Statistics and Studio have separate permissions. Keep the current
+        // Studio token on a privacy toggle, including when recording is off.
+        const bool paused=flag(h,"pause");
+        if (!capturing && !wire.rules->needsLocalDecision()) { setSurface(paused); return; }
+        const auto unknown=[&]{
+            if (wire.rules->hasDirectories()) {
+                blocked=original=true;
+                if (!lockSent) { emit(wire,"InstanceStarted",now(),utc(),false,true); lockSent=true; }
+            }
+            setSurface(paused);
+        };
         const auto path=property(h,"path");
-        if (path.empty() || path.find("://")!=std::string::npos) return;
+        if (path.empty() || path.find("://")!=std::string::npos) { unknown();return; }
         auto file=fs::path(wide(path));
-        if (file.empty()) return;
+        if (file.empty()) { unknown();return; }
         if (file.is_relative()) file=fs::path(wide(property(h,"working-directory")))/file;
         file=file.lexically_normal();
         if (!file.is_absolute() || file.native().starts_with(L"\\\\") ||
-            file.native().find(L':',2)!=std::wstring::npos) return;
+            file.native().find(L':',2)!=std::wstring::npos) { unknown();return; }
+        auto candidate=utf8(file.native());
+        auto decision=wire.rules->decide(candidate);
+        blocked|=decision.block;
+        original|=decision.original;
+        setSurface(paused);
+        const bool notify=decision.lock && !lockSent;
+        lockSent|=notify;
+        if (!capturing || blocked) {
+            if (notify) emit(wire,"InstanceStarted",now(),utc(),false,true);
+            return;
+        }
         const auto at=now();
         const auto duration=number(h,"duration",-1);
         wire.durationKnown=duration>0;
@@ -130,10 +160,10 @@ class Playback {
         // file-loaded starts dwell, playback-restart supplies the first
         // playable clock anchor. GPU startup can take hundreds of ms.
         wire.positionKnown=false;
-        wire.path=utf8(file.native());
-        wire.epoch=guid();
-        const bool paused=flag(h,"pause");
-        push(sampler.open(at,ms(number(h,"time-pos",0)),number(h,"speed",1),paused));
+        wire.path=std::move(candidate);
+        if (openId.empty()) openId=guid();
+        wire.epoch=openId;
+        push(sampler.open(at,ms(number(h,"time-pos",0)),number(h,"speed",1),paused),notify);
         next=at+100;
     }
     void restarted() {
@@ -151,7 +181,7 @@ class Playback {
         next=at+100;
         if (!loaded || (!surface && wire.epoch.empty())) return;
         const auto paused=flag(h,"pause");
-        if (surface) InterlockedExchange(&surface->current,paused?-generation:generation);
+        setSurface(paused);
         if (!wire.positionKnown) return;
         const auto pos=number(h,"time-pos",-1);
         if (pos<0 || flag(h,"seeking")) return;
@@ -161,18 +191,23 @@ class Playback {
     }
 public:
     Playback(mpv_handle* handle,Transport& sender,Surface* view,const fs::path& root)
-        :h(handle),wire(sender),surface(view),policy((root/L"Data/capture-policy.json").wstring()){}
+        :h(handle),wire(sender),surface(view){wire.policyFile=root/L"Data/capture-policy.json";}
     void run() {
         if (surface) mpv_observe_property(h,2,"current-vo",MPV_FORMAT_NONE);
         for (auto key:{"pause","speed","paused-for-cache"})
             mpv_observe_property(h,1,key,MPV_FORMAT_NONE);
+        checkPolicy(now());
         emit(wire,"InstanceStarted",now(),utc());
         for (;;) {
             auto event=mpv_wait_event(h,surface?0.025:0.05);
             // Never resume an old epoch on the incoming file's path.
             if (event->event_id==MPV_EVENT_START_FILE || event->event_id==MPV_EVENT_END_FILE ||
                 event->event_id==MPV_EVENT_FILE_LOADED || event->event_id==MPV_EVENT_SHUTDOWN ||
-                event->event_id==MPV_EVENT_QUEUE_OVERFLOW) loaded=false;
+                event->event_id==MPV_EVENT_QUEUE_OVERFLOW) {
+                loaded=false;
+                setSurface(false);
+                nextPolicy=0;
+            }
             checkPolicy(now());
             if (surface && (event->event_id==MPV_EVENT_VIDEO_RECONFIG ||
                     event->event_id==MPV_EVENT_PLAYBACK_RESTART ||

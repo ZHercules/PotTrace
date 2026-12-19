@@ -32,16 +32,21 @@ inline CapturePolicy ParseCapturePolicy(std::string_view text) {
  auto boolean=[](const std::string& value){return value=="true"||value=="false";};
  if(!boolean(fields["Enabled"])||!boolean(fields["RecordingPaused"]))return p;
  auto& revision=fields["Revision"];auto result=std::from_chars(revision.data(),revision.data()+revision.size(),p.revision);
- if(result.ec!=std::errc()||result.ptr!=revision.data()+revision.size()||p.revision==0||p.revision>INT64_MAX)return {};
+ if(result.ec!=std::errc()||result.ptr!=revision.data()+revision.size()||p.revision==0||revision.front()=='0'||p.revision>INT64_MAX)return {};
  p.valid=true;p.enabled=fields["Enabled"]=="true";p.paused=fields["RecordingPaused"]=="true";return p;
 }
 inline bool IsAbsoluteLocalPath(std::wstring_view p){return p.size()>3&&((p[0]>=L'A'&&p[0]<=L'Z')||(p[0]>=L'a'&&p[0]<=L'z'))&&p[1]==L':'&&(p[2]==L'\\'||p[2]==L'/');}
 class CaptureGate {
- std::atomic<bool> enabled{false},suppressed{false};std::atomic<uint64_t> change{0};
+ std::atomic<bool> enabled{false},suppressed{false};std::atomic<uint64_t> change{0},policyRevision{0};
 public:
  bool allowed() const noexcept{return enabled&&!suppressed;}
  uint64_t revision() const noexcept{return change.load();}
- void update(CapturePolicy policy,bool pluginEnabled) noexcept{bool next=policy.allowed()&&pluginEnabled&&!suppressed;if(enabled.exchange(next)!=next)++change;}
+ uint64_t captureRevision() const noexcept{return policyRevision.load();}
+ void update(CapturePolicy policy,bool pluginEnabled) noexcept{
+  bool next=policy.allowed()&&pluginEnabled&&!suppressed;
+  bool revised=policyRevision.exchange(policy.revision)!=policy.revision;
+  if(enabled.exchange(next)!=next||revised)++change;
+ }
  void suppress() noexcept{suppressed=true;if(enabled.exchange(false))++change;}
 };
 struct CollectorConfig {bool valid=false;std::wstring bridge,policy,playerIni;bool registryProfile=false,confirmPlaybackPath=false;};

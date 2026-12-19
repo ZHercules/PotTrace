@@ -5,9 +5,7 @@
 #include "FaceShader.h"
 #include "BasicShader.h"
 #include "Preview11.h"
-#ifdef POTTRACE_MPV
 #include "../PotTrace.Mpv/Surface.h"
-#endif
 
 using namespace pottrace::beauty;
 using namespace pottrace::beauty::preview;
@@ -121,7 +119,8 @@ struct __declspec(uuid("7A12733B-36F1-47F8-A066-5846FA64D2D7")) Surfaces {
     }
 };
 template<class GPU>
-Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,GPU& gpu,Link& link,LONG64 cmd,Settings settings) {
+Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,GPU& gpu,Link& link,LONG64 cmd,
+               Settings settings,const pottrace::mpv::Surface& surface,LONG token) {
     auto& c=*link.c;
     if (InterlockedCompareExchange(&c.state,Busy,Busy)==Busy) return Late;
     const auto revision=LONG(cmd>>revisionShift);
@@ -168,7 +167,7 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
         if (!gpu.init(device,rect.right-rect.left,rect.bottom-rect.top,desc.Format)) return DeviceError;
     }
     if (c.job.flags==8) {
-        if (c.command!=cmd || c.online!=1 || c.jobShape.active() || settings.slim || settings.eyes) return Late;
+        if (c.command!=cmd || c.online!=1 || c.jobShape.active() || settings.slim || settings.eyes || !surface.matches(token)) return Late;
         return gpu.draw(device,back,rect,c,settings)?Rendered:DeviceError;
     }
     if constexpr(dx11) {
@@ -186,7 +185,7 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
     if (WaitForSingleObject(link.reply.h,c.paused?75:24)!=WAIT_OBJECT_0) return Late;
     if (c.state==Empty) return NoFace;
     if (c.state==Failed) return Unavailable;
-    if (!c.matches(frame,cmd) || c.online!=1 || GetTickCount64()-c.heartbeat>900) return Late;
+    if (!c.matches(frame,cmd) || c.online!=1 || GetTickCount64()-c.heartbeat>900 || !surface.matches(token)) return Late;
     // The panel only sees projected points while explicitly editing. Publish
     // the geometry and its live track tokens as a single versioned snapshot.
     InterlockedIncrement(&c.hit.sequence);
@@ -228,19 +227,22 @@ void previewFrame(api::swapchain* chain,const api::rect* src,const api::rect* de
         GetAncestor(video,GA_ROOT)!=reinterpret_cast<HWND>(c->main)) return;
 #ifdef POTTRACE_MPV
     static pottrace::mpv::SurfaceLink media(false);
+#else
+    static pottrace::mpv::SurfaceLink media(false,true);
+#endif
     const auto view=media.view;
-    if (!view || !view->rendererReady || !view->bound || std::abs(view->current)!=view->bound) {
+    const LONG token=view?view->bound:0;
+    if (!view || !view->matches(token)) {
         if (gpu->source) *gpu={};
         return;
     }
-#endif
     InterlockedExchange(&c->rendererApi,chain->get_device()->get_api()==api::device_api::d3d11?11:9);
     InterlockedIncrement(&c->views);
     auto now=GetTickCount64();
     auto cmd=InterlockedCompareExchange64(&c->command,0,0);
     auto settings=decode(cmd);
     Status status=Original;
-    if (settings) status=process(chain,src,dest,*gpu,link,cmd,*settings);
+    if (settings) status=process(chain,src,dest,*gpu,link,cmd,*settings,*view,token);
     else if (gpu->source) *gpu={};
     if (status==Unsupported || status==DeviceError) *gpu={};
     if (!settings || status==NoFace || status==Unavailable || status==Unsupported || status==DeviceError) {

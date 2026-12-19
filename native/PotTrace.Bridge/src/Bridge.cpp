@@ -13,6 +13,7 @@
 #include "../include/PlaybackWarmup.h"
 #include "../../PotTrace.Collector/include/CollectorConfig.h"
 #include "../include/MpscQueue.h"
+#include "../../PotTrace.Mpv/Surface.h"
 
 namespace {
 using namespace pottrace;
@@ -23,11 +24,43 @@ std::string shiftedUtc(const std::string& stamp,int64_t deltaMs){
  ft.dwLowDateTime=ticks.LowPart;ft.dwHighDateTime=ticks.HighPart;FileTimeToSystemTime(&ft,&t);
  char value[40];sprintf_s(value,"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds);return value;
 }
-struct Raw {std::string text;ULONGLONG at;std::string stamp;};
-struct GraphRaw {GraphFact fact;std::string stamp;uint64_t lossSerial=0;};
+struct Raw {std::string text;ULONGLONG at;std::string stamp;RuleSnapshot rules;};
+struct GraphRaw {GraphFact fact;std::string stamp;uint64_t lossSerial=0;RuleSnapshot rules;};
 struct GraphRetirement {std::atomic<uint64_t> binding{0};uint64_t at=0;};
+// Only the current open is eligible. The player callback can supply a path
+// even during a pause. Keep at most one transient name for the local resolver,
+// never a queue of pending media, playback positions or unapproved events.
+struct CurrentOpen {
+ std::mutex gate;
+ LONG generation=0;
+ bool open=false,started=false,paused=false,resolved=false,studioReady=false,lockSent=false;
+ std::string pending,approved;
+ DirectoryDecision restrictions;
+ void close(){
+  open=started=paused=resolved=studioReady=lockSent=false;
+  pending.clear();approved.clear();restrictions={};
+ }
+ void display(mpv::Surface* view,const CaptureRules& rules)const{
+  if(!view)return;
+  bool visible=started && !rules.original && !restrictions.original && (studioReady||resolved||!rules.needsLocalDecision());
+  InterlockedExchange(&view->current,visible?(paused?-generation:generation):0);
+  if(!visible)InterlockedExchange(&view->bound,0);
+ }
+};
 struct State : Transport {
  PlaybackIdentity item;bool confirmCallbackPath=false;
+ mpv::SurfaceLink surface{true,true};
+ CurrentOpen current;
+ // A worker resolves each source outside the fence. A packet must match its
+ // approved binding and name before it can enter the warmup queue.
+ struct Approval {uint64_t binding=0;std::string source;bool lock=false;};
+ std::mutex approvalGate;
+ std::array<Approval,4> approvals{};
+ std::atomic<uint64_t> policySince{0};
+ // Binding IDs rotate on a pause. Keep only the random open token and the
+ // callback / filter generations so resuming cannot bypass a per-open stop.
+ uint64_t lastOpening=0;LONG lastGeneration=0;std::string openId;
+ bool openingLocked=false;
  PlaybackWarmup warmup;
  std::atomic<uint64_t> firstCallback{0},firstReady{0},firstMatched{0};
  std::atomic<bool> pluginDisabled=false,scriptKnown=false;std::mutex rawGate;
@@ -38,6 +71,77 @@ struct State : Transport {
  long long ratePos=0;ULONGLONG last=0,rateAt=0;int warmSamples=0;bool active=false;HWND hwnd=nullptr;
 };
 State* state=nullptr;std::mutex initGate;
+void forgetCapture(State& s){
+ s.policySince=GetTickCount64();
+ s.item.enable(false);
+ s.warmup.reset();s.timeline.forgetMedia();s.graphEpoch=0;
+ s.active=false;s.last=s.rateAt=s.ratePos=s.warmSamples=0;
+ s.path.clear();s.epoch.clear();s.duration=s.pos=0;s.rateWindowFrom=0;s.playState="Unknown";
+ {std::lock_guard lock(s.approvalGate);s.approvals={};}
+ {std::lock_guard lock(s.rawGate);s.raw.clear();s.rawBytes=0;s.rawGap=false;}
+ GraphRaw stale;
+ for(size_t i=0;i<4096&&s.graphRaw.pop(stale);++i)s.graphBytes-=sizeof(GraphRaw)+stale.fact.path.size();
+}
+void updateCapture(State& s){
+ auto previous=s.rules;
+ if(!refreshPolicy(s))return;
+ forgetCapture(s);
+ std::lock_guard lock(s.current.gate);
+ auto& c=s.current;
+ c.studioReady=(c.studioReady||c.resolved)&&s.rules->sameDirectories(*previous);
+ c.pending.clear();c.approved.clear();c.resolved=!s.rules->needsLocalDecision();
+ c.display(s.surface.view,*s.rules);
+}
+bool currentCallback(State& s,std::string_view kind,std::string_view path,RuleSnapshot rules){
+ auto& c=s.current;
+ std::lock_guard lock(c.gate);
+ if(s.published.load()!=rules)return false;
+ if(kind=="Close"||kind=="Complete"){
+  bool accepted=c.resolved&&!c.restrictions.block&&(c.approved.empty()||path==c.approved);
+  c.close();c.display(s.surface.view,*rules);return accepted;
+ }
+ if(kind=="Open"||(!c.open&&(kind=="Start"||kind=="Time"||kind=="Pause"||kind=="Resume"))){
+  s.item.forget();
+  c.close();c.open=true;
+  c.generation=c.generation==LONG_MAX?1:c.generation+1;
+ }
+ if(!c.open)return false;
+ if(kind=="Start"||kind=="Time"||kind=="Pause"||kind=="Resume")c.started=true;
+ if(kind=="Pause")c.paused=true;
+ if(kind=="Resume")c.paused=false;
+ if(!rules->needsLocalDecision())c.resolved=true;
+ if(c.resolved&&!c.approved.empty()&&path!=c.approved){
+  c.approved.clear();c.resolved=c.studioReady=false;
+ }
+ if(!c.resolved && c.pending.empty()){
+  if(path.empty()){c.restrictions=DirectoryDecision::uncertain();c.resolved=true;}
+  else c.pending=path;
+ }
+ c.display(s.surface.view,*rules);
+ return c.resolved&&!c.restrictions.block;
+}
+void resolveCurrent(State& s){
+ auto& c=s.current;
+ std::unique_lock lock(c.gate);
+ if(!c.open)return;
+ if(!c.pending.empty()){
+  auto candidate=std::move(c.pending);c.pending.clear();
+  auto generation=c.generation;
+  lock.unlock();
+  auto decision=s.rules->decide(candidate);
+  lock.lock();
+  if(!c.open||c.generation!=generation)return;
+  c.pending.clear();c.restrictions.tighten(decision);c.resolved=true;
+  if(!c.restrictions.block&&s.rules->capture()&&!s.pluginDisabled&&!s.suppressed){
+   c.approved=candidate;
+   if(s.confirmCallbackPath)s.item.callback("Open",candidate,GetTickCount64());
+  }
+  c.display(s.surface.view,*s.rules);
+ }
+ if(c.started && c.restrictions.lock && (c.restrictions.block||!s.rules->capture()) && !c.lockSent){
+  c.lockSent=true;lock.unlock();emit(s,"InstanceStarted",GetTickCount64(),utc(),false,true);
+ }
+}
 #ifdef _DEBUG
 void testTrace(const wchar_t* variable,std::string_view message){
  wchar_t file[32768];DWORD n=GetEnvironmentVariableW(variable,file,32768);if(!n||n>=32768)return;
@@ -52,16 +156,16 @@ bool query(HWND h,WPARAM key,long long& value);
 bool query(HWND h,WPARAM key,long long& value){DWORD_PTR result=0;if(!h||!SendMessageTimeoutW(h,WM_USER,key,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,80,&result))return false;value=static_cast<LONG_PTR>(result);return true;}
 #endif
 void sample(State& s,ULONGLONG now){
- if(s.graphMode)return;
+ if(s.graphMode||!s.rules->capture()||s.path.empty())return;
  if(!s.hwnd||!IsWindow(s.hwnd))EnumWindows(findWindow,reinterpret_cast<LPARAM>(&s.hwnd));
  long long status=0,pos=0,total=0;
  if(!query(s.hwnd,0x5006,status)||!query(s.hwnd,0x5004,pos)||!query(s.hwnd,0x5002,total)){
   if(s.active)emit(s,"Gap",now,utc(),true);s.last=now;return;
  }
 #ifdef _DEBUG
- testTrace(L"POTTRACE_TEST_RAW_TRACE","Sample\t"+std::to_string(status)+"\t"+std::to_string(pos)+"\t"+std::to_string(total));
+ if(!s.rules->protectedInstall()&&!s.rules->hasDirectories())
+  testTrace(L"POTTRACE_TEST_RAW_TRACE","Sample\t"+std::to_string(status)+"\t"+std::to_string(pos)+"\t"+std::to_string(total));
 #endif
- if(!s.active&&s.path.empty())return;
  if(!s.active){
   if((status!=1&&status!=2)||total<=0)return;
   s.active=true;s.pos=pos;s.duration=total;s.playState=status==2?"Playing":"Paused";s.last=now;s.warmSamples=0;s.rateAt=now;s.ratePos=pos;
@@ -125,12 +229,21 @@ void callback(State& s,const Raw& raw){
 }
 void graphTransitions(State& s,const std::vector<GraphTransition>& transitions,const std::string& stamp,uint64_t referenceAt){
  for(const auto& e:transitions){
-  if(s.graphEpoch!=e.epoch){s.graphEpoch=e.epoch;s.epoch=guid();}
+  if(s.graphEpoch!=e.epoch){
+   std::lock_guard lock(s.current.gate);
+   const auto generation=s.current.open?s.current.generation:0;
+   bool same=generation&&s.lastGeneration ? generation==s.lastGeneration : e.opening&&e.opening==s.lastOpening;
+   if(!same||s.openId.empty()){s.openId=guid();s.openingLocked=false;}
+   s.lastGeneration=generation;s.lastOpening=e.opening;s.graphEpoch=e.epoch;s.epoch=s.openId;
+  }
   s.path=e.path;s.pos=e.position.value_or(0);s.duration=e.duration.value_or(0);
   s.positionKnown=e.position.has_value();s.durationKnown=e.duration.has_value();
   s.playState=e.state;s.rate=e.rate;s.active=e.kind!="MediaClosed";s.last=e.at;
   s.rateKnown=e.rateKnown;s.rateEstimated=e.estimatedRate;s.rateWindowFrom=e.rateWindowFrom;
-  emit(s,e.kind,e.at,shiftedUtc(stamp,static_cast<int64_t>(e.at)-static_cast<int64_t>(referenceAt)),e.gap);
+  bool notify=e.kind=="MediaOpened"&&e.privacyLock&&!s.openingLocked;
+  s.openingLocked|=notify;
+  emit(s,e.kind,e.at,shiftedUtc(stamp,static_cast<int64_t>(e.at)-static_cast<int64_t>(referenceAt)),e.gap,notify);
+  if(!s.active){s.path.clear();s.epoch.clear();}
  }
 }
 void graphCallback(State& s,const GraphFact& fact,const std::string& stamp){
@@ -139,42 +252,57 @@ void graphCallback(State& s,const GraphFact& fact,const std::string& stamp){
 }
 void drainGraphRetirements(State& s){
  for(auto& slot:s.retirements){auto binding=slot.binding.load();if(!binding||binding==UINT64_MAX)continue;auto at=slot.at;slot.binding=0;
+  {std::lock_guard lock(s.approvalGate);for(auto& approval:s.approvals)if(approval.binding==binding)approval={};}
   GraphFact close;close.kind=GraphFactKind::Closed;close.binding=binding;close.begin=close.at=at;
   graphCallback(s,close,shiftedUtc(utc(),static_cast<int64_t>(at)-static_cast<int64_t>(GetTickCount64())));
  }
 }
 void observe(State* p){auto& s=*p;EnumWindows(findWindow,reinterpret_cast<LPARAM>(&s.hwnd));emit(s,"InstanceStarted",GetTickCount64(),utc());ULONGLONG next=0;bool wasSuppressed=false;
  while(!s.stop){
+  updateCapture(s);resolveCurrent(s);
   std::deque<Raw> batch;bool gap=false;{std::lock_guard lock(s.rawGate);batch.swap(s.raw);s.rawBytes=0;gap=s.rawGap;s.rawGap=false;}
   if(gap)emit(s,"Gap",GetTickCount64(),utc(),true);
-  for(const auto& raw:batch)callback(s,raw);
+  for(const auto& raw:batch)if(raw.rules==s.rules)callback(s,raw);
   GraphRaw raw;for(int count=0;count<4096&&s.graphRaw.pop(raw);++count){
    s.graphBytes-=sizeof(GraphRaw)+raw.fact.path.size();
+   if(raw.rules!=s.rules)continue;
    if(raw.lossSerial!=s.graphHandledLoss){s.warmup.reset();graphTransitions(s,s.timeline.interrupt(raw.fact.at),raw.stamp,raw.fact.at);s.graphHandledLoss=raw.lossSerial;}
    graphCallback(s,raw.fact,raw.stamp);
   }
   drainGraphRetirements(s);
-  if(s.suppressed){std::lock_guard lock(s.outGate);s.outgoing.clear();s.outBytes=0;s.active=false;wasSuppressed=true;Sleep(20);continue;}
+  if(s.suppressed){
+   if(!wasSuppressed){
+    forgetCapture(s);
+    {std::lock_guard lock(s.current.gate);s.current.approved.clear();}
+    {std::lock_guard lock(s.outGate);discardQueue(s);}
+    wasSuppressed=true;
+   }
+   Sleep(20);continue;
+  }
   if(wasSuppressed){s.epoch=guid();s.active=false;wasSuppressed=false;}
   auto now=GetTickCount64();if(now>=next){sample(s,now);next=now+(s.playState=="Paused"?500:250);}
   Sleep(20);
  }
 }
-DWORD WINAPI observeEntry(void* value){observe(static_cast<State*>(value));return 0;}
-DWORD WINAPI transportEntry(void* value){transport(static_cast<State*>(value));return 0;}
+DWORD WINAPI observeEntry(void* value){auto s=static_cast<State*>(value);try{observe(s);}catch(...){s->stop=true;}return 0;}
+DWORD WINAPI transportEntry(void* value){auto s=static_cast<State*>(value);try{transport(s);}catch(...){s->stop=true;}return 0;}
 }
-extern "C" __declspec(dllexport) int32_t PotTrace_Initialize(const uint8_t* bytes,uint32_t length){
+extern "C" __declspec(dllexport) int32_t PotTrace_Initialize(const uint8_t* bytes,uint32_t length) try {
  if(!bytes||!length||length>131072)return -1;std::lock_guard lock(initGate);if(state)return state->stop?-2:0;
  auto folder=wide(std::string_view(reinterpret_cast<const char*>(bytes),length));if(folder.empty())return -1;
  HMODULE pinned=nullptr;GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(&PotTrace_Initialize),&pinned);
  state=new State;state->folder=std::move(folder);
  state->graphMode=ini(state->folder+L"\\pottrace-bridge.ini",L"SourceMode")==L"DirectShow";
  state->collectorMode=ini(state->folder+L"\\pottrace-bridge.ini",L"CaptureBackend")==L"Collector";
+ auto data=ini(state->folder+L"\\pottrace-bridge.ini",L"DataDirectory");
+ if(!data.empty())state->policyFile=std::filesystem::path(data)/L"capture-policy.json";
  if(state->graphMode&&state->collectorMode){
   auto config=LoadCollectorConfig(std::filesystem::path(state->folder)/L"PotTrace.Collector.ax");
+  if(!config.valid||_wcsicmp(state->policyFile.c_str(),config.policy.c_str())!=0){state->stop=true;return -3;}
+  updateCapture(*state);
   state->confirmCallbackPath=config.valid&&config.confirmPlaybackPath;
-  if(state->confirmCallbackPath)state->item.enable(ReadCapturePolicy(config.policy).allowed()&&IsPlayerPluginEnabled(config));
- }
+  if(state->confirmCallbackPath)state->item.enable(state->rules->capture()&&IsPlayerPluginEnabled(config));
+ }else updateCapture(*state);
  // CreateThread does not wait for the thread's CRT startup handshake. Waiting
  // here can stall the host's extension dispatch while it holds internal locks.
  bool observeEnabled=true,sendEnabled=true;
@@ -188,41 +316,70 @@ extern "C" __declspec(dllexport) int32_t PotTrace_Initialize(const uint8_t* byte
  HANDLE sender=sendEnabled?CreateThread(nullptr,0,transportEntry,state,0,nullptr):nullptr;
  if(observer)CloseHandle(observer);if(sender)CloseHandle(sender);
  if((observeEnabled&&!observer)||(sendEnabled&&!sender)){state->stop=true;return -3;}return 0;
-}
+}catch(...){if(state)state->stop=true;return -3;}
 extern "C" __declspec(dllexport) int32_t PotTrace_Enqueue(const uint8_t* bytes,uint32_t length){
  auto p=state;if(!p||p->stop||!bytes||length>262144)return -1;
- if(p->graphMode){
-  std::string_view message(reinterpret_cast<const char*>(bytes),length);
-  if(message.starts_with("Ready\t")){p->pluginDisabled=false;p->scriptKnown=true;}
-  else if(p->confirmCallbackPath&&!p->pluginDisabled&&!p->suppressed){
-   auto kindEnd=message.find('\t');
-   auto second=kindEnd==message.npos?message.npos:message.find('\t',kindEnd+1);
-   auto third=second==message.npos?message.npos:message.find('\t',second+1);
-   if(third!=message.npos){try{
+ std::string_view message(reinterpret_cast<const char*>(bytes),length);
+ if(message.starts_with("Ready\t")){p->pluginDisabled=false;p->scriptKnown=true;return 0;}
+ if(p->pluginDisabled)return 0;
+ auto kindEnd=message.find('\t');
+ auto second=kindEnd==message.npos?message.npos:message.find('\t',kindEnd+1);
+ auto third=second==message.npos?message.npos:message.find('\t',second+1);
+ if(third==message.npos)return -1;
+ auto rules=p->published.load();
+ auto kind=message.substr(0,kindEnd),path=message.substr(third+1);
+ try{
+  if(!currentCallback(*p,kind,path,rules)||!rules->capture()||p->suppressed)return 0;
+  if(p->graphMode){
+   if(p->confirmCallbackPath){
     const auto now=GetTickCount64();
     auto number=[](std::string_view field){int64_t n=-1;auto result=std::from_chars(field.data(),field.data()+field.size(),n);return result.ec==std::errc()&&result.ptr==field.data()+field.size()?n:int64_t(-1);};
-    p->item.callback(message.substr(0,kindEnd),message.substr(third+1),now,
+    p->item.callback(kind,path,now,
      number(message.substr(kindEnd+1,second-kindEnd-1)),number(message.substr(second+1,third-second-1)));
     uint64_t unset=0;if(p->item.current(now+1))p->firstCallback.compare_exchange_strong(unset,now);
-   }catch(...){p->item.enable(false);return -1;}}
+   }
+   return 0;
   }
-  return 0;
- }
 #ifdef _DEBUG
- testTrace(L"POTTRACE_TEST_RAW_TRACE",std::string_view(reinterpret_cast<const char*>(bytes),length));
+  if(!rules->protectedInstall()&&!rules->hasDirectories())testTrace(L"POTTRACE_TEST_RAW_TRACE",message);
 #endif
- std::lock_guard lock(p->rawGate);if(p->raw.size()>=4096||p->rawBytes+length>8*1024*1024){p->rawGap=true;return 1;}
- p->raw.push_back({std::string(reinterpret_cast<const char*>(bytes),length),GetTickCount64(),utc()});p->rawBytes+=length;return 0;
+  std::lock_guard lock(p->rawGate);
+  if(p->published.load()!=rules)return 0;
+  if(p->raw.size()>=4096||p->rawBytes+length>8*1024*1024){p->rawGap=true;return 1;}
+  p->raw.push_back({std::string(message),GetTickCount64(),utc(),rules});p->rawBytes+=length;return 0;
+ }catch(...){p->item.enable(false);return -1;}
 }
-extern "C" __declspec(dllexport) int32_t PotTrace_Shutdown(){if(state){if(state->graphMode){state->pluginDisabled=true;state->item.enable(false);state->scriptKnown=true;}else state->stop=true;}return 0;}
+extern "C" __declspec(dllexport) int32_t PotTrace_Shutdown(){
+ if(state){
+  state->pluginDisabled=true;state->item.enable(false);state->scriptKnown=true;
+  if(!state->graphMode)state->stop=true;
+  std::lock_guard lock(state->current.gate);
+  state->current.close();state->current.display(state->surface.view,*state->published.load());
+ }
+ return 0;
+}
 extern "C" __declspec(dllexport) void PotTrace_ConfirmationTiming(uint64_t* values){
  auto p=state;if(!p||!values)return;
  values[0]=p->firstCallback.load();values[1]=p->firstReady.load();values[2]=p->firstMatched.load();
 }
-extern "C" __declspec(dllexport) uint32_t PotTrace_CollectorState(){auto p=state;return !p?0:(p->graphMode?1u:0u)|(p->pluginDisabled?2u:0u)|(p->suppressed?4u:0u)|(p->stop?8u:0u)|(p->scriptKnown?16u:0u);}
+extern "C" __declspec(dllexport) uint32_t PotTrace_CollectorState(){auto p=state;return !p?0:(p->graphMode?1u:0u)|(p->pluginDisabled?2u:0u)|(p->suppressed?4u:0u)|(p->stop?8u:0u)|(p->scriptKnown?16u:0u)|(p->published.load()->capture()?0u:32u);}
 extern "C" __declspec(dllexport) void PotTrace_EnableItemConfirmation(int enabled){
- auto p=state;if(p&&p->confirmCallbackPath)p->item.enable(enabled&&!p->pluginDisabled&&!p->suppressed&&!p->stop);
+ auto p=state;if(p&&p->confirmCallbackPath)p->item.enable(enabled&&p->published.load()->capture()&&!p->pluginDisabled&&!p->suppressed&&!p->stop);
 }
+extern "C" __declspec(dllexport) int32_t PotTrace_AllowSource(const char* path,uint32_t length,uint64_t revision,uint64_t binding) try {
+ auto p=state;if(!p||p->stop||p->pluginDisabled||p->suppressed||!path||!length||length>131072||!binding)return -1;
+ auto permit=p->published.load();
+ if(!permit->capture()||permit->revision()!=revision)return -1;
+ auto decision=permit->decide(std::string_view(path,length));
+ std::lock_guard lock(p->approvalGate);
+ if(permit!=p->published.load())return -1;
+ auto& slots=p->approvals;
+ auto slot=std::find_if(slots.begin(),slots.end(),[&](const auto& a){return a.binding==binding;});
+ if(decision.block){if(slot!=slots.end())*slot={};return 0;}
+ if(slot==slots.end())slot=std::min_element(slots.begin(),slots.end(),[](const auto& a,const auto& b){return a.binding<b.binding;});
+ *slot={binding,std::string(path,length),decision.lock};
+ return 1;
+}catch(...){return -1;}
 extern "C" __declspec(dllexport) int32_t PotTrace_RetireGraph(uint64_t binding,uint64_t at){
  auto p=state;if(!p||p->stop||!p->graphMode||!binding||binding==UINT64_MAX||at>GetTickCount64())return -1;
  for(auto& slot:p->retirements){uint64_t empty=0;if(slot.binding.compare_exchange_strong(empty,UINT64_MAX)){slot.at=at;slot.binding=binding;return 0;}}
@@ -234,9 +391,22 @@ extern "C" __declspec(dllexport) int32_t PotTrace_Graph(const PotTraceGraphPacke
  if(!corroborate&&(packet->version!=2||packet->qualified>1))return -1;
  if((packet->rateFlags&16)&&(!corroborate||packet->kind!=1||packet->state!=2))return -1;
  auto now=GetTickCount64();if(packet->at>now||packet->begin>packet->at)return -1;
+ auto permit=p->published.load();
+ if(!permit->capture()||packet->captureRevision!=permit->revision()||packet->begin<p->policySince.load())return 2;
  if(packet->kind!=3&&(p->pluginDisabled||p->suppressed))return 2;
  try{
   GraphFact f;f.kind=static_cast<GraphFactKind>(packet->kind);f.binding=packet->binding;f.generation=packet->generation;f.begin=packet->begin;f.at=packet->at;f.state=static_cast<GraphState>(packet->state);f.qualified=packet->qualified!=0;
+  f.opening=packet->opening;
+  if(p->collectorMode && (packet->kind<2||packet->pathLength||(packet->kind==2&&permit->hasDirectories()))){
+   if(packet->kind<2&&!packet->pathLength)return 2;
+   std::unique_lock lock(p->approvalGate,std::try_to_lock);
+   if(!lock||p->published.load()!=permit)return 2;
+   const auto& slots=p->approvals;
+   auto approved=std::find_if(slots.begin(),slots.end(),[&](const auto& a){return a.binding==packet->binding&&
+     a.binding && (!packet->pathLength || a.source==std::string_view(packet->path,packet->pathLength));});
+   if(approved==slots.end())return 2;
+   f.privacyLock=approved->lock;
+  }
   if(packet->pathLength)f.path.assign(packet->path,packet->pathLength);
   if(corroborate){
    auto proof=p->item.observation(f.path,f.begin);f.confirmationRequired=true;f.policyEpoch=proof.policy;
@@ -253,7 +423,7 @@ extern "C" __declspec(dllexport) int32_t PotTrace_Graph(const PotTraceGraphPacke
   f.positionDiscontinuity=(packet->rateFlags&8)!=0;
   FILETIME filetime;GetSystemTimeAsFileTime(&filetime);ULARGE_INTEGER ticks;ticks.LowPart=filetime.dwLowDateTime;ticks.HighPart=filetime.dwHighDateTime;ticks.QuadPart-=(now-packet->at)*10000;
   filetime.dwLowDateTime=ticks.LowPart;filetime.dwHighDateTime=ticks.HighPart;SYSTEMTIME time;FileTimeToSystemTime(&filetime,&time);char stamp[40];sprintf_s(stamp,"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute,time.wSecond,time.wMilliseconds);
-  GraphRaw entry{std::move(f),stamp,p->graphLoss.load()};
+  GraphRaw entry{std::move(f),stamp,p->graphLoss.load(),permit};
   const auto bytes=sizeof(GraphRaw)+entry.fact.path.size();
   if(p->graphBytes.fetch_add(bytes)+bytes>8*1024*1024){p->graphBytes-=bytes;++p->graphLoss;return 1;}
   if(!p->graphRaw.push(std::move(entry))){p->graphBytes-=bytes;++p->graphLoss;return 1;}return 0;

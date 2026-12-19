@@ -1,0 +1,417 @@
+namespace PotTrace.App.Views;
+
+using PotTrace.App.Services;
+using PotTrace.App.Controls;
+using PotTrace.Core;
+using PotTrace.Storage;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+public sealed partial class PrivacyWindow
+{
+    private sealed class ListState
+    {
+        internal PrivacyLayout Layout = new();
+        internal bool Details;
+        internal int Page;
+        internal string? Key;
+        internal Guid? Session;
+        internal string? TopKey;
+        internal string Search = "";
+        internal DateTime? From, To;
+
+        internal PrivacyMovie[] Filter(IReadOnlyList<PrivacyMovie> movies)
+        {
+            bool dates = movies.Any(x => x.Last != null);
+            if (!dates) From = To = null;
+            return Layout.Available(movies).Order(movies.Where(x => Matches(x, Search) &&
+                (From == null || x.Last?.Date >= From) && (To == null || x.Last?.Date <= To))).ToArray();
+        }
+    }
+
+    private sealed record Installation(string Product, string Edition, string Version, string[] Components);
+    private readonly Installation? product = ReadProduct();
+    private bool HasBeauty => product?.Components?.Contains("Beauty") == true;
+    private static Installation? ReadProduct()
+    {
+        try { return JsonSerializer.Deserialize<Installation>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "installation.json"))); }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static string MovieName(PrivacyHistory item) => Path.GetFileNameWithoutExtension(item.Session.SourcePath);
+    private static string MovieKey(PrivacyHistory item) => string.IsNullOrEmpty(item.Session.MovieKey)
+        ? item.Session.SourceId.ToString() : item.Session.MovieKey;
+
+    private void GuestHome()
+    {
+        if (closed || access != null || editor) return;
+        var badge = Badge();
+        ShowPage(Layout(MovieList(guest, guestList, false, GuestHome, LoadGuest, guestFailed),
+            Gap(Bar(Row(badge, Text(L.T("播放统计"), 22, strong: true)), GuestMenu()), bottom: 13),
+            StatusBar(false)), badge: badge);
+        refreshStatus = UpdateStatus;
+        UpdateStatus();
+    }
+
+    private UIElement GuestMenu()
+    {
+        var menu = new Menu();
+        void Item(string name, Action action)
+        {
+            var item = new MenuItem { Header = L.T(name) };
+            item.Click += (_, _) => action();
+            menu.Items.Add(item);
+        }
+        if (HasBeauty) Item("美颜与美体", () =>
+        {
+            if (EventWaitHandle.TryOpenExisting(@"Local\PotTrace.Studio." + app.StudioId, out var opened))
+            { using (opened) opened.Set(); }
+            else Notify("请先打开播放器。");
+        });
+        if (product != null) Item("组件管理", () =>
+            Dialog(Stack(Heading("组件管理"), Text($"{product.Product} · {product.Edition} · v{product.Version}"),
+                Text(string.Join("   ·   ", product.Components ?? [])),
+                Note("请使用安装包中的组件管理工具调整已安装组件。"), Command("完成", () => Dismiss())), 510));
+        var language = new MenuItem { Header = "语言 / Language" };
+        foreach (var (key, label) in new[] { ("auto", L.T("跟随系统")), ("zh-CN", "简体中文"), ("en-US", "English") })
+        {
+            var item = new MenuItem { Header = label, IsChecked = app.Settings.Language == key };
+            item.Click += async (_, _) =>
+            {
+                try { await app.SaveLanguageAsync(key); GuestHome(); }
+                catch { Notify("设置未保存"); }
+            };
+            language.Items.Add(item);
+        }
+        if (access == null)
+        {
+            menu.Items.Add(language);
+            Item("设置", () => GuestSettings());
+            Item("规则说明", () => Dialog(Stack(Heading("规则说明"),
+            Text(L.T("影片停留超过 10 秒后计入，时长按实际播放时间累计。")), Command("完成", () => Dismiss())), 435));
+        }
+        Item("检查更新", () => new UpdateWindow(product?.Version, product?.Product, product?.Edition,
+            app.IsMpv ? ReleaseChecker.Portable : ReleaseChecker.Public) { Owner = this }.ShowDialog());
+        return menu;
+    }
+
+    private TextBlock? status;
+    private Button? pause;
+    private FrameworkElement StatusBar(bool owner)
+    {
+        status = Text("", 14, strong: true);
+        pause = Command("暂停统计", () => ChangeCapture(false));
+        var note = owner && settings.Active ? "隐私播放已开启" : "时长按实际播放时间累计";
+        return Gap(Bar(Row(status, Note("  ·  "), Note(note)), pause), 10);
+    }
+
+    private void UpdateStatus()
+    {
+        if (status == null || pause == null) return;
+        bool running = app.Settings.Enabled && !app.Settings.RecordingPaused;
+        status.Text = "●   " + (!app.Settings.Enabled ? L.T("统计已关闭") :
+            app.Settings.RecordingPaused ? L.T("统计已暂停") : app.Status);
+        pause.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void ChangeCapture(bool resume)
+    {
+        if (resume && access == null) return;
+        try
+        {
+            await app.SaveSettingsAsync(app.Settings with { Enabled = resume || app.Settings.Enabled, RecordingPaused = !resume });
+            UpdateStatus();
+        }
+        catch { Notify("统计开关未能保存，请重试。"); }
+    }
+
+    private void GuestSettings(bool focusManager = false)
+    {
+        if (!IsGuest) return;
+        var theme = Options("界面主题", app.Settings.Theme == "Light" ? 1 : 0, "深色", "浅色");
+        var shortcut = Input("打开播放统计", HotkeyManager.Format(app.Settings.HotKeyModifiers, app.Settings.HotKey), 158);
+        var message = Note("播放记录仅保存在本机。");
+        async void Save()
+        {
+            var source = modal;
+            try
+            {
+                var key = HotkeyManager.Parse(shortcut.Text);
+                await app.SaveSettingsAsync(app.Settings with
+                {
+                    Theme = theme.SelectedIndex == 1 ? "Light" : "Dark",
+                    HotKey = key.Key, HotKeyModifiers = key.Modifiers
+                });
+                app.ApplyTheme();
+                if (modal == source) Dismiss();
+            }
+            catch (ArgumentException) { message.Text = L.T("该快捷键不可用，请换一个。"); }
+            catch { message.Text = L.T("设置未保存"); }
+        }
+        var manager = Command("管理记录…", GuestManager);
+        Dialog(Stack(Bar(Text(L.T("统计设置"), 20, strong: true), Link("×", () => Dismiss())),
+            Gap(Heading("外观与快捷键"), 11), Note("主题和打开统计窗口的快捷键"),
+            Gap(Bar(Text(L.T("界面主题")), theme), 13), Gap(Bar(Text(L.T("打开播放统计")), shortcut), 12),
+            Gap(Bar(Stack(Heading("观看记录"), Note("查找影片、调整排序和列表显示。")), manager), 20, 24),
+            Bar(message, Command("完成", Save, true))), 485, focus: focusManager ? manager : theme);
+    }
+
+    private void GuestManager()
+    {
+        if (!IsGuest) return;
+        void Finish(bool? ok)
+        {
+            if (ok == false) GuestSettings(true);
+            else Dismiss();
+        }
+        void Apply(PrivacyLayout layout, string? key)
+        {
+            guestList.Layout = layout;
+            if (key != null)
+            {
+                guestList.Key = key;
+                guestList.TopKey = null;
+                guestList.Page = Math.Max(0, Array.FindIndex(guestList.Filter(guest), x => x.Key == key)) / 100;
+            }
+            GuestHome();
+        }
+        if (guestFailed)
+            Dialog(Stack(Heading("管理记录"), Command("暂时无法加载，重试", LoadGuest), Command("取消", () => Finish(false))),
+                500, () => Finish(false));
+        else
+        {
+            var contents = ManagerContents(guestList.Filter(guest), guestList.Layout, Apply, Finish, out var search);
+            Dialog(contents, 690, () => Finish(false), search);
+        }
+        refreshManager = GuestManager;
+    }
+
+    private void OwnerHome()
+    {
+        if (access == null) return;
+        edits = null;
+        var badge = Badge();
+        var rows = history.Where(x => x.Session.IsValid).GroupBy(MovieKey).Select(g =>
+            new PrivacyMovie(g.Key, MovieName(g.First()), g.Count(), g.Sum(x => x.Session.PlayedMs),
+                g.Max(x => x.Session.StartedUtc.LocalDateTime))).ToArray();
+        ShowPage(Layout(MovieList(rows, ownerList, true, OwnerHome, () => ReloadOwner()),
+            Gap(Bar(Row(badge, Text(L.T("播放统计"), 22, strong: true)), Accent("本人视图"),
+                Command("本次播放", Playback), Command("统计预览", () => Preview(OwnerHome)),
+                Command("隐私设置", () => SettingsPage(0)), Command("更多", More), LockButton()), bottom: 13),
+            StatusBar(true)), badge: badge);
+        refreshStatus = UpdateStatus;
+        UpdateStatus();
+    }
+
+    private UIElement MovieList(IReadOnlyList<PrivacyMovie> rows, ListState state, bool owner,
+        Action redraw, Action reload, bool failed = false)
+    {
+        var filtered = state.Filter(rows);
+        var layout = state.Layout.Available(rows);
+        var search = Input("影片名称", state.Search, 220);
+        var from = Calendar("开始日期", state.From);
+        var to = Calendar("结束日期", state.To);
+        bool dates = rows.Any(x => x.Last != null);
+        void Apply()
+        {
+            state.Page = 0; state.TopKey = null; state.Search = search.Text.Trim();
+            state.From = from.SelectedDate; state.To = to.SelectedDate;
+            redraw();
+            reload();
+        }
+        void Clear()
+        {
+            search.Clear(); from.SelectedDate = to.SelectedDate = null;
+            Apply();
+        }
+        search.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Apply(); } };
+        bool active = state.Search.Length > 0 || state.From != null || state.To != null;
+        var filter = Card(Row(Text(L.T("影片名称")), search,
+            dates ? Row(Text(L.T("最近日期")), from, Note("至"), to) : null, Command("筛选 / 刷新", Apply, true),
+            active ? Link("清除筛选", Clear) : null), 10);
+
+        var pages = Math.Max(1, (filtered.Length + 99) / 100);
+        int anchor = state.TopKey == null ? -1 : Array.FindIndex(filtered, row => row.Key == state.TopKey);
+        if (anchor >= 0) state.Page = anchor / 100;
+        state.Page = Math.Clamp(state.Page, 0, pages - 1);
+        var data = filtered.Skip(state.Page * 100).Take(100).ToArray();
+        var table = Table("影片记录");
+        table.ClipboardCopyMode = DataGridClipboardCopyMode.ExcludeHeader;
+        SetMovies(table, data, layout, state.Key);
+        table.CanUserSortColumns = true;
+        table.Sorting += (_, e) =>
+        {
+            e.Handled = true;
+            string key = e.Column.SortMemberPath;
+            state.Layout = state.Layout with { Sort = key, Descending = key == layout.Sort ? !layout.Descending : key != "Name" };
+            state.Page = 0;
+            state.TopKey = null;
+            redraw();
+        };
+        var detail = new ContentControl();
+        bool available = owner || (layout.Played || layout.Count || layout.Last);
+        bool detailed = state.Details && available;
+        void Selection()
+        {
+            var selected = (table.SelectedItem as MovieLine)?.Movie;
+            state.Key = selected?.Key;
+            if (!detailed) return;
+            detail.Content = selected == null ? Note("请选择影片") : owner
+                ? OwnerDetail(selected) : GuestDetail(selected, layout);
+        }
+        table.SelectionChanged += (_, _) => Selection();
+        table.Loaded += (_, _) =>
+        {
+            if (anchor >= 0 && table.Template.FindName("DG_ScrollViewer", table) is ScrollViewer viewer)
+                viewer.ScrollToVerticalOffset(anchor % 100);
+            else if (table.SelectedItem != null) table.ScrollIntoView(table.SelectedItem);
+        };
+        table.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
+        {
+            if (table.IsVisible && e.VerticalChange != 0 && data.Length > 0)
+                state.TopKey = data[Math.Clamp((int)e.VerticalOffset, 0, data.Length - 1)].Key;
+        }));
+        Selection();
+        var note = failed ? (UIElement)Command("暂时无法加载，重试", reload) :
+            Text(L.T(active ? "当前筛选无匹配记录" : "暂无可显示的记录"), 14, "MutedBrush");
+        var empty = Stack(note);
+        empty.HorizontalAlignment = HorizontalAlignment.Center;
+        empty.VerticalAlignment = VerticalAlignment.Center;
+        empty.Visibility = data.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
+        var next = Command("下一页", () => { state.Page++; state.TopKey = null; redraw(); });
+        var previous = Command("上一页", () => { state.Page--; state.TopKey = null; redraw(); });
+        previous.IsEnabled = state.Page > 0;
+        next.IsEnabled = state.Page + 1 < pages;
+        string countText = data.Length > 0 && layout.Count && data.All(x => x.Count.HasValue)
+            ? L.F($"本页 {data.Length} 部 · {data.Sum(x => x.Count)} 次") : L.F($"本页 {data.Length} 部");
+        var list = Card(Layout(new Grid { Children = { table, empty } },
+            Bar(Stack(Heading("影片记录"), Text(countText, 13, "MutedBrush")),
+                available ? Choice("精简", !detailed, () => { state.Details = false; redraw(); }) : null,
+                available ? Choice("详细", detailed, () => { state.Details = true; redraw(); }) : null),
+            Row(previous, Text(L.F($"第 {state.Page + 1} / {pages} 页")), next)));
+        UIElement body = list;
+        if (detailed)
+        {
+            var right = Card(detail);
+            right.Margin = new Thickness(12, 0, 0, 0);
+            var split = new Grid();
+            split.ColumnDefinitions.Add(new() { Width = new GridLength(46, GridUnitType.Star) });
+            split.ColumnDefinitions.Add(new() { Width = new GridLength(54, GridUnitType.Star) });
+            Grid.SetColumn(right, 1);
+            split.Children.Add(list);
+            split.Children.Add(right);
+            body = split;
+        }
+        return Layout(body, Gap(filter, bottom: 12));
+    }
+
+    private static UIElement Summary(PrivacyMovie movie, PrivacyLayout layout) =>
+        Stack(layout.Count && movie.Count != null ? Row(Note("次数"), Text(movie.Count.ToString()!, 19, strong: true)) : null,
+            layout.Played && movie.PlayedMs != null ? Row(Note("累计播放"), Text(TimeText(movie.PlayedMs), 19, strong: true)) : null,
+            layout.Last && movie.Last != null ? Row(Note("最近观看"), Text(movie.Last.Value.ToString("yyyy-MM-dd"), 19, strong: true)) : null);
+
+    private static UIElement GuestDetail(PrivacyMovie movie, PrivacyLayout layout)
+    {
+        var body = Stack(Text(movie.Name, 19, strong: true), Heading("观看汇总"), Summary(movie, layout));
+        if (movie.Details is { Length: > 0 } rows && movie.Count != null && movie.PlayedMs != null &&
+            layout.Count && layout.Played)
+        {
+            var select = Options("观看会话", 0, rows.Select((row, i) =>
+                $"{i + 1}    {TimeText(row.PlayedMs)}" +
+                (layout.Last && movie.Last != null && row.Day != null ? $"    {row.Day:yyyy-MM-dd}" : "")).ToArray());
+            var heat = new HeatLineChart { Height = 160 };
+            void Draw()
+            {
+                if (select.SelectedIndex < 0) return;
+                var intervals = rows[select.SelectedIndex].Heat;
+                heat.Visibility = intervals.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+                heat.SetHeat(intervals.Select(x => new HeatInterval(Guid.Empty, x.StartMs, x.EndMs, x.Count)).ToArray());
+            }
+            select.SelectionChanged += (_, _) => Draw();
+            Draw();
+            body.Children.Add(Gap(Heading("观看会话"), 14));
+            body.Children.Add(select);
+            body.Children.Add(heat);
+        }
+        return Scroll(body);
+    }
+
+    private sealed class SessionLine(PrivacyHistory item, bool hidden)
+    {
+        internal PrivacyHistory Item => item;
+        public string Name => MovieName(item);
+        public string Date => item.Session.StartedUtc.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
+        public string Played => TimeText(item.Session.PlayedMs);
+        public string Source => Path.GetFileName(Path.GetDirectoryName(item.Session.SourcePath)) ?? "";
+        public string State => L.T(item.Session.EndedUtc == null ? "结束后可选择" : item.Grant == null
+            ? "仅本人" : hidden ? "已加入清单" : "访客可见");
+        public override string ToString() => $"{Name}   {Date}";
+    }
+
+    private UIElement OwnerDetail(PrivacyMovie movie)
+    {
+        var sessions = Table("观看会话");
+        Column(sessions, "打开时间", "Date", 162);
+        Column(sessions, "实际播放", "Played", 99);
+        Column(sessions, "来源", "Source");
+        Column(sessions, "可见范围", "State", 126);
+        var data = history.Where(x => MovieKey(x) == movie.Key && x.Session.IsValid)
+            .OrderByDescending(x => x.Session.StartedUtc).Select(x => new SessionLine(x, settings.Hidden)).ToArray();
+        sessions.ItemsSource = data;
+        sessions.SelectedItem = data.FirstOrDefault(x => x.Item.Session.SessionId == ownerList.Session);
+        var actions = new ContentControl();
+        var context = new ContextMenu();
+        sessions.ContextMenu = context;
+        sessions.PreviewMouseRightButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(sessions, source) is DataGridRow row)
+                row.IsSelected = true;
+        };
+        context.Opened += (_, _) => activeMenu = context;
+        context.Closed += (_, _) => activeMenu = null;
+        void Update()
+        {
+            context.Items.Clear();
+            actions.Content = null;
+            if (sessions.SelectedItem is not SessionLine row) return;
+            var item = row.Item;
+            ownerList.Session = item.Session.SessionId;
+            if (item.Session.EndedUtc == null) { actions.Content = Note("结束后可选择"); return; }
+            var label = item.Grant == null ? "对访客公开…" : "设为仅本人";
+            void Act()
+            {
+                if (access == null) return;
+                if (item.Grant == null) SettingsPage(1, item);
+                else
+                {
+                    var grants = history.Select(x => x.Grant).OfType<PrivacyGrant>().Where(g => g.SessionId != item.Session.SessionId).ToArray();
+                    _ = OwnerAction(a => a.Share(settings.Hidden, grants), () => ReloadOwner());
+                }
+            }
+            var menu = new MenuItem { Header = L.T(label) };
+            menu.Click += (_, _) => Act();
+            context.Items.Add(menu);
+            void Delete() => Confirm("删除观看会话", L.T("永久删除所选会话和相关公开授权。此操作无法撤销。"),
+                "删除", () => _ = OwnerAction(a => a.Delete(item.Session.SessionId), () => ReloadOwner()));
+            var interruption = item.Session.Interruptions switch
+            {
+                null => L.T("旧记录，未评估"), 0 => L.T("未检测到中断"), int n => L.F($"中断 {n} 次")
+            };
+            actions.Content = Stack(Row(Text(row.Date, 15, strong: true), Note(row.State), item.Automatic ? Accent("自动公开") : null,
+                    Note(interruption)),
+                Text(item.Session.SourcePath, 13, "MutedBrush"), Row(Command(label, Act),
+                    item.Grant != null ? Command("编辑展示字段", () => SettingsPage(1, item)) : null, Command("删除观看会话", Delete)),
+                Hint(L.T("只更改选中的这次观看，其他记录保持原样。")));
+        }
+        sessions.SelectionChanged += (_, _) => Update();
+        Update();
+        var tabs = new TabControl();
+        tabs.Items.Add(new TabItem { Header = L.T("观看汇总"), Content = Summary(movie, new()) });
+        tabs.Items.Add(new TabItem { Header = L.T("观看会话"), Content = Layout(sessions, bottom: actions) });
+        tabs.SelectedIndex = 1;
+        return Layout(tabs, Gap(Bar(Text(movie.Name, 18, strong: true), Link("管理可见范围", () => SettingsPage(1))), bottom: 10));
+    }
+}

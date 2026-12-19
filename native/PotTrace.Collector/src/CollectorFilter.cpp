@@ -73,7 +73,8 @@ struct Service {
    auto status=sink.State();if(status&4)gate.suppress();
    bool plugin=IsPlayerPluginEnabled(config)&&!(status&2);
    bool started=policy.allowed()&&plugin&&sink.Start(config);
-   gate.update(policy,started&&plugin&&!(status&8));
+   if(started)status=sink.State();
+   gate.update(policy,started&&plugin&&!(status&(8|32)));
    if(config.confirmPlaybackPath)sink.EnableConfirmation(gate.allowed());
    if(!gate.allowed())runtime.SuspendCapture(GetTickCount64());
    if(!healthFile.empty()&&GetTickCount64()-healthAt>=250){
@@ -99,10 +100,16 @@ struct Watch final : CollectorWork {
  HWND window=nullptr;std::atomic<bool> initialized{false};
  EffectiveRate effectiveRate;ClockContinuity continuity;ComPtr<IUnknown> heldClock;std::string ratePath;
  uint64_t rateRevision=0;TerminalDelivery terminal;
+ uint64_t opening=0;
+ struct Approved {uint64_t revision=0;std::string source;};
+ Approved approved[2];std::atomic<bool> blocked=false;
  DWORD metadataInterval=25;
  DWORD MetadataInterval() const noexcept override{return metadataInterval;}
  Watch(IPin* inputPeer,IPin* outputPeer,IFilterGraph* owner):upstream(inputPeer),downstream(outputPeer),graph(owner){}
- void Admitted() noexcept override {control->onClose=retireBinding;if(service().gate.allowed())control->binding=service().sink.next++;}
+ void Admitted() noexcept override {
+  control->onClose=retireBinding;opening=service().sink.nextOpen++;
+  if(service().gate.allowed())control->binding=service().sink.next++;
+ }
  const char* Bind(){
   PIN_INFO info{};if(FAILED(upstream->QueryPinInfo(&info))||!info.pFilter)return "upstream_pin_unavailable";
   ComPtr<IBaseFilter> owner;owner.Attach(info.pFilter);ComPtr<IFileSourceFilter> candidate;
@@ -116,7 +123,9 @@ struct Watch final : CollectorWork {
  }
  void Observe(bool metadata) override {
   auto& s=service();
-  if(!s.gate.allowed()){
+  auto& known=approved[metadata?1:0];
+  if(!s.gate.allowed()||blocked){
+   known={};
    if(!metadata){auto change=control->fence.changing();control->Close(GetTickCount64());}
    else {effectiveRate.reset();continuity.invalidate();ratePath.clear();heldClock.Reset();}
    return;
@@ -127,8 +136,27 @@ struct Watch final : CollectorWork {
    if(!initialized)s.lastBindResult.store(Bind(),std::memory_order_relaxed);
   }
   if(!initialized)return;auto ticket=control->fence.capture();if(!ticket.allowed)return;
-  const auto binding=control->binding.load(),revision=s.gate.revision();if(!binding)return;
+  const auto binding=control->binding.load(),revision=s.gate.revision(),policy=s.gate.captureRevision();if(!binding)return;
+  // Directory resolution can touch the file system. Only a query worker may
+  // do this, never a streaming callback or a thread holding the graph fence.
+  auto authorized=[&](const std::string& path){
+   if(known.revision==revision && known.source==path)return true;
+   auto result=s.sink.AllowSource(path,policy,binding);
+   if(!s.gate.allowed()||s.gate.revision()!=revision||control->retired)return false;
+   if(result<=0){
+    known={};
+    if(result==0)blocked=true; // A relaxation takes effect on the next real open.
+    return false;
+   }
+   known={revision,path};
+   return true;
+  };
+  if(metadata && known.revision!=revision){
+   HRESULT hr;auto path=currentFile(source.Get(),hr);
+   if(hr!=S_OK || path.empty() || !authorized(path))return;
+  }
   auto r=ReadRendererMeasurement(renderer.Get(),source.Get(),seeking.Get(),window,metadata,!window);
+  if(r.consistent && !authorized(r.path))return;
   const bool foregroundStart=metadata&&!window&&playerObservedStart(r);
   if(metadata){
    // Tighter sampling around zero and EOF bounds the unobserved first/last
@@ -148,14 +176,16 @@ struct Watch final : CollectorWork {
   }
   bool submitted=false;
   control->fence.publish(ticket,[&]{
-   if(!s.gate.allowed()||s.gate.revision()!=revision||control->binding!=binding)return;
-   if(metadata){effectiveRate.swap(nextRate);ratePath=r.path;}
+   if(blocked||!s.gate.allowed()||s.gate.revision()!=revision||control->binding!=binding)return;
+   if(metadata){effectiveRate.swap(nextRate);ratePath=r.consistent?r.path:std::string{};}
    if(!r.consistent)return;
-   PotTraceGraphPacket p;p.kind=metadata?1:0;p.qualified=1;p.binding=binding;p.generation=ticket.generation;p.begin=r.begin;p.at=r.end;p.state=r.after;
+   PotTraceGraphPacket p;p.captureRevision=policy;p.kind=metadata?1:0;p.qualified=1;p.binding=binding;p.generation=ticket.generation;p.begin=r.begin;p.at=r.end;p.state=r.after;
+   p.opening=opening;
    if(!window){p.version=3;p.qualified=2;}
    p.path=r.path.data();p.pathLength=static_cast<uint32_t>(r.path.size());p.position=metadata?r.position/10000:-1;p.duration=metadata?r.duration/10000:-1;
    p.rate=effective.value.value_or(1);p.rateFlags=2|(effective.value?1:0)|(effective.changed?4:0)|(effective.discontinuity?8:0)|(foregroundStart?16:0);p.rateWindowFrom=effective.from;
-   submitted=s.sink.Send(p)==0;
+   auto result=s.sink.Send(p);submitted=result==0;
+   if(result==2)known={};
   });
   if(metadata&&submitted){continuity.submitted(reinterpret_cast<uintptr_t>(r.clockIdentity.Get()),true);heldClock=r.clockIdentity;}
  }
@@ -185,7 +215,7 @@ public:
  STDMETHODIMP JoinFilterGraph(IFilterGraph* graph,LPCWSTR name) override{CAutoLock lock(m_pLock);if(!graph)Retire();return CTransInPlaceFilter::JoinFilterGraph(graph,name);}
  HRESULT NewSegment(REFERENCE_TIME start,REFERENCE_TIME stop,double rate) override{
   auto held=lease.load();auto change=(held?held->fence:*idle).changing();auto& s=service();
-  if(held&&s.gate.allowed()){PotTraceGraphPacket p;p.kind=2;p.qualified=1;p.binding=held->binding;p.generation=held->fence.capture().generation;p.begin=p.at=GetTickCount64();p.position=start/10000;
+  if(held&&s.gate.allowed()&&held->binding){PotTraceGraphPacket p;p.captureRevision=s.gate.captureRevision();p.kind=2;p.qualified=1;p.binding=held->binding;p.generation=held->fence.capture().generation;p.begin=p.at=GetTickCount64();p.position=start/10000;
    if(s.config.confirmPlaybackPath&&!held->windowVerified){p.version=3;p.qualified=2;}
    s.sink.Send(p);}
   return CTransInPlaceFilter::NewSegment(start,stop,rate);

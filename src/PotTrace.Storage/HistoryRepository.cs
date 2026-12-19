@@ -31,10 +31,18 @@ public sealed class HistoryRepository(Database database)
     public async Task<IReadOnlyList<MovieSummary>> GetMoviesAsync(HistoryFilter filter,CancellationToken ct)
     {
         using var c=database.Open();
+        var order=filter.Sort switch
+        {
+            "Name"=>"m.DisplayName COLLATE NOCASE",
+            "Count"=>"count(*)",
+            "PlayedMs"=>"sum(s.PlayedMs)",
+            _=>"max(s.StartedUtc)"
+        };
+        var direction=filter.Descending?"DESC":"ASC";
         using var cmd=Database.Command(c,null,$"""
             SELECT m.GroupId,m.DisplayName,count(*),sum(s.PlayedMs),max(s.StartedUtc)
             FROM Session s {Membership} WHERE {Where(filter)}
-            GROUP BY m.GroupId ORDER BY max(s.StartedUtc) DESC,m.GroupId LIMIT $limit OFFSET $offset
+            GROUP BY m.GroupId ORDER BY {order} {direction},m.GroupId LIMIT $limit OFFSET $offset
             """);
         Filter(cmd,filter);
         using var r=await cmd.ExecuteReaderAsync(ct);var result=new List<MovieSummary>();

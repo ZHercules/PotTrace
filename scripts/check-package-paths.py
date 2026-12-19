@@ -8,9 +8,12 @@ from pathlib import Path
 
 def private_file(file):
     return (file.suffix.lower() in {".pdb", ".db", ".sqlite", ".sqlite3", ".log", ".dmp",
-                                   ".key", ".pem", ".pfx", ".p12", ".bak", ".lnk"}
+                                   ".key", ".pem", ".pfx", ".p12", ".bak", ".lnk",
+                                   ".ptbackup", ".binding", ".sealed", ".wrap", ".policy"}
+            or ".db-" in file.name.lower()
             or file.name.lower().startswith(("pottrace.db.", "pottrace.db-", ".env."))
             or file.name.lower() in {".env", "settings.json", "capture-policy.json",
+                                     "privacy.capture", "privacy.enabled", ".pottrace.writer",
                                      "pottrace-install.json", "pottrace-collector.ini", "pottrace-bridge.ini"})
 
 

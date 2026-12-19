@@ -1,0 +1,276 @@
+namespace PotTrace.App.Views;
+
+using PotTrace.Storage;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+
+public sealed partial class PrivacyWindow
+{
+    private sealed class DraftLine(PrivacyHistory row, PrivacySelection selection)
+    {
+        internal PrivacyHistory Item => row;
+        private PrivacyGrant? Grant => selection.Get(row.Session.SessionId);
+        public string Mark => Grant == null ? "☐" : "☑";
+        public string Name => MovieName(row);
+        public string Date => row.Session.StartedUtc.LocalDateTime.ToString("yyyy-MM-dd");
+        public string Played => TimeText(row.Session.PlayedMs);
+        public string Source => System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(row.Session.SourcePath)) ?? "";
+        public string State => L.T(row.Session.EndedUtc == null ? "结束后可选择" :
+            Grant == null ? row.Grant != null ? "待收回" : "仅本人" :
+            Grant != row.Grant ? "待公开" : selection.Hidden ? "已加入清单" : "访客可见");
+        public override string ToString() => $"{Mark} {Name} {Date} {State}";
+    }
+
+    private static UIElement Fields(VisibleFields fields, Action<VisibleFields> change)
+    {
+        var details = Check("会话和热度", fields.HasFlag(VisibleFields.Details));
+        details.IsEnabled = fields.HasFlag(VisibleFields.Count | VisibleFields.Played);
+        details.Click += (_, _) => Toggle(VisibleFields.Details, details.IsChecked == true);
+        void Toggle(VisibleFields mask, bool value)
+        {
+            fields = PrivacySelection.AllowedFields(value ? fields | mask : fields & ~mask);
+            details.IsEnabled = fields.HasFlag(VisibleFields.Count | VisibleFields.Played);
+            details.IsChecked = fields.HasFlag(VisibleFields.Details);
+            change(fields);
+        }
+        return Row(Check("次数", fields.HasFlag(VisibleFields.Count), b => Toggle(VisibleFields.Count, b)),
+            Check("累计播放", fields.HasFlag(VisibleFields.Played), b => Toggle(VisibleFields.Played, b)),
+            Check("最近日期", fields.HasFlag(VisibleFields.Date), b => Toggle(VisibleFields.Date, b)), details);
+    }
+
+    private void EditGrant(Edits draft, PrivacyHistory item)
+    {
+        var id = item.Session.SessionId;
+        if (draft.Selection.Get(id) is not { } grant) return;
+        var alias = Input("公开别名", grant.Alias);
+        alias.MaxLength = 96;
+        var fields = grant.Fields;
+        void Apply()
+        {
+            draft.Selection.Edit(id, alias.Text, fields);
+            Dismiss(false);
+            SettingsPage(1);
+        }
+        Dialog(Stack(Heading("编辑展示字段"), Note("公开别名"), alias,
+            Note("留空则匿名。相同别名将合并展示，仅保留所有记录都允许的字段。"),
+            Fields(fields, value => fields = value), Bar(new Border(), Command("取消", () => Dismiss()), Command("应用", Apply, true))),
+            540, focus: alias);
+    }
+
+    private UIElement HistorySelection(Edits draft)
+    {
+        var selection = draft.Selection;
+        var query = Input("影片名称", draft.Query, 148);
+        var source = Input("来源或目录", draft.Source, 135);
+        var day = Calendar("打开日期", draft.Day);
+        var table = Table("可见历史");
+        table.MinHeight = 132; table.Height = 253;
+        table.SelectionMode = DataGridSelectionMode.Extended;
+        Column(table, "选择", "Mark", 60);
+        Column(table, "影片名称", "Name");
+        Column(table, "打开日期", "Date", 116);
+        Column(table, "实际播放", "Played", 109);
+        Column(table, "文件来源", "Source");
+        Column(table, "公开状态", "State", 128);
+        var rows = new ContentControl();
+        var summary = Text("", 13, "MutedBrush");
+        var change = Text("", 13, "AccentBrush");
+        var more = new ContentControl();
+        var edit = Command("编辑展示字段", () =>
+        {
+            if (table.SelectedItem is DraftLine line) EditGrant(draft, line.Item);
+        });
+        var fields = Row(Heading("新增记录展示"), Fields(selection.Fields, value =>
+        {
+            selection.SetFields(value);
+            table.Items.Refresh();
+        }));
+        var preview = Command("预览访客窗口", () => Preview(() => SettingsPage(1), selection));
+        var all = Link("选择全部匹配项", () => { });
+        var selectPage = Check("选择本页", false);
+        PrivacyHistory[] matches = [], pageRows = [];
+        bool Included(PrivacyHistory x) => selection.Get(x.Session.SessionId) != null;
+        void Totals()
+        {
+            int added = selection.Added;
+            fields.Visibility = added > 0 ? Visibility.Visible : Visibility.Collapsed;
+            summary.Text = L.F($"已选 {selection.Count} 次观看  ·  新增 {added} 次  ·  收回 {selection.Removed} 次");
+            var set = pageRows.Where(x => !x.ExplicitPrivate && x.Session.EndedUtc != null).ToList();
+            var count = set.Count(Included);
+            selectPage.IsChecked = count == 0 ? false : count == set.Count ? true : null;
+            all.Visibility = count > 0 && count == set.Count && pageRows.Length < matches.Length
+                ? Visibility.Visible : Visibility.Collapsed;
+            edit.IsEnabled = table.SelectedItem is DraftLine row && Included(row.Item);
+            string hint = selection.Hidden ? L.T("全部隐藏时只更新清单，访客仍看不到记录。") :
+                L.T("同名记录合并时，只有共同允许的字段可见。");
+            if (!selection.Hidden && table.SelectedItem is DraftLine selected)
+            {
+                string alias = selection.Get(selected.Item.Session.SessionId)?.Alias ?? selected.Item.Grant?.Alias ?? "";
+                if (alias.Length > 0)
+                {
+                    var before = history.Where(x => x.Grant?.Alias == alias && !settings.Hidden).ToArray();
+                    var after = history.Where(x => selection.Get(x.Session.SessionId)?.Alias == alias).ToArray();
+                    string Stats(PrivacyHistory[] group, bool saved)
+                    {
+                        var mask = group.Aggregate(VisibleFields.Summary, (m, x) =>
+                            m & (saved ? x.Grant! : selection.Get(x.Session.SessionId)!).Fields);
+                        var values = new List<string>();
+                        if (mask.HasFlag(VisibleFields.Count)) values.Add(L.F($"{group.Length} 次"));
+                        if (mask.HasFlag(VisibleFields.Played)) values.Add(TimeText(group.Sum(x => x.Session.PlayedMs)));
+                        if (mask.HasFlag(VisibleFields.Date) && group.Length > 0)
+                            values.Add(group.Max(x => x.Session.StartedUtc.LocalDateTime).ToString("yyyy-MM-dd"));
+                        return values.Count > 0 ? string.Join(" · ", values) : L.T("仅名称");
+                    }
+                    hint = $"{alias}     {Stats(before, true)}   →   {Stats(after, false)}";
+                }
+            }
+            change.Text = hint;
+        }
+
+        void Refresh()
+        {
+            matches = history.Where(x =>
+                MovieName(x).Contains(draft.Query, StringComparison.CurrentCultureIgnoreCase) &&
+                x.Session.SourcePath.Contains(draft.Source, StringComparison.OrdinalIgnoreCase) &&
+                (draft.Day == null || draft.Day == x.Session.StartedUtc.LocalDateTime.Date)).ToArray();
+            if (draft.Target != null)
+            {
+                int target = Array.FindIndex(matches, x => x.Session.SessionId == draft.Target);
+                if (target >= 0) draft.Page = target / 100;
+            }
+            int pages = Math.Max(1, (matches.Length + 99) / 100);
+            draft.Page = Math.Clamp(draft.Page, 0, pages - 1);
+            pageRows = matches.Skip(draft.Page * 100).Take(100).ToArray();
+            var lines = pageRows.Select(x => new DraftLine(x, selection)).ToArray();
+            var chosen = draft.Target;
+            table.ItemsSource = lines;
+            table.SelectedItem = lines.FirstOrDefault(x => x.Item.Session.SessionId == chosen);
+            if (table.SelectedItem != null) table.ScrollIntoView(table.SelectedItem);
+            rows.Content = lines.Length == 0 ? Note("当前筛选无匹配记录") : table;
+            all.Content = L.F($"选择全部 {matches.Length} 条匹配项");
+            void Move(int page) { draft.Target = null; draft.Page = page; Refresh(); }
+            if (more.Content is WrapPanel previous) previous.Children.Clear();
+            more.Content = Row(selectPage, all,
+                draft.Page > 0 ? Command("上一页", () => Move(draft.Page - 1)) : null,
+                pages > 1 ? Note(L.F($"第 {draft.Page + 1} / {pages} 页")) : null,
+                draft.Page + 1 < pages ? Command("下一页", () => Move(draft.Page + 1)) : null, edit);
+            Totals();
+        }
+
+        void Set(IEnumerable<PrivacyHistory> records, bool include, bool bulk)
+        {
+            draft.Existing = false;
+            draft.AddedByScope.Clear();
+            foreach (var item in records.ToArray()) selection.Set(item, include, bulk);
+            var ids = table.SelectedItems.Cast<DraftLine>().ToArray();
+            table.Items.Refresh();
+            foreach (var row in ids) if (!table.SelectedItems.Contains(row)) table.SelectedItems.Add(row);
+            Totals();
+        }
+        void Filter()
+        {
+            draft.Query = query.Text.Trim(); draft.Source = source.Text.Trim();
+            draft.Day = day.SelectedDate; draft.Page = 0; draft.Target = null;
+            Refresh();
+        }
+
+        selectPage.Click += (_, _) => Set(pageRows, selectPage.IsChecked == true, true);
+        all.Click += (_, _) => Set(matches, true, true);
+        table.SelectionChanged += (_, _) =>
+        {
+            draft.Target = (table.SelectedItem as DraftLine)?.Item.Session.SessionId;
+            Totals();
+        };
+        table.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Space || table.SelectedItem is not DraftLine line) return;
+            e.Handled = true;
+            Set(table.SelectedItems.Cast<DraftLine>().Select(x => x.Item), !Included(line.Item), table.SelectedItems.Count > 1);
+        };
+        table.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is not DependencyObject hit ||
+                ItemsControl.ContainerFromElement(table, hit) is not DataGridRow { Item: DraftLine line } ||
+                e.GetPosition(table).X >= 60) return;
+            e.Handled = true;
+            table.SelectedItem = line;
+            Set([line.Item], !Included(line.Item), false);
+        };
+        query.TextChanged += (_, _) => Filter();
+        source.TextChanged += (_, _) => Filter();
+        day.SelectedDateChanged += (_, _) => Filter();
+        Refresh();
+        return Form(Stack(Row(Text(L.T("影片名称")), query, Text(L.T("来源或目录")), source, Text(L.T("打开日期")), day,
+            Link("清除筛选", () => { query.Clear(); source.Clear(); day.SelectedDate = null; })), rows, more, fields,
+            Gap(change, 10), Check("全部隐藏", selection.Hidden, hidden => { selection.Hidden = hidden; Totals(); })),
+            "可见历史", "只选择允许访客看到的观看记录。",
+            Bar(summary, Command("取消", () =>
+                {
+                    draft.Selection = new(history, settings.Hidden);
+                    draft.Existing = false;
+                    draft.AddedByScope.Clear();
+                    SettingsPage(0);
+                }),
+                Command("保存可见范围", () => SaveSelection(draft), true)), preview);
+    }
+
+    private void SaveSelection(Edits draft)
+    {
+        var selection = draft.Selection;
+        if (selection.RequiresPreview || (draft.Existing && selection.Dirty && !selection.Reviewed))
+        {
+            Preview(() => SettingsPage(1), selection);
+            return;
+        }
+        var grants = selection.Grants;
+        bool hidden = selection.Hidden;
+        var saved = settings;
+        _ = OwnerAction(a =>
+        {
+            if (a.Settings.Hidden != saved.Hidden) throw new InvalidOperationException();
+            if (!selection.StillCurrent(a.History())) throw new InvalidOperationException();
+            a.Share(hidden, grants);
+        }, () => ReloadOwner(() =>
+        {
+            draft.Selection = new(history, settings.Hidden);
+            draft.Existing = false;
+            draft.AddedByScope.Clear();
+            draft.Options = draft.Options with { Hidden = settings.Hidden };
+            SettingsPage(0);
+            Notify("可见范围已更新");
+        }));
+    }
+
+    private async void Preview(Action returnTo, PrivacySelection? selection = null)
+    {
+        if (access is not { } current) return;
+        bool compare = selection?.Dirty == true;
+        bool pending = compare;
+        var state = new ListState();
+        var id = ++generation;
+        try
+        {
+            var grants = selection?.Grants;
+            bool hidden = selection?.Hidden ?? true;
+            var saved = await Task.Run(service.Guest);
+            var result = compare ? await Task.Run(() => current.Preview(hidden, grants!)) : saved;
+            if (id != generation || current != access || current.Revoked) return;
+            if (selection != null && (hidden != selection.Hidden || !grants!.SequenceEqual(selection.Grants)))
+            { Notify("记录已变化，请重新核对。"); return; }
+            void Switch(bool useDraft) { pending = useDraft; state = new(); Draw(); }
+            void Draw()
+            {
+                if (current != access) return;
+                if (pending) selection!.Reviewed = true;
+                var bar = SectionBar("本人预览", returnTo,
+                    compare ? Choice("当前生效", !pending, () => Switch(false)) : null,
+                    compare ? Choice("保存后", pending, () => Switch(true)) : null);
+                ShowPage(Layout(MovieList(pending ? result : saved, state, false, Draw, Draw), bar,
+                    Gap(Note(pending ? "保存后 · 尚未应用" : "当前生效"), 9)), returnTo);
+            }
+            Draw();
+        }
+        catch { if (id == generation && access == current) Notify("记录已变化，请重新核对。"); }
+    }
+}

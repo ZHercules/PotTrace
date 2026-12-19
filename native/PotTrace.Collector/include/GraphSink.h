@@ -8,9 +8,11 @@ class CollectorSink {
  Retire retire=nullptr;
  using IdentitySwitch=void(*)(int);
  IdentitySwitch identitySwitch=nullptr;
+ using Authorize=int32_t(*)(const char*,uint32_t,uint64_t,uint64_t);
+ Authorize authorize=nullptr;
  using Timing=void(*)(uint64_t*);Timing timing=nullptr;
 public:
- std::atomic<uint64_t> next{1},lost{0};
+ std::atomic<uint64_t> next{1},nextOpen{1},lost{0};
  bool Start(const CollectorConfig& config){
   if(submit)return true;if(module||!config.valid)return false;
   auto bridgeConfig=(std::filesystem::path(config.bridge).parent_path()/L"pottrace-bridge.ini").wstring();
@@ -20,13 +22,17 @@ public:
   status=reinterpret_cast<Status>(GetProcAddress(module,"PotTrace_CollectorState"));
   retire=reinterpret_cast<Retire>(GetProcAddress(module,"PotTrace_RetireGraph"));
   identitySwitch=reinterpret_cast<IdentitySwitch>(GetProcAddress(module,"PotTrace_EnableItemConfirmation"));
+  authorize=reinterpret_cast<Authorize>(GetProcAddress(module,"PotTrace_AllowSource"));
   timing=reinterpret_cast<Timing>(GetProcAddress(module,"PotTrace_ConfirmationTiming"));
   auto folder=std::filesystem::path(config.bridge).parent_path().wstring();
   int n=WideCharToMultiByte(CP_UTF8,0,folder.data(),static_cast<int>(folder.size()),nullptr,0,nullptr,nullptr);std::string encoded(n,'\0');WideCharToMultiByte(CP_UTF8,0,folder.data(),static_cast<int>(folder.size()),encoded.data(),n,nullptr,nullptr);
-  if(!initialize||!enqueue||!status||!retire||initialize(reinterpret_cast<const uint8_t*>(encoded.data()),static_cast<uint32_t>(encoded.size()))!=0||(status()&1)==0)return false;
+  if(!initialize||!enqueue||!status||!retire||!authorize||initialize(reinterpret_cast<const uint8_t*>(encoded.data()),static_cast<uint32_t>(encoded.size()))!=0||(status()&1)==0)return false;
   submit=enqueue;return true;
  }
  uint32_t State() const noexcept{return status?status():0;}
+ int32_t AllowSource(const std::string& path,uint64_t revision,uint64_t binding) const noexcept{
+  return authorize&&path.size()<=131072 ? authorize(path.data(),uint32_t(path.size()),revision,binding) : -1;
+ }
  void EnableConfirmation(bool enabled){if(identitySwitch)identitySwitch(enabled);}
  void ReadTiming(uint64_t* values){if(timing)timing(values);}
  int32_t Close(uint64_t binding,uint64_t at) noexcept{return retire?retire(binding,at):2;}

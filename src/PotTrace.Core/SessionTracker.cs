@@ -32,7 +32,10 @@ public sealed class SessionTracker
             {
                 Record=new SessionRecord {SessionId=Guid.NewGuid(),InstanceId=e.InstanceId,MediaEpoch=e.MediaEpoch.Value,
                     SourceId=MovieIdentity.SourceId(e.SourcePath,e.SourceVersion),SourcePath=e.SourcePath,MovieKey=MovieIdentity.GetKey(e.SourcePath),
-                    StartedUtc=e.ObservedAtUtc,Mode=mode,TimeZoneId=zone.Id}, Last=e
+                    StartedUtc=e.ObservedAtUtc,Mode=mode,TimeZoneId=zone.Id,Interruptions=0},
+                // A sequence hole before the first permitted observation
+                // cannot bridge into a prior session. This is a fresh anchor.
+                Last=e.Quality==ObservationQuality.Gap ? e with { Quality=ObservationQuality.Observed } : e
             };
             active[e.InstanceId]=current;
         }
@@ -40,7 +43,18 @@ public sealed class SessionTracker
         {
             var previous=current.Last;
             long dt=Math.Max(0,e.MonotonicMs-previous.MonotonicMs);
-            bool gap=e.Kind is PlaybackEventKind.Gap or PlaybackEventKind.Suspended || e.Quality==ObservationQuality.Gap;
+            bool interrupted=e.Kind is PlaybackEventKind.Gap or PlaybackEventKind.Suspended || e.Quality==ObservationQuality.Gap;
+            bool restarting=previous.Kind is PlaybackEventKind.Gap or PlaybackEventKind.Suspended || previous.Quality==ObservationQuality.Gap;
+            // Both backends send regular samples even when paused. Treat a
+            // missing heartbeat as an interruption even if Windows never
+            // delivered a suspend notification. Wall time alone is not a gap.
+            bool gap=interrupted || restarting || dt>30_000 || e.MonotonicMs<previous.MonotonicMs;
+            if(gap && !restarting)
+            {
+                string reason=e.Kind==PlaybackEventKind.Suspended ? "Suspended" : interrupted ? "Gap" : "ObservationTimeout";
+                current.Record=current.Record with {Interruptions=(current.Record.Interruptions??0)+1,LastInterruption=reason};
+                current.Segments.End(reason);
+            }
             long stay=!gap && previous.State is PlaybackState.Playing or PlaybackState.Paused ? dt : 0;
             long played=0;
             if(!gap && previous.State==PlaybackState.Playing && e.Kind is not (PlaybackEventKind.Seeked or PlaybackEventKind.PositionDiscontinuity) && previous.PositionMs is {} from && e.PositionMs is {} to)
@@ -59,8 +73,8 @@ public sealed class SessionTracker
             AddDays(current,previous.ObservedAtUtc,dt,stay,played);
             current.Segments.Observe(current.Record,previous,e,played);
             RefreshShortDays(current);
-            if(e.Kind!=PlaybackEventKind.Snapshot)
-                current.Timeline.Add(new(current.Record.SessionId,e.Sequence,e.ObservedAtUtc,e.Kind.ToString(),e.PositionMs)
+            if(current.Record.Mode==CaptureMode.Detailed && (e.Kind!=PlaybackEventKind.Snapshot || (gap && !restarting)))
+                current.Timeline.Add(new(current.Record.SessionId,e.Sequence,e.ObservedAtUtc,gap && !restarting?"Gap":e.Kind.ToString(),e.PositionMs)
                 {RateIsEstimated=e.RateIsEstimated,RateWindowStartUtc=e.RateWindowStartMs is {} start&&start>=0&&start<=e.MonotonicMs
                     ? e.ObservedAtUtc.AddMilliseconds(start-e.MonotonicMs):null});
             current.Last=e;

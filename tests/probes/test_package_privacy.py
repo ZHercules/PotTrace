@@ -22,6 +22,8 @@ class PackagePrivacyTests(unittest.TestCase):
 
     def test_private_files_and_embedded_paths(self):
         files = {"settings.json": b"{}", "pottrace.db.before-v2-example": b"",
+                 "privacy.enabled": b"", "privacy.capture": b"", "private.db-wal": b"",
+                 "copy.ptbackup": b"", "password.wrap": b"", "example.binding": b"", "00001.sealed": b"",
                  "pottrace.db-wal": b"", "history.bin": b"SQLite format 3\x00",
                  "trace.PDB": b"", "plugin.ax": str(Path.home()).encode("utf-16-le")}
         result = self.scan(files)

@@ -26,6 +26,11 @@ public partial class App
     private string TrayText => L.T("PotTrace 播放统计") + (IsMpv ? " · mpv" : "");
     private bool stopping;
     private CapturePolicyStore? capturePolicy;
+    private FileStream? directoryLease;
+    private readonly SemaphoreSlim ingestionGate=new(1,1);
+    private readonly ReconnectionWindow reconnect=new();
+    private bool migrating;
+    public PrivacyService? Privacy {get;private set;}
     private readonly SemaphoreSlim settingsGate=new(1,1);
     private readonly Services.SourceResolver sources=new();
     private Services.HotkeyManager? hotkey;
@@ -88,13 +93,16 @@ public partial class App
                 Shutdown();return;
             }
             if(e.Args.Contains("--exit")){Shutdown();return;}
+            directoryLease = new FileStream(Path.Combine(dataDirectory,".pottrace.writer"), FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,FileShare.None,1,FileOptions.DeleteOnClose);
+            var protectedHistory = PrivacyVault.Exists(dataDirectory);
             SettingsStore=new(Path.Combine(dataDirectory,"settings.json"));Settings=await SettingsStore.LoadAsync(default);
             if (IsMpv && !File.Exists(Path.Combine(dataDirectory,"settings.json")))
                 Settings = new(CaptureMode.Detailed, HotKey: 0x50);
             L.SetLanguage(Settings.Language);
             var policyPath=Path.Combine(dataDirectory,"capture-policy.json");
-            capturePolicy=CapturePolicyStore.ForBackend(policyPath,IsMpv || e.Args.Contains("--collector"));
-            if(capturePolicy is not null)
+            capturePolicy=CapturePolicyStore.ForBackend(policyPath,protectedHistory || IsMpv || e.Args.Contains("--collector"));
+            if(!protectedHistory && capturePolicy is not null)
             {
                 if(IsMpv && !File.Exists(policyPath))
                     await capturePolicy.UpdateAsync(Settings.Enabled, Settings.RecordingPaused, default);
@@ -102,11 +110,39 @@ public partial class App
                 Settings=Settings with {Enabled=policy.Enabled,RecordingPaused=policy.RecordingPaused};
             }
             ApplyTheme();
-            Database=await Database.CreateAsync(Path.Combine(dataDirectory,"pottrace.db"));
-            Writer=new(Database,new SessionTracker(Settings.Mode));Writer.SetNextCaptureMode(Settings.Mode);
-            if(Settings.RecordingPaused||!Settings.Enabled)await Writer.SetCaptureEnabledAsync(false,default);
+            if(protectedHistory)
+            {
+                Privacy=PrivacyService.Open(dataDirectory);
+                BindPrivacy(Settings.RecordingPaused || !Settings.Enabled);
+            }
+            else
+            {
+                Database=await Database.CreateAsync(Path.Combine(dataDirectory,"pottrace.db"));
+                Writer=new(Database,new SessionTracker(Settings.Mode));Writer.SetNextCaptureMode(Settings.Mode);
+                if(Settings.RecordingPaused||!Settings.Enabled)await Writer.SetCaptureEnabledAsync(false,default);
+            }
             server=new(instance.PipeName,lifetime,async (item,ct)=>
             {
+                await ingestionGate.WaitAsync(ct);
+                try
+                {
+                if(reconnect.IsWaiting(item.InstanceId))
+                {
+                    if(reconnect.Expired().Contains(item.InstanceId))await EndCaptureAsync(item.InstanceId,ct);
+                    else if(item.MediaEpoch!=null)
+                    {
+                        reconnect.Forget(item.InstanceId);
+                        item=item with {Quality=ObservationQuality.Gap};
+                    }
+                    else if(item.Kind==PlaybackEventKind.InstanceStarted && !item.PrivacyLock)return item.Sequence;
+                }
+                if(Privacy is {} privacy)
+                {
+                    var committed = privacy.Apply(item,Settings.Mode,sources.Resolve);
+                    ProtectedStatus(privacy);
+                    return committed;
+                }
+                if(migrating)throw new IOException("Capture unavailable");
                 if((IsMpv && (!Settings.Enabled || Settings.RecordingPaused)) ||
                    (item.SourcePath is {} path&&ExclusionPolicy.IsExcluded(path,Settings.ExcludedDirectories??[])))
                 {
@@ -116,7 +152,20 @@ public partial class App
                 }
                 item=sources.Resolve(item);var result=await Writer.ApplyAsync(item,ct);Latest=item;
                 Status=!Settings.Enabled?"统计已关闭":Settings.RecordingPaused?"统计已暂停":item.SourcePath is null?"已连接，等待当前影片回调":"正在采集";return result.CommittedSequence;
-            },async (id,ct)=>{sources.Forget(id);await Writer.DisconnectAsync(id,ct);},command=>
+                }
+                finally{ingestionGate.Release();}
+            },async (id,ct)=>{
+                await ingestionGate.WaitAsync(ct);
+                try
+                {
+                    if(Latest?.InstanceId==id) Latest=null;
+                    if(!stopping && !migrating &&
+                        (Privacy?.WaitForReconnect(id) ?? Writer.ActiveInstances.Contains(id)))
+                        reconnect.Freeze(id);
+                    else await EndCaptureAsync(id,ct);
+                }
+                finally{ingestionGate.Release();}
+            },command=>
             {Dispatcher.BeginInvoke(new Action(async ()=>{if(command=="Show")ShowHistory();else if(command=="Exit")await StopAsync(true);}));return Task.CompletedTask;});
             server.Error+=ex=>{Status="采集连接异常，请查看诊断日志";Log(ex);};server.Start();
             hotkey=new(ShowHistory);hotkey.Register(Settings.HotKeyModifiers,Settings.HotKey);
@@ -124,15 +173,37 @@ public partial class App
             var menu=new System.Windows.Forms.ContextMenuStrip();menu.Items.Add(L.T("播放统计"),null,(_,_)=>ShowHistory());
             menu.Items.Add(L.T("暂停 / 恢复统计"),null,async (_,_)=>
             {
-                try{await SaveSettingsAsync(Settings with {Enabled=true,RecordingPaused=Settings.Enabled&&!Settings.RecordingPaused});}
+                try{if(Privacy?.Paused!=true)await SaveSettingsAsync(Settings with {Enabled=true,RecordingPaused=Settings.Enabled&&!Settings.RecordingPaused});}
                 catch(Exception ex){Log(ex);System.Windows.MessageBox.Show(L.T("统计开关未能保存，请重试。"),"PotTrace");}
             });
             menu.Items.Add(L.T("退出 PotTrace"),null,async (_,_)=>await StopAsync(true));tray.ContextMenuStrip=menu;tray.DoubleClick+=(_,_)=>ShowHistory();
             if(!e.Args.Contains("--background"))ShowHistory();
-            timer=new DispatcherTimer(TimeSpan.FromMilliseconds(500),DispatcherPriority.Background,async (_,_)=>{if(lifetime.ShouldExit)await StopAsync(false);},Dispatcher);timer.Start();
+            timer=new DispatcherTimer(TimeSpan.FromMilliseconds(500),DispatcherPriority.Background,
+                async (_,_)=>await CheckLifetimeAsync(),Dispatcher);timer.Start();
         }
         catch(Exception ex)
-        {Log(ex);if(!e.Args.Contains("--background"))System.Windows.MessageBox.Show(L.T("PotTrace 启动失败。数据已保留。\n")+ex.Message,"PotTrace");Shutdown(1);}
+        {Log(ex);if(!e.Args.Contains("--background"))System.Windows.MessageBox.Show(L.T("PotTrace 启动失败。数据已保留。"),"PotTrace");Shutdown(1);}
+    }
+    private async Task EndCaptureAsync(Guid id,CancellationToken ct)
+    {
+        sources.Forget(id);
+        if(Privacy is {} privacy){privacy.Disconnect(id);ProtectedStatus(privacy);}
+        else if(!migrating)await Writer.DisconnectAsync(id,ct);
+        reconnect.Forget(id);
+    }
+
+    private async Task CheckLifetimeAsync()
+    {
+        if(stopping || migrating || !await ingestionGate.WaitAsync(0))return;
+        bool exit;
+        try
+        {
+            foreach(var id in reconnect.Expired())await EndCaptureAsync(id,default);
+            exit=!reconnect.Pending && lifetime.ShouldExit;
+        }
+        catch(Exception e){Log(e);return;}
+        finally{ingestionGate.Release();}
+        if(exit)await StopAsync(false);
     }
     public async Task SaveLanguageAsync(string preference)
     {
@@ -170,6 +241,16 @@ public partial class App
         await settingsGate.WaitAsync();
         try
         {
+        if(Privacy is {} privacy)
+        {
+            if(!settings.Enabled || settings.RecordingPaused)
+                await Task.Run(privacy.Pause);
+            Settings=Settings with {Theme=settings.Theme,Mode=settings.Mode,HotKey=settings.HotKey,
+                HotKeyModifiers=settings.HotKeyModifiers,RecordingPaused=privacy.Paused,ExcludedDirectories=null};
+            await SettingsStore.SaveAsync(Settings,default);
+            hotkey?.Register(Settings.HotKeyModifiers,Settings.HotKey);
+            return;
+        }
         settings = settings with { CompactClock = Settings.CompactClock, CompactHeat = Settings.CompactHeat, Language = Settings.Language };
         if(capturePolicy is not null)
         {
@@ -185,10 +266,23 @@ public partial class App
     }
     public void ShowHistory()
     {
+        if(migrating)return;
+        if(Privacy!=null)
+        {
+            var guest=Windows.OfType<Views.PrivacyWindow>().FirstOrDefault(w=>w.IsGuest && w.WindowState!=WindowState.Minimized);
+            if(guest==null)
+            {
+                guest=new Views.PrivacyWindow(this);
+                guest.Closed+=(_,_)=>lifetime.SetWindowVisible(Windows.OfType<Views.PrivacyWindow>().Any(w=>w!=guest && w.IsVisible));
+            }
+            lifetime.SetWindowVisible(true);
+            guest.Show();guest.WindowState=WindowState.Normal;guest.Activate();
+            return;
+        }
         if(window is null)
         {
             window=new Views.MainWindow(this);
-            window.Closing+=(_,e)=>{if(!stopping){e.Cancel=true;window.Hide();lifetime.SetWindowVisible(false);}};
+            window.Closing+=(_,e)=>{if(!stopping&&Privacy==null){e.Cancel=true;window.Hide();lifetime.SetWindowVisible(false);}};
         }
         lifetime.SetWindowVisible(true);window.Show();window.WindowState=WindowState.Normal;window.Activate();
         ShowWindow(new System.Windows.Interop.WindowInteropHelper(window).Handle,5);
@@ -197,12 +291,15 @@ public partial class App
     private static extern bool ShowWindow(IntPtr hwnd,int command);
     private async Task StopAsync(bool requested)
     {
-        if(stopping)return;stopping=true;timer?.Stop();
+        if(stopping || migrating)return;stopping=true;timer?.Stop();
+        Privacy?.Lock();
         if(server is not null)
         {
             if(requested){using var ct=new CancellationTokenSource(1500);try{await server.RequestExitAsync(ct.Token);}catch(OperationCanceledException){ }}
             await server.DisposeAsync();
         }
+        foreach(var id in reconnect.Instances)
+            try{await EndCaptureAsync(id,default);}catch(Exception e){Log(e);}
         tray?.Dispose();Shutdown();
     }
     public void ApplyTheme()
@@ -212,6 +309,6 @@ public partial class App
         Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("Themes/Controls.xaml",UriKind.Relative)});
     }
     private void Log(Exception ex)
-    {try{File.AppendAllText(Path.Combine(dataDirectory,"diagnostics.log"),$"{DateTimeOffset.UtcNow:O} {ex.GetType().Name}: {ex.Message}\n");}catch(IOException){ }}
-    protected override void OnExit(ExitEventArgs e){hotkey?.Dispose();tray?.Dispose();instance?.Dispose();base.OnExit(e);}
+    {try{File.AppendAllText(Path.Combine(dataDirectory,"diagnostics.log"),$"{DateTimeOffset.UtcNow:O} {ex.GetType().Name}\n");}catch(Exception failure) when(failure is IOException or UnauthorizedAccessException){ }}
+    protected override void OnExit(ExitEventArgs e){hotkey?.Dispose();tray?.Dispose();directoryLease?.Dispose();instance?.Dispose();base.OnExit(e);}
 }

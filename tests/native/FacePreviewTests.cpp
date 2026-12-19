@@ -1,7 +1,18 @@
 #include "FaceMesh.h"
+#include "../../native/PotTrace.Mpv/Surface.h"
 #include <iostream>
 using namespace pottrace::beauty::preview;
 int main() {
+    pottrace::mpv::Surface media{7,7,0,1};
+    if (!media.matches(7)) return 13;
+    media.current=-7;
+    if (!media.matches(7)) return 14;
+    media.current=8;
+    if (media.matches(7) || media.matches(8)) return 15;
+    media.bound=8;
+    if (media.matches(7) || !media.matches(8)) return 16;
+    media.current=0;
+    if (media.matches(8) || media.matches(0)) return 17;
     // Values are the wire representation sent by the WPF panel.
     auto command = decode(55LL | 6LL<<7 | 38LL<<14 | 44LL<<21 | 80LL<<28 | 17LL<<36);
     if (!command || command->smooth!=55 || command->brighten!=6 || command->warmth!=-12 ||
