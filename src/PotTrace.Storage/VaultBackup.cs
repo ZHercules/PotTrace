@@ -35,10 +35,15 @@ public sealed partial class PrivacyVault
         var dataKey=VaultKeys.RandomKey();
         try
         {
-            using(var source=owner.Database.Open()) VaultMigration.Copy(source,copy,dataKey,id,stop,forBackup:true);
+            using(var source=owner.Database.Open())
+            {
+                DiskSpace.Require(staging,DiskSpace.Size(source));
+                VaultMigration.Copy(source,copy,dataKey,id,stop,forBackup:true);
+            }
             stop.ThrowIfCancellationRequested();
             using(var data=File.OpenRead(copy))
             {
+                DiskSpace.Require(staging,data.Length+16384);
                 var description=new BackupDescriptor(1,id,manifest.Backup,data.Length,
                     SHA256.HashDataAsync(data,stop).AsTask().GetAwaiter().GetResult());
                 var sealedKey=VaultKeys.Seal(dataKey,owner.BackupWrapping,JsonSerializer.SerializeToUtf8Bytes(description));
@@ -49,7 +54,15 @@ public sealed partial class PrivacyVault
                 writer.Write(header.Length);
                 writer.Write(header);
                 data.Position=0;
-                data.CopyToAsync(output,stop).GetAwaiter().GetResult();
+                var block=new byte[256*1024];
+                int count;
+                while((count=data.Read(block))!=0)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    DiskSpace.Require(copy);
+                    DiskSpace.Require(staging,count);
+                    output.Write(block,0,count);
+                }
                 output.Flush(true);
             }
             using(var stream=File.OpenRead(staging))
@@ -66,6 +79,7 @@ public sealed partial class PrivacyVault
                 finally { CryptographicOperations.ZeroMemory(testKey); }
             }
             stop.ThrowIfCancellationRequested();
+            DiskSpace.Require(staging);
             File.Move(staging,destination);
         }
         finally
@@ -102,6 +116,7 @@ public sealed partial class PrivacyVault
         finally { CryptographicOperations.ZeroMemory(wrapping); }
         try
         {
+            DiskSpace.Require(copy,checked(header.Descriptor.Size*2));
             using(var local=new FileStream(copy,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
             {
                 file.CopyTo(local);

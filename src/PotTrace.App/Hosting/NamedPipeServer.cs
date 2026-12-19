@@ -57,8 +57,18 @@ public sealed class NamedPipeServer:IAsyncDisposable
             {
                 var message=await FrameCodec.ReadAsync(pipe,stop.Token);if(message is null)break;
                 if(message.Type!="Events"||message.InstanceId!=instance||message.Events!.Any(e=>e.InstanceId!=instance))throw new InvalidDataException("Invalid instance batch");
-                long committed=0;foreach(var e in message.Events!)committed=await ingest(e,stop.Token);
-                await client.SendAsync(new(){Type="Ack",InstanceId=instance,AckSequence=committed},stop.Token);
+                // Event sequences start at one. Zero is an intentional gap
+                // under disk pressure, never a durable acknowledgement.
+                long committed=0;
+                bool skipped=false;
+                foreach(var e in message.Events!)
+                {
+                    committed=await ingest(e,stop.Token);
+                    skipped|=committed==0;
+                }
+                await client.SendAsync(skipped
+                    ? new(){Type="Status",InstanceId=instance,Command="Skipped"}
+                    : new(){Type="Ack",InstanceId=instance,AckSequence=committed},stop.Token);
             }
         }
         catch(Exception ex) when(ex is IOException or OperationCanceledException or InvalidDataException or ArgumentException or System.Text.Json.JsonException)

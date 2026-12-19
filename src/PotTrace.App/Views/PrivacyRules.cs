@@ -77,6 +77,7 @@ public sealed partial class PrivacyWindow
         if (folders.Length == 0) contents.Children.Add(Note("尚未添加目录。"));
         void Review()
         {
+            if (LoadForEditing(() => { SettingsPage(2); Review(); })) return;
             int withdrawn = history.Count(x => x.Grant != null && Hides(x.Session.SourcePath, folders));
             int exceptions = folders.Count(x => x.Record && x.Exception);
             Confirm("检查影响", L.F($"匹配隐藏规则的授权 {withdrawn} 次，允许记录的子目录例外 {exceptions} 个。") +
@@ -98,6 +99,7 @@ public sealed partial class PrivacyWindow
         }
         void Edit(PublishRule? rule, bool singleFile=false)
         {
+            if (LoadForEditing(() => { SettingsPage(3); Edit(rule,singleFile); })) return;
             singleFile=rule?.FileSource ?? singleFile;
             string? PickFile()
             {

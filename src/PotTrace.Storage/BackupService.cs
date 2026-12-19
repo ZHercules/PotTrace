@@ -13,7 +13,7 @@ public sealed class BackupService(Database database,IngestionWriter writer)
     public async Task CreateAsync(string destination,CancellationToken ct)
     {
         CheckDifferent(destination);await database.WriteGate.WaitAsync(ct);
-        try{using var source=database.Open();Database.BackupTo(source,destination);}
+        try{using var source=database.Open();Database.BackupTo(source,destination,ct);}
         finally{database.WriteGate.Release();}
     }
     public async Task RestoreAsync(string backup,CancellationToken ct)
@@ -41,7 +41,8 @@ public sealed class BackupService(Database database,IngestionWriter writer)
         {
             using var target=database.Open();
             string recovery=database.Path+".before-restore-"+Guid.NewGuid().ToString("N");
-            Database.BackupTo(target,recovery);
+            DiskSpace.Require(database.Path,checked(DiskSpace.Size(target)+DiskSpace.Size(staged)));
+            Database.BackupTo(target,recovery,ct);
             ct.ThrowIfCancellationRequested();
             staged.BackupDatabase(target);
             try{writer.ReloadCheckpoint(target);writer.PublishActivity();}

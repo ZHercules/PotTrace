@@ -73,6 +73,7 @@ public sealed class WorkerTests
             Assert.Equal(1,Assert.Single(service.Guest()).Count);
             using var check=service.Unlock(password);
             var item=Assert.Single(check.History());
+            Assert.Equal(1,check.SelectedCount());
             var projected = Assert.Single(check.EditorSnapshot().Rows);
             Assert.Equal(item.Grant, projected.Grant);
             Assert.True(projected.Automatic);
@@ -112,6 +113,7 @@ public sealed class WorkerTests
             Assert.Empty(service.Guest());
             Assert.True(Assert.Single(check.History()).ExplicitPrivate);
             check.Share(true,[]);
+            Assert.Equal(0,check.SelectedCount());
             Assert.Empty(service.Guest());
             service.Pause();
             check.Resume();

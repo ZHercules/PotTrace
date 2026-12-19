@@ -68,7 +68,9 @@ public partial class MainWindow:Window
         Closed+=(_,_)=>{statusTimer.Stop();refreshTimer.Stop();detailRead?.Cancel();};
     }
     private async Task Run(Func<Task> operation)
-    {try{await operation();}catch(Exception ex){MessageBox.Show(this,ex.Message,L.T("操作未完成"),MessageBoxButton.OK,MessageBoxImage.Warning);}}
+    {try{await operation();}
+    catch(InsufficientSpaceException){MessageBox.Show(this,L.T("磁盘空间不足，请释放空间后重试。"),L.T("操作未完成"),MessageBoxButton.OK,MessageBoxImage.Warning);}
+    catch(Exception ex){MessageBox.Show(this,ex.Message,L.T("操作未完成"),MessageBoxButton.OK,MessageBoxImage.Warning);}}
     private async Task RefreshAsync()
     {
         if(refreshing){refreshAgain=true;return;}

@@ -60,6 +60,7 @@ public partial class App
     {
         if (!Settings.Enabled) return L.T("统计已关闭");
         if (Settings.RecordingPaused || service.Paused || service.Concealed) return L.T("统计已暂停");
+        if (service.SpacePaused) return L.T("磁盘空间不足，统计已暂停");
         var recording=service.RecordingInstances();
         return L.T(recording==null ? "状态待确认" :
             Services.RecordingStatus.Summary(ConnectedPlayers,recording,service.CaptureStopped));

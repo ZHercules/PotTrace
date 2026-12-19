@@ -27,7 +27,7 @@ internal sealed class SessionPayloadWriter : JsonConverter<string>
         => writer.WriteRawValue(value, skipInputValidation: false);
 }
 internal sealed record SealedUpdate(Guid Id, Guid Revision, EngineUpdate Update, Dictionary<Guid,Authorization> Endings,
-    DateTimeOffset? LastObservation);
+    [property: JsonIgnore(Condition=JsonIgnoreCondition.Never)] DateTimeOffset? LastObservation);
 
 // All of these tables are created only in the authenticated owner's database.
 // A signed revision selects a complete settings + authorization snapshot.
@@ -75,7 +75,12 @@ internal sealed partial class PrivacyArchive(Database db, Guid revision)
         using var cmd = Database.Command(c, tx, "INSERT INTO OwnerPreferences VALUES($r,$p)",
             ("$r",revision.ToString()),("$p",JsonSerializer.Serialize(preferences)));
         cmd.ExecuteNonQuery();
-        foreach (var pair in authorizations) Store(c,tx,pair.Key,pair.Value);
+        int total=0;
+        foreach (var pair in authorizations)
+        {
+            if (++total%256==0) DiskSpace.Require(db.Path);
+            Store(c,tx,pair.Key,pair.Value);
+        }
         tx.Commit();
     }
 

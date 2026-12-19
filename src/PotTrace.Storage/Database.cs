@@ -113,12 +113,35 @@ public sealed class Database
         using var cmd=Command(c,null,"SELECT max(Version) FROM SchemaVersion");
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
-    internal static void BackupTo(SqliteConnection source,string path)
+    internal static void BackupTo(SqliteConnection source,string path,CancellationToken stop=default)
     {
         if(Encrypted.TryGetValue(source,out _))
             throw new InvalidOperationException("Protected history requires an encrypted backup.");
-        using var target=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,Pooling=false}.ToString());
-        target.Open();source.BackupDatabase(target);
+        DiskSpace.Require(source.DataSource);
+        DiskSpace.Require(path,DiskSpace.Size(source));
+        var staged=path+"."+Guid.NewGuid().ToString("N")+".part";
+        try
+        {
+            using(var target=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=staged,Pooling=false}.ToString()))
+            {
+                target.Open();
+                using var copy=SQLitePCL.raw.sqlite3_backup_init(target.Handle,"main",source.Handle,"main");
+                if (copy.IsInvalid) throw new IOException("Cannot start backup.");
+                while(true)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    DiskSpace.Require(source.DataSource);
+                    DiskSpace.Require(path);
+                    int code=SQLitePCL.raw.sqlite3_backup_step(copy,128);
+                    if(code==SQLitePCL.raw.SQLITE_DONE)break;
+                    if(code!=SQLitePCL.raw.SQLITE_OK)throw new IOException("Incomplete backup.");
+                }
+            }
+            stop.ThrowIfCancellationRequested();
+            DiskSpace.Require(path);
+            File.Move(staged,path,true);
+        }
+        finally { File.Delete(staged); }
     }
     internal static async Task MigrateAsync(SqliteConnection c,int version,CancellationToken ct)
     {

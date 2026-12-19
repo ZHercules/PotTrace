@@ -32,6 +32,7 @@ public sealed partial class PrivacyService
     {
         destination = Path.GetFullPath(destination);
         CheckDestination(destination);
+        CheckBulkSpace(destination);
         if (File.Exists(destination)) throw new IOException("Select an unused backup destination.");
         var job = Guid.NewGuid();
         var request = new BackupRequest(Path.Combine(Path.GetDirectoryName(destination)!, $"{job:N}.part"), job);
@@ -50,6 +51,7 @@ public sealed partial class PrivacyService
             Live(owner, () =>
             {
                 cancel.Token.ThrowIfCancellationRequested();
+                CheckBulkSpace(destination);
                 File.Move(request.Stage, destination);
                 return true;
             });

@@ -484,9 +484,21 @@ public sealed partial class PrivacyService
         Dictionary<Guid,Authorization> changes, PrivacyMovie[] visible, bool resume=false)
     {
         var next = PrivacyPolicy.Compile(preferences.Settings,pause,preferences.Excluded,vault.MatchingKey);
+        CheckBulkSpace(lease.Owner.Database.Path);
         var archive = new PrivacyArchive(lease.Owner.Database,next.Revision);
-        archive.Stage(preferences, changes);
-        PublicHistory.Replace(root,vault,next.Revision,visible);
+        try
+        {
+            archive.Stage(preferences, changes);
+            PublicHistory.Replace(root,vault,next.Revision,visible);
+            CheckBulkSpace(lease.Owner.Database.Path);
+        }
+        catch (InsufficientSpaceException)
+        {
+            // The signed pointer is still on the prior revision.
+            PublicHistory.Discard(root,next.Revision);
+            new PrivacyArchive(lease.Owner.Database,policy.Revision).Cleanup();
+            throw;
+        }
         var previous = policy;
         vault.SetPolicy(lease.Owner,next.Encode());
         policy = next;

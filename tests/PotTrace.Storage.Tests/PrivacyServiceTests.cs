@@ -18,14 +18,178 @@ public sealed class PrivacyServiceTests : IDisposable
         return PrivacyService.Create(root, Password, PrivacyVault.NewRecoveryCode(), db, []);
     }
 
-    private void Observe(PrivacyService service, Guid epoch, int ms, bool close = false, string? path = null,long revision=0)
+    private long Observe(PrivacyService service, Guid epoch, int ms, bool close = false, string? path = null,long revision=0)
     {
-        service.Apply(new PlaybackEvent {
+        return service.Apply(new PlaybackEvent {
             InstanceId = instance, Sequence = ++seq, MediaEpoch = epoch, MonotonicMs = ms,
             ObservedAtUtc = DateTimeOffset.UnixEpoch.AddMilliseconds(ms),
             Kind = close ? PlaybackEventKind.Stopped : ms == 0 ? PlaybackEventKind.MediaOpened : PlaybackEventKind.Snapshot,
             SourcePath = path ?? Media, PositionMs = ms, Rate = 1, State = PlaybackState.Playing, CaptureRevision=revision
         }, CaptureMode.Detailed);
+    }
+
+    [Fact]
+    public async Task DiskPressureDoesNotPublishAnInterruptedFilmOrResumeManualPause()
+    {
+        var svc=await Create();
+        using var owner=svc.Unlock(Password);
+        owner.Save(owner.Settings with { Hidden=false,Rules=[new(root,"Shared")] });
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,12000);
+        long free=15L<<20;
+        DiskSpace.Probe.Value=path=>path.EndsWith("inbox") ? free : long.MaxValue;
+        var seqBefore=seq;
+        Assert.Equal(0,Observe(svc,epoch,16000));
+        free=256L<<20;
+        seq=seqBefore;
+        Assert.Equal(0,Observe(svc,epoch,16000));
+        Observe(svc,epoch,22000);
+        Observe(svc,epoch,35000,true);
+        Assert.Empty(svc.Guest());
+        epoch=Guid.NewGuid();
+        Observe(svc,epoch,36000);
+        Observe(svc,epoch,48000,true);
+        Assert.Equal(1,Assert.Single(svc.Guest()).Count);
+        free=0;
+        Observe(svc,Guid.NewGuid(),49000);
+        svc.Pause();
+        free=256L<<20;
+        Observe(svc,Guid.NewGuid(),51000);
+        Assert.True(svc.Paused);
+        Assert.Empty(svc.RecordingInstances()!);
+    }
+
+    [Fact]
+    public async Task LowSpaceRebuildDoesNotChangeTheSignedRevisionOrLeaveAPublicCopy()
+    {
+        var svc=await Create();
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,12000,true);
+        using var owner=svc.Unlock(Password);
+        var row=Assert.Single(owner.History());
+        var before=Directory.GetDirectories(Path.Combine(root,"public"));
+        DiskSpace.Probe.Value=path=>path.Contains(Path.DirectorySeparatorChar+"public"+Path.DirectorySeparatorChar) ? 1 : long.MaxValue;
+        Assert.Throws<InsufficientSpaceException>(()=>owner.Share(false,[new(row.Session.SessionId,"Shared")]));
+        Assert.Equal(before,Directory.GetDirectories(Path.Combine(root,"public")));
+        Assert.Empty(svc.Guest());
+        Assert.Equal(0,owner.SelectedCount());
+    }
+
+    [Fact]
+    public async Task SmallerInboxRemainsReadableWithLegacyJsonAndNullClosingObservation()
+    {
+        var svc=await Create();
+        var epoch=Guid.NewGuid();
+        var path=Path.Combine(root,"私密测试视频.mp4");
+        File.WriteAllBytes(path,[]);
+        Observe(svc,epoch,0,path:path);
+        Observe(svc,epoch,12000,path:path);
+        svc.Disconnect(instance);
+        var vault=PrivacyVault.Open(root);
+        using var owner=vault.Unlock(Password);
+        Assert.Equal(2,vault.PendingObservations(owner).Count);
+        int batches=0;
+        vault.Drain(owner,bytes=>
+        {
+            var batch=System.Text.Json.JsonSerializer.Deserialize<SealedUpdate>(bytes)!;
+            var item=Assert.Single(batch.Update.Sessions);
+            Assert.Equal(path,item.SourcePath);
+            Assert.Equal(++batches==3,batch.LastObservation==null);
+            using var json=System.Text.Json.JsonDocument.Parse(bytes);
+            Assert.True(json.RootElement.TryGetProperty("LastObservation",out _));
+            Assert.True(bytes.Length<System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(batch).Length);
+        });
+        Assert.Equal(3,batches);
+    }
+
+    [Fact]
+    public async Task LowSpaceArchiveKeepsConfirmedBatchesForANormalRetry()
+    {
+        var svc=await Create();
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,12000,true);
+        DiskSpace.Probe.Value=_=>0;
+        Assert.Throws<InsufficientSpaceException>(()=>svc.Unlock(Password));
+        DiskSpace.Probe.Value=null;
+        var vault=PrivacyVault.Open(root);
+        using(var access=vault.Unlock(Password))
+            Assert.Equal(2,vault.PendingObservations(access).Count);
+        using var owner=svc.Unlock(Password);
+        Assert.Equal(12000,Assert.Single(owner.History()).Session.PlayedMs);
+        Assert.Single(owner.History());
+    }
+
+    [Fact]
+    public async Task DiskPressureEndsOnlyConfirmedTimeAndDoesNotOverrideConcealment()
+    {
+        var svc=await Create();
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,12000);
+        long free=24L<<20;
+        DiskSpace.Probe.Value=path=>path.Contains("test-binding") ? free : long.MaxValue;
+        Assert.Equal(0,Observe(svc,epoch,14000));
+        Assert.True(svc.SpacePaused);
+        Assert.Empty(svc.RecordingInstances()!);
+        free=48L<<20;
+        Observe(svc,epoch,18000);
+        Assert.True(svc.SpacePaused);
+        free=256L<<20;
+        Observe(svc,epoch,23000);
+        Assert.False(svc.SpacePaused);
+        Observe(svc,epoch,35000,true);
+        using(var owner=svc.Unlock(Password))
+        {
+            var history=owner.History();
+            Assert.Equal(2,history.Count);
+            Assert.All(history,row=>Assert.Equal(12000,row.Session.PlayedMs));
+        }
+        free=1;
+        Observe(svc,Guid.NewGuid(),36000);
+        svc.Conceal();
+        free=256L<<20;
+        Observe(svc,Guid.NewGuid(),38000);
+        Assert.True(svc.Concealed);
+        Assert.Empty(svc.RecordingInstances()!);
+    }
+
+    [Fact]
+    public async Task DiskPressureCancelsExportAndBackupBeforeConsumingRecordingReserve()
+    {
+        var svc=await Create();
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,12000,true);
+        using var owner=svc.Unlock(Password);
+        var dest=root+"-export";
+        Directory.CreateDirectory(dest);
+        var file=Path.Combine(dest,"data.json");
+        File.WriteAllText(file,"original");
+        var request=new PrivacyExport(file,false,false,[owner.History().Single().Session.SessionId]);
+        long free=100L<<20;
+        DiskSpace.Probe.Value=_=>free;
+        Assert.Throws<InsufficientSpaceException>(()=>owner.ExportHistory(request));
+        Assert.Throws<InsufficientSpaceException>(()=>owner.Backup(file+".backup"));
+        Assert.Equal("original",File.ReadAllText(file));
+        Assert.Single(Directory.GetFiles(dest));
+        Observe(svc,Guid.NewGuid(),13000);
+        Assert.False(svc.SpacePaused);
+        free=256L<<20;
+        Assert.Throws<InsufficientSpaceException>(()=>owner.ExportHistory(request,progress:new DropSpace(()=>free=64L<<20)));
+        Assert.Equal("original",File.ReadAllText(file));
+        Assert.Single(Directory.GetFiles(dest));
+        free=256L<<20;
+        owner.ExportHistory(request);
+        Assert.Contains("Sessions",File.ReadAllText(file));
+        Assert.Single(Directory.GetFiles(dest));
+    }
+
+    private sealed class DropSpace(Action drop):IProgress<int>
+    {
+        public void Report(int value)=>drop();
     }
 
     [Fact]
@@ -716,5 +880,6 @@ public sealed class PrivacyServiceTests : IDisposable
     {
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         if(Directory.Exists(root)) Directory.Delete(root, true);
+        if(Directory.Exists(root+"-export")) Directory.Delete(root+"-export",true);
     }
 }

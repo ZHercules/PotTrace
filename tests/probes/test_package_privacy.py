@@ -27,6 +27,7 @@ class PackagePrivacyTests(unittest.TestCase):
                  f"publication.receipts.{nonce}.new", f"0000000000000000.receipt.{nonce}.new",
                  f"vault/{nonce}/manifest", f"vault/quarantine-{nonce}/manifest",
                  f"{nonce}.part", f"session.csv.{nonce}.tmp", f"session.json.{nonce}.tmp.stage",
+                 f"session.json.{nonce}.tmp.0.stage", f"session.csv.{nonce}.tmp.123.stage",
                  f"privacy.capture.{nonce}.tmp", "diagnostics.log.1", "diagnostics.log.2"]
         result = self.scan(dict.fromkeys(names, b""))
         self.assertNotEqual(result.returncode, 0)

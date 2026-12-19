@@ -221,9 +221,15 @@ void transport(Transport* p){auto& s=*p;if(s.channel.empty()){auto file=s.folder
    auto ackWait=s.graphMode&&s.collectorMode&&permit->protectedInstall()?protectedGraphAckTimeoutMs:pipeIoTimeoutMs;
    ok=send(pipe,std::move(frame))&&receive(pipe,response,ackWait);if(!ok)break;
    if(response.find("UserExit")!=std::string::npos){s.suppressed=true;break;}
-   auto at=response.find("\"ackSequence\":");if(at==std::string::npos){ok=false;break;}
-   long long ack=0;try{ack=std::stoll(response.substr(at+14));}catch(...){ok=false;break;}
-   {std::lock_guard lock(s.outGate);while(!s.outgoing.empty()&&s.outgoing.front().seq<=ack){s.outBytes-=s.outgoing.front().json.size();s.outgoing.pop_front();}}
+   // A skipped batch is terminal but not an acknowledgement. Retire only
+   // the submitted range so none of the gap is replayed on disk recovery.
+   long long retire=0;
+   if(response.find("\"command\":\"Skipped\"")!=std::string::npos)retire=batch.back().seq;
+   else{
+    auto at=response.find("\"ackSequence\":");if(at==std::string::npos){ok=false;break;}
+    try{retire=std::stoll(response.substr(at+14));}catch(...){ok=false;break;}
+   }
+   {std::lock_guard lock(s.outGate);while(!s.outgoing.empty()&&s.outgoing.front().seq<=retire){s.outBytes-=s.outgoing.front().json.size();s.outgoing.pop_front();}}
    Sleep(s.pollMs);
   }
   if(s.connection.load()&1)++s.connection;

@@ -385,6 +385,10 @@ public sealed partial class PrivacyWindow : Window
             await Task.Run(() => work(current));
             if (id == generation && access == current && !current.Revoked) success();
         }
+        catch (InsufficientSpaceException)
+        {
+            if (id == generation && access == current && !current.Revoked) Notify("磁盘空间不足，请释放空间后重试。");
+        }
         catch
         {
             if (id == generation && access == current && !current.Revoked) Notify("操作未完成，记录可能已变化。请重新核对。");

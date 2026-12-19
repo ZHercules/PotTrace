@@ -95,6 +95,7 @@ public sealed partial class PrivacyWindow
             await Task.Run(() => current.ExportHistory(request, cancel.Token, updates));
             message = "导出完成";
         }
+        catch (InsufficientSpaceException) { message = "磁盘空间不足，请释放空间后重试。"; }
         catch (OperationCanceledException) { message = "导出已取消"; }
         catch { message = "操作未完成，记录可能已变化。请重新核对。"; }
         finally { exportCancellation = null; }

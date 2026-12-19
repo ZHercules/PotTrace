@@ -556,6 +556,8 @@
   "拖动时实时预览，松手保留最终值。": "Drag to preview. Release to keep the value.",
   "等待 PotPlayer 连接": "Waiting for PotPlayer",
   "统计已关闭": "Tracking off",
+  "磁盘空间不足，统计已暂停": "Low disk space. Tracking paused",
+  "磁盘空间不足，请释放空间后重试。": "Not enough free disk space. Free up space and try again.",
   "统计已暂停": "Tracking paused",
   "已连接，等待当前影片回调": "Connected · Waiting for the current movie",
   "正在采集": "Tracking",

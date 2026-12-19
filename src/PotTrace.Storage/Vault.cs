@@ -21,7 +21,8 @@ public sealed partial class PrivacyVault
     private string DatabaseFile(Guid id) => Path.Combine(Folder,id==state.Generation ? "private.db" : $"{id:N}.private.db");
     private string PolicyFile(long revision) => Path.Combine(Folder,$"{revision:x16}.policy");
     private string Envelope(bool recovery) => Path.Combine(Folder,recovery ? "recovery.wrap" : "password.wrap");
-    private VaultInbox Inbox => new(Path.Combine(Folder,"inbox"),manifest.Identity);
+    internal string InboxFolder => Path.Combine(Folder,"inbox");
+    private VaultInbox Inbox => new(InboxFolder,manifest.Identity);
     public byte[] Policy => policy.ToArray();
     public byte[] MatchingKey => state.Matching.ToArray();
     public byte[] PublicKeyMaterial => state.Public.ToArray();
@@ -220,6 +221,8 @@ public sealed partial class PrivacyVault
         {
             DrainCore(owner,(bytes,cursor,last)=>
             {
+                if (transaction==null && (!DiskSpace.CanRecord(DatabasePath,false) ||
+                    !DiskSpace.CanRecord(BindingPath(directory),false))) throw new InsufficientSpaceException();
                 connection ??= owner.Database.Open();
                 transaction ??= connection.BeginTransaction();
                 archive.Import(connection,transaction,bytes);

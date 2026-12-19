@@ -97,12 +97,13 @@ public sealed partial class PrivacyWindow
                         ReviewRescue(unlocked, rescue);
                 });
             }
-            catch
+            catch (Exception errorCause)
             {
                 if (canceled) return;
                 busy = false;
                 field.IsEnabled = true;
-                error.Text = L.T("无法解锁");
+                error.Text = L.T(errorCause is InsufficientSpaceException ?
+                    "磁盘空间不足，请释放空间后重试。" : "无法解锁");
                 UpdateDelay();
                 field.Focus();
             }

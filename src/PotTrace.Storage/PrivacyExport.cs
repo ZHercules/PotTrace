@@ -15,6 +15,13 @@ internal sealed record ExportBatch(long Total, HistorySnapshot? Page, bool Prepa
 
 public sealed partial class PrivacyService
 {
+    internal void CheckBulkSpace(string destination, long bytes=0)
+    {
+        DiskSpace.Require(Path.Combine(root,"privacy.enabled"));
+        DiskSpace.Require(VaultFiles.BindingPath(root));
+        DiskSpace.Require(destination,bytes);
+    }
+
     internal readonly SemaphoreSlim BulkOperation = new(1, 1);
 }
 
@@ -64,6 +71,7 @@ public sealed partial class PrivacyAccess
                 ct.ThrowIfCancellationRequested();
                 ObjectDisposedException.ThrowIf(Revoked, this);
             }
+            service.CheckBulkSpace(path);
             var (visible, revision, publication) = service.Live(this, () =>
                 (request.SessionIds == null ? service.Guest() : [], service.VisibleRevision, service.PublicationVersion));
             bool CheckVisibility()
@@ -75,7 +83,11 @@ public sealed partial class PrivacyAccess
                 return true;
             }
             Check();
-            using var stage = new ExportStage(path, Check);
+            using var stage = new ExportStage(path, bytes =>
+            {
+                Check();
+                service.CheckBulkSpace(path,bytes);
+            });
             try { WriteExport(stage, request, visible, Check, progress); }
             finally
             {
@@ -89,6 +101,7 @@ public sealed partial class PrivacyAccess
             stage.Finish(temp => service.Live(this, () =>
             {
                 CheckVisibility();
+                service.CheckBulkSpace(path);
                 File.Move(temp, path, true);
                 return true;
             }));
@@ -197,22 +210,22 @@ public sealed partial class PrivacyAccess
     private sealed class ExportStage : IDisposable
     {
         private readonly string file;
-        private readonly Action check;
-        private readonly FileStream encrypted;
+        private readonly Action<long> check;
+        // Release authenticated parts as the final output grows. At most
+        // one part overlaps the output, instead of a second full export.
+        private const int PartBytes = 4 * 1024 * 1024;
+        private readonly List<FileStream> parts = [];
         private readonly AesGcm cipher;
         private readonly List<int> sizes = [];
         internal readonly MemoryStream Buffer = new();
 
-        internal ExportStage(string path, Action check)
+        internal ExportStage(string path, Action<long> check)
         {
             file = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             this.check = check;
-            encrypted = new(file + ".stage", FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
-                65536, FileOptions.DeleteOnClose);
             Span<byte> key = stackalloc byte[32];
             RandomNumberGenerator.Fill(key);
             try { cipher = new AesGcm(key, 16); }
-            catch { encrypted.Dispose(); throw; }
             finally { CryptographicOperations.ZeroMemory(key); }
         }
 
@@ -225,22 +238,25 @@ public sealed partial class PrivacyAccess
 
         internal void Seal()
         {
-            check();
             int length = checked((int)Buffer.Length);
+            check(length+16L);
             if (length == 0) return;
             var plaintext = Buffer.GetBuffer().AsSpan(0, length);
             var block = new byte[length + 16];
             cipher.Encrypt(Nonce(sizes.Count), plaintext, block.AsSpan(0, length), block.AsSpan(length));
             CryptographicOperations.ZeroMemory(plaintext);
             Buffer.SetLength(0);
-            encrypted.Write(block);
+            if (parts.Count == 0 || parts[^1].Position >= PartBytes)
+                parts.Add(new(file + "." + parts.Count + ".stage", FileMode.CreateNew, FileAccess.ReadWrite,
+                    FileShare.None, 65536, FileOptions.DeleteOnClose));
+            parts[^1].Write(block);
             sizes.Add(length);
         }
 
         internal void Finish(Action<string> commit)
         {
             Seal();
-            encrypted.Position = 0;
+            int part = 0;
             var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             try
             {
@@ -248,14 +264,21 @@ public sealed partial class PrivacyAccess
                 {
                     for (int i = 0; i < sizes.Count; i++)
                     {
-                        check();
                         int length = sizes[i];
+                        check(length);
+                        var encrypted = parts[part];
+                        if (encrypted.Position == encrypted.Length) encrypted.Position = 0;
                         var block = new byte[length + 16];
                         encrypted.ReadExactly(block);
                         var plaintext = Buffer.GetBuffer().AsSpan(0, length);
                         cipher.Decrypt(Nonce(i), block.AsSpan(0, length), block.AsSpan(length), plaintext);
                         output.Write(plaintext);
                         CryptographicOperations.ZeroMemory(plaintext);
+                        if (encrypted.Position == encrypted.Length)
+                        {
+                            encrypted.Dispose();
+                            part++;
+                        }
                     }
                     output.Flush(true);
                 }
@@ -269,7 +292,7 @@ public sealed partial class PrivacyAccess
             cipher.Dispose();
             CryptographicOperations.ZeroMemory(Buffer.GetBuffer());
             Buffer.Dispose();
-            encrypted.Dispose();
+            foreach (var part in parts) part.Dispose();
         }
     }
 }

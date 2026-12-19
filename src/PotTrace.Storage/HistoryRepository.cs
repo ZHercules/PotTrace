@@ -6,6 +6,36 @@ namespace PotTrace.Storage;
 
 public sealed class HistoryRepository(Database database)
 {
+    // Leave the user's prior file intact on cancellation or low disk.
+    public async Task SaveExportAsync(string path,string text,bool bom,CancellationToken ct)
+    {
+        path=Path.GetFullPath(path);
+        if (string.Equals(path,Path.GetFullPath(database.Path),StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Export must use a different file");
+        var encoding=new System.Text.UTF8Encoding(bom);
+        DiskSpace.Require(database.Path);
+        DiskSpace.Require(path,(long)encoding.GetByteCount(text)+encoding.Preamble.Length);
+        string staged=path+"."+Guid.NewGuid().ToString("N")+".part";
+        try
+        {
+            await using(var file=new FileStream(staged,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
+            await using(var writer=new StreamWriter(file,encoding))
+            {
+                for(int offset=0;offset<text.Length;offset+=65536)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    DiskSpace.Require(database.Path);
+                    DiskSpace.Require(path);
+                    await writer.WriteAsync(text.AsMemory(offset,Math.Min(65536,text.Length-offset)),ct);
+                }
+            }
+            ct.ThrowIfCancellationRequested();
+            DiskSpace.Require(path);
+            File.Move(staged,path,true);
+        }
+        finally { File.Delete(staged); }
+    }
+
     // Membership is one-to-one with the original source, including after nested merges.
     internal const string Membership=" JOIN SourceGroup sg ON sg.SourceId=s.SourceId JOIN LibraryMovie m ON m.GroupId=sg.GroupId ";
     internal static string Where(HistoryFilter filter)

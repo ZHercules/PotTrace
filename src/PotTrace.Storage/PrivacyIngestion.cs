@@ -7,6 +7,13 @@ namespace PotTrace.Storage;
 
 public sealed partial class PrivacyService
 {
+    // Keep the existing JSON contract for older archives and offline
+    // recovery. UTF-8 paths need no ASCII escape expansion inside the box.
+    private static readonly JsonSerializerOptions InboxJson = new()
+    {
+        Encoder=System.Text.Encodings.Web.JavaScriptEncoder.Create(System.Text.Unicode.UnicodeRanges.All),
+        DefaultIgnoreCondition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
+    };
     private sealed record LiveSession(PrivacyNow Now, PrivacyGrant? Permit, bool Private);
     private readonly SessionTracker tracker = new();
     private readonly Dictionary<Guid,LiveSession> current = [];
@@ -15,6 +22,10 @@ public sealed partial class PrivacyService
     public bool AnyTimingBlock(Guid instance) => deleted.ContainsKey(instance);
     private readonly Dictionary<Guid,Guid> privateOpens = [];
     private readonly Dictionary<Guid,long> confirmed = [];
+    private volatile bool spacePaused;
+    public bool SpacePaused => spacePaused;
+    private readonly Dictionary<Guid,Guid> interrupted = [];
+    private readonly Dictionary<Guid,long> skippedThrough = [];
     public event Action<Guid,Guid>? StopRequested;
     public int RecordingCount { get { lock(gate) return current.Count; } }
     public Guid[]? RecordingInstances()
@@ -34,6 +45,7 @@ public sealed partial class PrivacyService
         {
             var id = item.InstanceId;
             if (captureRevision < 0 || item.CaptureRevision != captureRevision) return item.Sequence;
+            if (skippedThrough.GetValueOrDefault(id)>=item.Sequence) return 0;
             if (confirmed.TryGetValue(id,out long seq) && seq >= item.Sequence) return seq;
             if (NeedsRescue) return item.Sequence;
             if (item.Kind==PlaybackEventKind.InstanceExited && vault.Restrictions.ContainsKey(id))
@@ -45,6 +57,20 @@ public sealed partial class PrivacyService
                 if(item.PrivacyLock)confirmed[id]=item.Sequence;
                 return item.Sequence;
             }
+            if (!DiskSpace.CanRecordIn(vault.InboxFolder,spacePaused) ||
+                !DiskSpace.CanRecord(VaultFiles.BindingPath(root),spacePaused))
+            {
+                spacePaused=true;
+                CancelBackup();
+                foreach (var (instance,live) in current)
+                    interrupted[instance]=live.Now.Session.MediaEpoch;
+                if (item.MediaEpoch is Guid skipped) interrupted[id]=skipped;
+                StopAll();
+                skippedThrough[id]=item.Sequence;
+                return 0;
+            }
+            if (spacePaused) StopAll(); // Retry a failed close before accepting a fresh anchor.
+            spacePaused=false;
             current.TryGetValue(id,out var previous);
             var closing = item.Kind is PlaybackEventKind.Stopped or PlaybackEventKind.Completed
                 or PlaybackEventKind.MediaClosed or PlaybackEventKind.InstanceExited;
@@ -68,6 +94,7 @@ public sealed partial class PrivacyService
                 Close(id);
                 return item.Sequence;
             }
+            if (interrupted.GetValueOrDefault(id)!=epoch) interrupted.Remove(id);
             var decision = same ? null : policy.Decide(path,vault.MatchingKey);
             if (decision?.Lock == true && !item.PrivacyLock) Lock();
             if (decision?.Deny == true)
@@ -97,6 +124,7 @@ public sealed partial class PrivacyService
                     return item.Sequence;
                 }
                 confirmed[id] = item.Sequence;
+                skippedThrough.Remove(id);
                 return item.Sequence;
             }
             catch { rollback(); throw; }
@@ -114,7 +142,7 @@ public sealed partial class PrivacyService
             bool same = old?.Now.Session.SessionId == s.SessionId;
             var grant = same ? old!.Permit : decision == null ? null : policy.Authorize(s,decision);
             bool explicitlyPrivate = same && old!.Private || privateOpens.GetValueOrDefault(s.InstanceId)==s.MediaEpoch;
-            if(explicitlyPrivate)grant=null;
+            if(explicitlyPrivate || interrupted.GetValueOrDefault(s.InstanceId)==s.MediaEpoch)grant=null;
             if (sample?.Quality == ObservationQuality.Gap || s.Interruptions > 0) grant = null;
             if (s.EndedUtc != null)
             {
@@ -154,7 +182,7 @@ public sealed partial class PrivacyService
                     t.Sequence > old.Now.Latest.Sequence;
             }).ToArray()
         };
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new SealedUpdate(Guid.NewGuid(),policy.Revision,increment,endings,sample?.ObservedAtUtc));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new SealedUpdate(Guid.NewGuid(),policy.Revision,increment,endings,sample?.ObservedAtUtc),InboxJson);
         try
         {
             // Concealment can revoke the sample during projection or serialization.

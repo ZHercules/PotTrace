@@ -195,6 +195,17 @@ public sealed class PrivacyUiWindowTests
                 Invoke("OwnerHome");
                 Layout();
                 Assert.False(window.IsGuest);
+                var pending=typeof(PrivacyWindow).GetField("historyPending",Private)!;
+                pending.SetValue(window,true);
+                Invoke("SettingsPage",0,null);
+                Layout();
+                Assert.Contains(Descendants(root).OfType<Button>(),
+                    x=>x.Content as string==UiLanguage.T("选择记录"));
+                Invoke("SettingsPage",4,null);
+                Layout();
+                Assert.Contains(Descendants(root).OfType<TextBox>(),x=>x.Text=="Ctrl+Shift+P");
+                Assert.True((bool)pending.GetValue(window)!);
+                pending.SetValue(window,false);
                 Invoke("SettingsPage", 1, record);
                 Layout();
                 var draftTable = Assert.Single(Descendants(root).OfType<DataGrid>());

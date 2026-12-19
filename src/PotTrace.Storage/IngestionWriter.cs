@@ -7,6 +7,9 @@ public sealed class IngestionWriter
 {
     private readonly Database database;
     private readonly SessionTracker tracker;
+    private volatile bool spacePaused;
+    public bool SpacePaused => spacePaused;
+    private readonly Dictionary<Guid,long> skipped = [];
     private IReadOnlyList<SessionRecord> activity=[];
     public IReadOnlyList<SessionRecord> Activity=>Volatile.Read(ref activity);
     public IngestionWriter(Database database,SessionTracker tracker)
@@ -22,6 +25,28 @@ public sealed class IngestionWriter
         string before=tracker.ExportCheckpoint();
         try
         {
+            if (skipped.TryGetValue(e.InstanceId,out long high) && high>=e.Sequence) return new(0,true);
+            bool low=!DiskSpace.CanRecord(database.Path,spacePaused);
+            if (low || spacePaused)
+            {
+                spacePaused=true;
+                if (tracker.ActiveInstances.Count!=0)
+                {
+                    using var closing=database.Open();
+                    using var finish=closing.BeginTransaction();
+                    foreach (var id in tracker.ActiveInstances.ToArray())
+                        Persist(closing,finish,tracker.Disconnect(id));
+                    SaveCheckpoint(closing,finish);
+                    finish.Commit();
+                    PublishActivity();
+                }
+                if (low)
+                {
+                    skipped[e.InstanceId]=e.Sequence;
+                    return new(0,false);
+                }
+            }
+            spacePaused=false;
             using var c=database.Open();using var tx=c.BeginTransaction();
             using var last=Database.Command(c,tx,"SELECT Sequence FROM IngestionCheckpoint WHERE InstanceId=$id",("$id",e.InstanceId.ToString()));
             long sequence=Convert.ToInt64(last.ExecuteScalar()??0L);
@@ -29,7 +54,7 @@ public sealed class IngestionWriter
             using var deleted=Database.Command(c,tx,"SELECT 1 FROM DeletionTombstone WHERE InstanceId=$id AND MediaEpoch=$epoch",("$id",e.InstanceId.ToString()),("$epoch",e.MediaEpoch?.ToString()));
             if(deleted.ExecuteScalar() is null)Persist(c,tx,tracker.Apply(e));
             using var ack=Database.Command(c,tx,"INSERT INTO IngestionCheckpoint VALUES($id,$seq) ON CONFLICT(InstanceId) DO UPDATE SET Sequence=$seq",("$id",e.InstanceId.ToString()),("$seq",e.Sequence));ack.ExecuteNonQuery();
-            SaveCheckpoint(c,tx);tx.Commit();Volatile.Write(ref activity,tracker.CurrentSessions);return new(e.Sequence,false);
+            SaveCheckpoint(c,tx);tx.Commit();skipped.Remove(e.InstanceId);Volatile.Write(ref activity,tracker.CurrentSessions);return new(e.Sequence,false);
         }
         catch{tracker.ImportCheckpoint(before);throw;}
         finally{database.WriteGate.Release();}

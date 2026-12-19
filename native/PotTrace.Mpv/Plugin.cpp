@@ -61,6 +61,7 @@ class Playback {
     Transport& wire;
     Surface* surface;
     Sampler sampler;
+    SnapshotGate snapshots;
     LONG generation=0;
     bool seeking=false, refresh=false;
     long long next=0, nextPolicy=0;
@@ -77,6 +78,7 @@ class Playback {
     }
     void forget() {
         sampler=Sampler{};
+        snapshots=SnapshotGate{};
         wire.path.clear(); wire.epoch.clear(); wire.playState="Unknown";
         wire.durationKnown=wire.positionKnown=seeking=false;
         wire.duration=wire.pos=0; wire.rate=1;
@@ -110,11 +112,14 @@ class Playback {
             if (anchored) restarted();
         }
     }
-    void push(const Sample& s,bool privacyLock=false) {
-        wire.pos=s.position;
-        wire.rate=s.rate;
-        wire.playState=s.state;
-        emit(wire,std::string(s.kind),s.at,utc(),s.gap,privacyLock);
+    void push(Sample point,bool privacyLock=false) {
+        point.stamp=utc();
+        snapshots.offer(point,[&](const Sample& s){
+            wire.pos=s.position;
+            wire.rate=s.rate;
+            wire.playState=s.state;
+            emit(wire,std::string(s.kind),s.at,s.stamp,s.gap,privacyLock && &s==&point);
+        });
     }
     void close(bool eof=false) {
         timing.reset();
@@ -193,6 +198,7 @@ class Playback {
         anchor.kind="Snapshot";
         wire.positionKnown=true;
         seeking=false;
+        snapshots=SnapshotGate{}; // Never merge the first playable clock anchor.
         push(anchor);
         next=at+100;
     }

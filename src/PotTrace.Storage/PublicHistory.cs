@@ -73,7 +73,11 @@ internal static class PublicHistory
                     Total INTEGER,Played INTEGER,LastDay TEXT,Details TEXT);
                 """, ("$pointer",pointer.ToString()));
             create.ExecuteNonQuery();
-            foreach (var row in visible) Write(c, tx, row);
+            for (int i=0; i<visible.Length; i++)
+            {
+                if (i%256==0) DiskSpace.Require(db.Path);
+                Write(c, tx, visible[i]);
+            }
             tx.Commit();
             PublicationLedger.Initialize(root,key,version,pointer,visible);
         }

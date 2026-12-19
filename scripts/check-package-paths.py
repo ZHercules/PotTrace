@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 
-STAGING_FILE = re.compile(r"(?:^|\.)[0-9a-f]{32}\.(?:new|part|tmp(?:\.stage)?)$")
+STAGING_FILE = re.compile(r"(?:^|\.)[0-9a-f]{32}\.(?:new|part|tmp(?:(?:\.[0-9]+)?\.stage)?)$")
 
 
 def private_file(file):

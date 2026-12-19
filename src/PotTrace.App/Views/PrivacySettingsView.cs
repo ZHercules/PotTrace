@@ -8,10 +8,16 @@ using System.Windows.Controls;
 
 public sealed partial class PrivacyWindow
 {
-    private sealed class Edits(PrivacySettings settings, IReadOnlyList<PrivacyHistory> rows)
+    private sealed class Edits(PrivacySettings settings)
     {
         internal PrivacySettings Options = settings;
-        internal PrivacySelection Selection = new(rows, settings.Hidden, settings.FieldLimit);
+        // An unloaded authorization list is never an empty selection.
+        internal PrivacySelection? Loaded;
+        internal PrivacySelection Selection
+        {
+            get => Loaded ?? throw new InvalidOperationException();
+            set => Loaded = value;
+        }
         internal string Query = "", Source = "";
         internal DateTime? Day;
         internal int Page;
@@ -21,7 +27,7 @@ public sealed partial class PrivacyWindow
         internal string[]? KeyText;
 
         internal bool HasChanges(PrivacySettings saved) =>
-            Selection.Dirty || KeyText!=null || !Options.Directories.SequenceEqual(saved.Directories) ||
+            Loaded?.Dirty == true || KeyText!=null || !Options.Directories.SequenceEqual(saved.Directories) ||
             !Options.Rules.SequenceEqual(saved.Rules) ||
             (Options with { Directories = saved.Directories, Rules = saved.Rules }) != saved;
     }
@@ -36,8 +42,10 @@ public sealed partial class PrivacyWindow
 
     private void SettingsPage(int tab, PrivacyHistory? select = null)
     {
-        if (access == null || LoadForEditing(() => SettingsPage(tab, select))) return;
-        var draft = edits ??= new(settings, history);
+        if (access == null) return;
+        if ((tab == 1 || select != null) && LoadForEditing(() => SettingsPage(tab, select))) return;
+        var draft = edits ??= new(settings);
+        if (!historyPending) draft.Loaded ??= new(history, settings.Hidden, settings.FieldLimit);
         if (select != null)
         {
             draft.Query = MovieName(select);
@@ -75,7 +83,7 @@ public sealed partial class PrivacyWindow
         Adapt();
         ShowPage(Layout(body, SectionBar("隐私设置", ReturnHome),
             Gap(Bar(Note("仅作用于当前安装，其他播放器副本保持原设置。"),
-                Link("查看统计预览", () => Preview(() => SettingsPage(tab), draft.Selection))), 8)), ReturnHome);
+                Link("查看统计预览", () => Preview(() => SettingsPage(tab), draft.Loaded))), 8)), ReturnHome);
         if (select?.Grant != null) EditGrant(draft, select);
     }
 
@@ -99,7 +107,8 @@ public sealed partial class PrivacyWindow
             if(tab==4)draft.KeyText=null;
             ReloadOwner(() =>
             {
-                if (!draft.Selection.Dirty) draft.Selection = new(history, settings.Hidden, settings.FieldLimit);
+                if (draft.Loaded?.Dirty != true)
+                    draft.Loaded = historyPending ? null : new(history, settings.Hidden, settings.FieldLimit);
                 draft.Options = draft.Options with
                 {
                     Directories = draft.Options.Directories.SequenceEqual(settings.Directories) ? settings.Directories : draft.Options.Directories,
@@ -107,7 +116,7 @@ public sealed partial class PrivacyWindow
                 };
                 SettingsPage(tab);
                 Notify("设置已保存");
-            }, full: true);
+            }, full: !historyPending);
         });
     }
 
@@ -139,8 +148,31 @@ public sealed partial class PrivacyWindow
 
     private UIElement PlaybackOptions(Edits draft)
     {
-        var selection = draft.Selection;
         var options = draft.Options;
+        bool hiddenNow = draft.Loaded?.Hidden ?? settings.Hidden;
+        bool changed = draft.Loaded?.Dirty == true;
+        var count = Text("", 15, strong: true);
+        if (draft.Loaded is {} list) count.Text = L.F($"已选 {list.Count} 次观看");
+        else
+        {
+            count.Text = L.T("正在加载…");
+            count.Loaded += async (_, _) =>
+            {
+                if (access is not {} current) return;
+                var id = generation;
+                try
+                {
+                    var total = await Task.Run(current.SelectedCount);
+                    if (id == generation && access == current && !current.Revoked)
+                        count.Text = L.F($"已选 {total} 次观看");
+                }
+                catch
+                {
+                    if (id == generation && access == current && !current.Revoked)
+                        count.Text = L.T("状态待确认");
+                }
+            };
+        }
         void Record(bool enabled)
         {
             draft.Options = options with { Record = enabled };
@@ -148,6 +180,12 @@ public sealed partial class PrivacyWindow
         }
         void Scope(bool hidden, bool all)
         {
+            if (LoadForEditing(() =>
+            {
+                draft.Loaded = new(history, settings.Hidden, settings.FieldLimit);
+                Scope(hidden, all);
+            })) return;
+            var selection = draft.Selection;
             if (draft.Existing && !all)
             {
                 foreach (var item in history.Where(x => draft.AddedByScope.Contains(x.Session.SessionId)))
@@ -174,7 +212,7 @@ public sealed partial class PrivacyWindow
         }
         void Start()
         {
-            if (selection.Dirty)
+            if (changed)
             {
                 SettingsPage(1);
                 Notify("请先核对并保存可见范围，再开启隐私播放。");
@@ -183,7 +221,7 @@ public sealed partial class PrivacyWindow
             Confirm(settings.Active ? "保存并应用" : "保存并开启",
                 L.T(options.Record ? "继续记录，默认仅本人可见。自动公开规则独立生效。" :
                     "停止记录，不删除已经保存的部分，恢复后不回填。") + "\n" +
-                    L.T(selection.Hidden ? "全部隐藏" : "只展示所选历史"), "确认", () => Apply(true));
+                    L.T(hiddenNow ? "全部隐藏" : "只展示所选历史"), "确认", () => Apply(true));
         }
         void Stop() => Confirm("退出隐私播放",
             L.T("已有暂停将保留，密码与目录规则继续有效。"), "退出隐私播放", () =>
@@ -195,17 +233,17 @@ public sealed partial class PrivacyWindow
             Hint(L.T(options.Record ? "新记录默认仅本人可见。禁记目录仍然不记录。" :
                 "不保存进度和观看历史。已保存部分不会删除，恢复后不回填。")),
             Gap(Heading("访客可以看到哪些历史"), 9),
-            Gap(Row(Choice("全部隐藏", selection.Hidden, () => Scope(true, false)),
-                Choice("只展示所选历史", !selection.Hidden && !draft.Existing, () => Scope(false, false)),
+            Gap(Row(Choice("全部隐藏", hiddenNow, () => Scope(true, false)),
+                Choice("只展示所选历史", !hiddenNow && !draft.Existing, () => Scope(false, false)),
                 Choice("全部已有历史", draft.Existing, () => Scope(false, true))), 7),
-            Gap(Bar(Text(L.F($"已选 {selection.Count} 次观看"), 15, strong: true),
+            Gap(Bar(count,
                 Command("选择记录", () => SettingsPage(1))), 14),
             Note("全部已有历史仅包含已结束的观看，明确仅本人的记录须单独选择。"),
             HasBeauty ? Gap(Stack(Heading("隐私美颜"), Check("保持原画", options.Original,
                 v => draft.Options = draft.Options with { Original = v })), 17) : null);
         return Form(section, "隐私播放", "开启后覆盖当前安装的所有窗口，重启后保持。",
-            Bar(Note(selection.Dirty ? "可见范围将立即应用于当前安装。" : "更改记录方式将应用于当前安装的所有窗口。"),
-                selection.Dirty ? Command("保存可见范围", () => SaveSelection(draft)) :
+            Bar(Note(changed ? "可见范围将立即应用于当前安装。" : "更改记录方式将应用于当前安装的所有窗口。"),
+                changed ? Command("保存可见范围", () => SaveSelection(draft)) :
                     !settings.Active ? Command("仅保存设置", () => Apply(false)) : null,
                 Command(settings.Active ? "保存并应用" : "保存并开启", Start, true)),
             settings.Active ? Command("退出隐私播放", Stop) : null);

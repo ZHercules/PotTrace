@@ -291,20 +291,31 @@ void flushProgress(State& s){
  graphEvent(s,p.point,p.stamp,p.referenceAt);
  s.progress.reset();
 }
-constexpr uint64_t progressIntervalMs=125;
+constexpr uint64_t progressIntervalMs=225,pausedIntervalMs=1000;
+uint64_t progressInterval(const State& s){
+ return s.playState=="Paused" ? pausedIntervalMs : progressIntervalMs;
+}
 void graphTransitions(State& s,const std::vector<GraphTransition>& transitions,const std::string& stamp,uint64_t referenceAt){
  for(const auto& e:transitions){
-  // The graph still evaluates every sample. Before assigning wire sequence
-  // numbers, keep only the latest smooth position between protected writes.
-  // Flush that actual observation before every boundary, including a gap.
-  if(s.rules->protectedInstall() && e.kind=="Snapshot" && !e.gap && s.active &&
-     s.graphEpoch==e.epoch && s.path==e.path && s.playState=="Playing" && e.state=="Playing" &&
+  // Evaluate every observation, but assign wire sequence numbers only
+  // to bounded smooth progress and unchanged paused heartbeats. Retain
+  // the last real point before each boundary, including gaps and seeks.
+  // Several advances may share one Windows tick. The directory lock flag
+  // persists on snapshots but is acted upon only on MediaOpened.
+  auto interval=progressInterval(s);
+  bool stationary=s.playState=="Paused" && e.position.has_value()==s.positionKnown &&
+                  (!e.position || *e.position==s.pos);
+  bool advancing=s.playState=="Playing" && s.positionKnown && e.position &&
+                 *e.position>(s.progress ? *s.progress->point.position : s.pos) &&
+                 *e.position-s.pos<=500 && e.at>=s.last && e.at-s.last<=500 &&
+                 (!s.rateKnown || std::abs((*e.position-s.pos)-(e.at-s.last)*s.rate)<=500);
+  if(e.kind=="Snapshot" && !e.gap && s.active &&
+     s.graphEpoch==e.epoch && s.path==e.path && s.playState==e.state &&
      e.rateKnown==s.rateKnown && e.estimatedRate==s.rateEstimated && e.rate==s.rate &&
-     s.durationKnown && e.duration==s.duration && s.positionKnown && e.position &&
-     e.at>s.last && e.at-s.last<=2*progressIntervalMs &&
-     *e.position>(s.progress ? *s.progress->point.position : s.pos) &&
-     (!s.progress || e.at>s.progress->point.at) && *e.position-s.pos<=500){
-   if(e.at-s.last<progressIntervalMs){
+     s.durationKnown==e.duration.has_value() && (!e.duration || *e.duration==s.duration) &&
+     e.at>=s.last && e.at-s.last<=2*interval && (!s.progress || e.at>=s.progress->point.at) &&
+     (stationary || (advancing && s.durationKnown))){
+   if(e.at-s.last<interval){
     s.progress=GraphProgress{e,stamp,referenceAt};
     continue;
    }
@@ -351,7 +362,7 @@ void observe(State* p){auto& s=*p;EnumWindows(findWindow,reinterpret_cast<LPARAM
    }
    s.activity.report(s.instance,activity);
   }
-  if(s.progress && GetTickCount64()>=s.last+progressIntervalMs)flushProgress(s);
+  if(s.progress && GetTickCount64()>=s.last+progressInterval(s))flushProgress(s);
   if(s.suppressed){
    if(!wasSuppressed){
     forgetCapture(s);

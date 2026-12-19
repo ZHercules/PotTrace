@@ -13,7 +13,7 @@ internal enum Operation : byte
     Initialize = 1, Create, Rescue, Reset, Unlock,
     Settings, Exclusions, SetExclusions, Resume, Delete, History, Preview, Share, Save,
     Backup, Restore, Pending, Confirm, Sources, Rename, Merge, Detach, Primary, Details, ReadExport,
-    Publish, Quarantine, Revoke, ReviewRules, Movies, MovieSessions, SelectExport, Editor
+    Publish, Quarantine, Revoke, ReviewRules, Movies, MovieSessions, SelectExport, Editor, SelectedCount
 }
 
 internal sealed record WorkerStart(string Directory, string? BindingDirectory);
@@ -128,6 +128,7 @@ internal sealed class PrivacyWorker : IDisposable
                 0 => Decode<T>(response.data),
                 1 => throw new CryptographicException(),
                 2 => throw new ArgumentException(),
+                4 => throw new InsufficientSpaceException(),
                 _ => throw new InvalidOperationException("Protected operation failed.")
             };
         }
@@ -177,7 +178,7 @@ internal sealed class PrivacyWorker : IDisposable
                     catch (Exception e)
                     {
                         // No exception messages, stack traces or paths on this channel.
-                        Write(pipe, (byte)(e is CryptographicException ? 1 : e is ArgumentException ? 2 : 3),
+                        Write(pipe, (byte)(e is CryptographicException ? 1 : e is ArgumentException ? 2 : e is InsufficientSpaceException ? 4 : 3),
                             false, ResponseLimit, default);
                         continue;
                     }
@@ -236,6 +237,7 @@ internal sealed class PrivacyWorker : IDisposable
                 case Operation.Delete: owner.Delete(Decode<Guid>(data)); break;
                 case Operation.Revoke: owner.Revoke(Decode<Guid>(data)); break;
                 case Operation.History: return owner.ReadPage(Decode<HistoryRead>(data));
+                case Operation.SelectedCount: return owner.SelectedCount();
                 case Operation.Editor: return owner.ReadEditor(Decode<HistoryRead>(data));
                 case Operation.Movies: return owner.Movies(Decode<HistoryFilter>(data));
                 case Operation.MovieSessions: return owner.MovieSessions(Decode<HistoryFilter>(data));

@@ -169,6 +169,7 @@ public sealed class PrivacyLibraryTests : IDisposable
         var grant = new PrivacyGrant(rows[0].Session.SessionId, "Public", VisibleFields.Count);
         owner.Share(false, [grant, new(rows[1].Session.SessionId, "Withdraw")]);
         owner.Share(false, [grant]);
+        Assert.Equal(1,owner.SelectedCount());
         var editor = owner.EditorSnapshot();
         Assert.Equal(2, editor.Sources.Count);
         Assert.Equal(owner.Sources().OrderBy(x => x.SourceId), editor.Sources.Values.OrderBy(x => x.SourceId));
@@ -237,6 +238,38 @@ public sealed class PrivacyLibraryTests : IDisposable
         Assert.Throws<OperationCanceledException>(() => owner.ExportHistory(request, cancel.Token, new Callback(cancel.Cancel)));
         Assert.Throws<ObjectDisposedException>(() => owner.ExportHistory(request, default, new Callback(service.Lock)));
         Assert.Equal("original", File.ReadAllText(Output));
+        Assert.Single(folder.GetFiles());
+    }
+
+    [Fact]
+    public async Task LosingDestinationSpaceAfterSealingPreservesThePriorExport()
+    {
+        var service=await Create(150);
+        using var owner=service.Unlock(Password);
+        var ids=owner.History().Select(x=>x.Session.SessionId).ToArray();
+        File.WriteAllText(Output,"keep me");
+        DiskSpace.Probe.Value=path=>path==folder.FullName &&
+            folder.EnumerateFiles("*.tmp").Any() ? 0 : long.MaxValue;
+        Assert.Throws<InsufficientSpaceException>(()=>owner.ExportHistory(new(Output,false,true,ids)));
+        Assert.Equal("keep me",File.ReadAllText(Output));
+        Assert.Single(folder.GetFiles());
+        Assert.Equal(ids.Length,owner.History().Count);
+    }
+
+    [Fact]
+    public async Task LosingSpaceBeforeBackupPlacementCleansEncryptedStageAndReleasesGate()
+    {
+        var service=await Create();
+        using var owner=service.Unlock(Password);
+        Assert.Throws<InsufficientSpaceException>(()=>service.Backup(owner,Output,(request,stop)=>
+        {
+            service.PrepareBackup(owner, request.Stage, stop);
+            Assert.True(File.Exists(request.Stage));
+            DiskSpace.Probe.Value=path=>path==folder.FullName ? 0 : long.MaxValue;
+        }));
+        Assert.Empty(folder.GetFiles());
+        DiskSpace.Probe.Value=null;
+        owner.Backup(Output);
         Assert.Single(folder.GetFiles());
     }
 

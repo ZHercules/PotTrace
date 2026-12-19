@@ -161,7 +161,14 @@ public partial class App
                     var ignored=await Writer.ApplyAsync(item with {SourcePath=null,MediaEpoch=null,Kind=PlaybackEventKind.InstanceStarted,State=PlaybackState.Unknown},ct);
                     return ignored.CommittedSequence;
                 }
-                item=sources.Resolve(item);var result=await Writer.ApplyAsync(item,ct);Latest=item;
+                item=sources.Resolve(item);var result=await Writer.ApplyAsync(item,ct);
+                if (Writer.SpacePaused)
+                {
+                    Latest=null;
+                    Status="磁盘空间不足，统计已暂停";
+                    return result.CommittedSequence;
+                }
+                Latest=item;
                 Status=!Settings.Enabled?"统计已关闭":Settings.RecordingPaused?"统计已暂停":item.SourcePath is null?"已连接，等待当前影片回调":"正在采集";return result.CommittedSequence;
                 }
                 finally{ingestionGate.Release();}

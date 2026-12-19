@@ -62,7 +62,7 @@ int main(){int failures=0;
   push(1000,"MediaOpened");
   for(uint64_t t=1010;t<=1990;t+=10)push(t,"Snapshot");
   e.state="Paused";push(2000,"Paused");
-  check(s.outgoing.size()>=8&&s.outgoing.size()<=13,"expected bounded protected snapshot frequency");
+  check(s.outgoing.size()>=6&&s.outgoing.size()<=8,"expected bounded protected snapshot frequency");
   check(s.outgoing.front().json.find("MediaOpened")!=std::string::npos,"lost opening");
   check(s.outgoing[s.outgoing.size()-2].json.find("\"positionMs\":1990")!=std::string::npos,"lost last position");
   check(s.outgoing.back().json.find("Paused")!=std::string::npos,"lost pause");
@@ -71,6 +71,30 @@ int main(){int failures=0;
   check(s.outgoing.back().json.find("\"quality\":\"Gap\"")!=std::string::npos,"lost seek gap");
   check(s.outgoing[s.outgoing.size()-2].json.find("\"positionMs\":2110")!=std::string::npos,"lost position before seek");
   for(size_t i=0;i<s.outgoing.size();i++)check(s.outgoing[i].seq==static_cast<long long>(i+1),"coalescing created a sequence gap");
+ });
+ test("Plain and protected graph bound steady and stationary progress",[]{
+  for(bool protect:{false,true}){
+   privacy_fixture::Fixture f;State s;s.graphMode=true;
+   if(protect){f.protect(1,{});s.policyFile=f.policy;updateCapture(s);}
+   GraphTransition e;e.epoch=1;e.path="C:/a.mp4";e.state="Playing";e.duration=50000;
+   auto push=[&](uint64_t at,long long pos,const char* kind){
+    e.kind=kind;e.at=at;e.position=pos;graphTransitions(s,{e},utc(),at);
+   };
+   e.privacyLock=protect;
+   push(1000,0,"MediaOpened");
+   for(int t=20;t<=2000;t+=20){
+    // Two real measurements can share a Windows timer tick.
+    push(t+1000,t-1,"Snapshot");
+    push(t+1000,t,"Snapshot");
+   }
+   e.state="Paused";push(3010,2000,"Paused");
+   check(s.outgoing.size()<=13,"too many smooth writes");
+   auto count=s.outgoing.size();
+   for(int t=100;t<=3000;t+=100)push(t+3010,2000,"Snapshot");
+   check(s.outgoing.size()-count<=4&&s.outgoing.size()-count>=2,"stationary heartbeat cadence");
+   push(6030,3000,"Snapshot");
+   check(s.outgoing.back().json.find("\"positionMs\":3000")!=std::string::npos,"paused seek held back");
+  }
  });
  test("A policy change revokes pending protected progress before a later boundary",[]{
   privacy_fixture::Fixture f;f.protect(1,{});State s;s.graphMode=true;s.policyFile=f.policy;updateCapture(s);

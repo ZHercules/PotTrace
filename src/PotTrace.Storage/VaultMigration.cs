@@ -13,8 +13,36 @@ internal static class VaultMigration
         CancellationToken stop = default, bool forBackup = false)
     {
         stop.ThrowIfCancellationRequested();
-        if (stop.CanBeCanceled)
-            SQLitePCL.raw.sqlite3_progress_handler(source.Handle, 4096, _ => stop.IsCancellationRequested ? 1 : 0, null);
+        DiskSpace.Require(destination,DiskSpace.Size(source));
+        using var guard=new CopyGuard(source,destination,stop);
+        try { CopyChecked(source,destination,key,generation,stop,forBackup); }
+        catch (SqliteException) when (guard.Low) { throw new InsufficientSpaceException(); }
+    }
+
+    private sealed class CopyGuard : IDisposable
+    {
+        private readonly SqliteConnection source;
+        internal bool Low { get; private set; }
+
+        internal CopyGuard(SqliteConnection source,string destination,CancellationToken stop)
+        {
+            this.source=source;
+            int polls=0;
+            SQLitePCL.raw.sqlite3_progress_handler(source.Handle,4096,_ =>
+            {
+                if (stop.IsCancellationRequested) return 1;
+                if (++polls%16!=0) return 0;
+                try { DiskSpace.Require(destination); return 0; }
+                catch (InsufficientSpaceException) { Low=true; return 1; }
+            },null);
+        }
+
+        public void Dispose() => SQLitePCL.raw.sqlite3_progress_handler(source.Handle,0,null,null);
+    }
+
+    private static void CopyChecked(SqliteConnection source,string destination,byte[] key,Guid generation,
+        CancellationToken stop,bool forBackup)
+    {
         int version=Database.Version(source);
         if(version is not (1 or 2)) throw new InvalidDataException("Unsupported history schema.");
         BackupService.ValidateSchemaAsync(source,version,default).GetAwaiter().GetResult();
@@ -73,6 +101,7 @@ internal static class VaultMigration
         }
 
         stop.ThrowIfCancellationRequested();
+        DiskSpace.Require(destination);
         var target=new Database(destination,key,create:false);
         try
         {
@@ -134,8 +163,10 @@ internal static class VaultMigration
                 var columns=Enumerable.Range(0,rows.FieldCount).Select(i=>"$v"+i).ToArray();
                 using var insert=Database.Command(target,tx,$"INSERT INTO {table} VALUES({string.Join(',',columns)})");
                 foreach(var name in columns) insert.Parameters.AddWithValue(name,DBNull.Value);
+                int count=0;
                 while(rows.Read())
                 {
+                    if (++count%256==0) DiskSpace.Require(path);
                     for(int i=0;i<columns.Length;i++) insert.Parameters[i].Value=rows.GetValue(i);
                     if(table=="Session")
                     {
