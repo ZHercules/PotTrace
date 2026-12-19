@@ -38,6 +38,16 @@ You need an existing copy of the matching player. Download the corresponding `.z
 
 ## Compatibility
 
+### Setup options in current source builds
+
+These changes are pending release after v0.3.3. Other x64 PotPlayer 1.7.x builds and numbered x64 mpv builds with C plugin support can proceed if they pass the compatibility checks. Untested builds show a warning. A renderer setting mismatch allows Studio installation. Opening effects shows the required settings until the renderer matches.
+
+- **Configure environment** is unchecked by default. It enables tracking, resumes recording and selects Detailed mode. Selecting Beauty also configures the renderer.
+- Close the player, panel and tray app. In the extracted package, run **Manage.cmd** and choose **Restore environment**. Components and history stay installed. Tracking and effects follow the restored settings. Uninstall also restores settings still managed by this option.
+- For PotPlayer, open **F5 → Video → Video Renderer**. Select built-in Direct3D 11, or default EVR for 1.7.22859.0. For mpv, see [portable settings](docs/mpv.md#english).
+
+### Published v0.3.3 packages
+
 Both players include **Check.cmd** for read-only checks and **Manage.cmd** for troubleshooting. Setup runs a self-test before finishing. You can export a redacted JSON report. Exit the player, tray app and panel before repairing files.
 
 | Player | Choose a target | Optional repairs |

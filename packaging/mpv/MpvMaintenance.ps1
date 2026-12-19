@@ -106,7 +106,7 @@ function Invoke-MpvMaintenance {
     [CmdletBinding()]
     param([string]$Player,[ValidateSet('Apply','Rollback','Uninstall')]$Action,[string[]]$Components,
           [string]$AssetDirectory,[switch]$DownloadModels,[switch]$AcceptMetrics,[switch]$AllowDowngrade,
-          [switch]$DeleteData)
+          [switch]$ConfigureEnvironment,[switch]$DeleteData)
     $ErrorActionPreference='Stop'
     $Player=[IO.Path]::GetFullPath($Player).TrimEnd('\')
     $owner=Get-MpvOwner $Player -RequireClosed
@@ -146,11 +146,8 @@ function Invoke-MpvMaintenance {
             [IO.File]::WriteAllText("$stage\app\mpv.id",$owner.Id)
             $marker=Get-Content -LiteralPath "$stage\app\mpv-managed.json" -Raw -Encoding UTF8|ConvertFrom-Json
             $marker.Id=$owner.Id
-            $config=Read-MpvConfiguration "$Player\$conf" ('Beauty' -in $chosen)
-            if($config.Renderer -or $config.Scripts){
-                $units+=$conf
-                [IO.File]::WriteAllText("$stage\$conf",$config.Text)
-            }
+            # Apply settings as the last transactional operation. The active
+            # profile must still contain the originals when the backup is taken.
             [IO.File]::WriteAllText("$stage\app\mpv-managed.json",($marker|ConvertTo-Json))
         }elseif($Action -eq 'Rollback'){
             if(!$snapshot){throw (Get-MpvText '没有上一版。' 'No previous version.')}
@@ -174,15 +171,22 @@ function Invoke-MpvMaintenance {
             if($restored.Id -cne $owner.Id){throw 'Invalid identity'}
             if($Action -eq 'Apply'){
                 $report=Get-MpvCompatibility $Player $bundle $AssetDirectory -ExpectInstalled
-                Assert-MpvReady $report ($restored.State.Product -eq 'Studio')
+                Assert-MpvReady $report ($restored.State.Product -eq 'Studio') -Configuring:$ConfigureEnvironment
             }else{
                 Assert-DesktopRuntime "$Player\app" $restored.State.Edition
-                if((Invoke-MpvConnectionCheck "$Player\app" "$Player\mpv.exe" $restored.State.Product) -ne 0){throw 'Rollback handshake failed'}
+                if((Invoke-MpvConnectionCheck "$Player\app" "$Player\mpv.exe" $restored.State.Product) -notin 0,22){throw 'Rollback handshake failed'}
             }
             $record=@{Id=$owner.Id;Digest=(Get-MpvSnapshotDigest $saved)}
             if($conf -in $units){$record.Config=Get-MpvFileHash "$Player\$conf"}
             [IO.File]::WriteAllText("$saved\snapshot.json",($record|ConvertTo-Json))
             Move-MpvItem $saved $previous
+            if($ConfigureEnvironment -and $Action -eq 'Apply'){
+                $supported=($report.Checks | Where-Object Id -eq Output).Status -ne 'Warn'
+                Invoke-SetupEnvironment -Player $Player -Data "$Player\Data" -Backend mpv -Studio ($supported -and 'Beauty' -in $chosen)
+            }
+        }else{
+            $restoreData=if($DeleteData){"$saved\Data"}else{"$Player\Data"}
+            Invoke-SetupEnvironment -Player $Player -Data $restoreData -Backend mpv -Restore
         }
         "OK $Action"
     }catch{

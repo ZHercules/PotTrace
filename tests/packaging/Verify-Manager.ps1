@@ -24,8 +24,10 @@ $timer.Add_Tick({
    if($button -is [Windows.Controls.CheckBox]){$button.IsChecked=!$button.IsChecked}
    $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
   }
+  if($dialog.FindName('ConfigureEnvironment').IsChecked -or $dialog.FindName('RestoreEnvironment').IsEnabled){throw 'Unexpected environment selection'}
   $language=$dialog.FindName('LanguageChoice')
   $language.SelectedIndex=1
+  if($dialog.FindName('ConfigureEnvironment').Content -ne 'Configure environment' -or $dialog.FindName('RestoreEnvironment').Content -ne 'Restore environment'){throw 'Missing environment labels'}
   if($ExpectFileRepair -and $dialog.FindName('Apply').Content -ne 'Repair files'){throw 'Missing English repair button'}
   if($dialog.Title -notmatch 'Components' -or $dialog.FindName('DetailsText').Text -match '[一-龥]' -or
      $dialog.FindName('Export').Content -ne 'Export report'){throw 'Missing English labels or diagnostics'}
@@ -41,7 +43,8 @@ $timer.Add_Tick({
    return
   }
   if($RendererMismatch){
-   if(!$dialog.FindName('Repair').IsEnabled -or !$dialog.FindName('Blocker').Text.Contains('D3D11') -or $dialog.FindName('Beauty').IsEnabled){throw 'Missing renderer guidance'}
+   if(!$dialog.FindName('Repair').IsEnabled -or !$dialog.FindName('Blocker').Text.Contains('D3D11') -or !$dialog.FindName('Beauty').IsEnabled -or !$dialog.FindName('Blocker').Text.Contains('F5')){throw 'Missing renderer guidance'}
+   Click-Button ConfigureEnvironment
    Click-Button Apply
    return
   }
@@ -76,6 +79,7 @@ try{
  }
  $expected=if($manifest.Product -eq 'Studio' -and !$RendererMismatch){'Core,Beauty,Face,Body'}else{'Core'}
  if($ExpectFileRepair){$expected=$state.Components -join ','}
+ if([bool]$result.ConfigureEnvironment -ne [bool]$RendererMismatch){throw 'Environment opt-in not propagated'}
  if(!$result -or $result.Action -ne 'Install' -or ($result.Components -join ',') -ne $expected){throw 'Unexpected component plan'}
  "PASS $($manifest.Product) manager, selected $expected"
 }finally{$app.Shutdown()}

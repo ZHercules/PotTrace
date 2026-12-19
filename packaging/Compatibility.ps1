@@ -6,6 +6,36 @@ $playerBuilds=@{
  '1.7.22859.0'='A8DB6C0503449A5E83C3F053AA1E1671A23C06C33A1F36A5EC4E92CDE6D23D12'
 }
 $profileKey='Software\DAUM\PotPlayerMini64'
+# Only the EVR fixture uses the legacy adapter. Other 1.7 builds use the
+# public extension, profile and DirectShow interfaces, without version offsets.
+function Get-PlayerBuild([string]$Player){
+ $exe="$Player\PotPlayerMini64.exe"
+ $dll="$Player\PotPlayer64.dll"
+ if(!(Test-X64Image $exe) -or !(Test-X64Image $dll $true)){throw '[Version] PotPlayer x64'}
+ $launcher=(Get-Item -LiteralPath $exe).VersionInfo
+ $core=(Get-Item -LiteralPath $dll).VersionInfo
+ $version=$core.FileVersion -replace ',\s*','.'
+ if($version -notmatch '^1\.7\.\d{1,5}\.\d{1,5}$' -or $launcher.ProductName -ne 'PotPlayer' -or
+    $core.ProductName -notin 'Street','PotPlayer' -or $core.OriginalFilename -notin 'PotPlayer.dll','PotPlayer64.dll'){
+  throw '[Version] PotPlayer 1.7.x x64'
+ }
+ $exeHash=(Get-FileHash -LiteralPath $exe).Hash
+ $dllHash=(Get-FileHash -LiteralPath $dll).Hash
+ $known=$playerBuilds.ContainsKey($version)
+ $exact=$known -and $exeHash -eq $playerExeHash -and $dllHash -eq $playerBuilds[$version]
+ # Keep rejecting changed files of a pinned build unless the publisher signed the replacement.
+ if($known -and !$exact){
+  foreach($file in $exe,$dll){
+   if(($file -eq $exe -and $exeHash -eq $playerExeHash) -or ($file -eq $dll -and $dllHash -eq $playerBuilds[$version])){continue}
+   $sig=Get-AuthenticodeSignature -LiteralPath $file
+   if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(?i)\b(Kakao|Daum)\b'){
+    if($file -eq $exe){throw '[Launcher] PotPlayerMini64.exe SHA-256'}
+    throw '[Library] PotPlayer64.dll SHA-256'
+   }
+  }
+ }
+ [pscustomobject]@{Version=$version;Modern=($version -ne '1.7.22859.0');Exact=$exact;Exe=$exeHash;Dll=$dllHash}
+}
 function Test-RegisteredPlayer([string]$Exe){
  $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\DAUM\PotPlayer64')
  try{return ($key -and $key.GetValue('ProgramPath') -eq $Exe)}finally{if($key){$key.Dispose()}}
@@ -116,6 +146,8 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
  $iniText=$null
  $gpu=$null
  $version='unknown'
+ $build=$null
+ $matched=$false
  $backend='unknown'
  $token=$null
  $canFix=$false
@@ -132,27 +164,18 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
    Add-Check Files Core Fail (Get-SetupText '缺少 PotPlayerMini64.exe 或 PotPlayer64.dll。') (Get-SetupText '请选择完整的 x64 播放器目录。')
   }else{
    try{
-    $raw=(Get-Item -LiteralPath $dll).VersionInfo.FileVersion
-    if($raw -match '^\d{1,5}(,\s*\d{1,5}){3}$'){$version=$raw -replace ',\s*','.'}
-    $exeHash=(Get-FileHash -LiteralPath $exe).Hash
-    $dllHash=(Get-FileHash -LiteralPath $dll).Hash
-    $exeId=$exeHash.Substring(0,12)
-    $dllId=$dllHash.Substring(0,12)
-    if(!$playerBuilds.ContainsKey($version)){
-     Add-Check Version Core Fail (Get-SetupText '核心版本 {0} 未适配（SHA-256 前缀 {1}）。' $version $dllId) (Get-SetupText '支持 1.7.23172.0 和 1.7.22859.0 x64。')
-    }else{
-     Add-Check Version Core Pass "PotPlayer $version"
-     $scope=if($version -eq '1.7.23172.0'){'Core'}else{'Studio'}
-     if($exeHash -ne $playerExeHash){
-      Add-Check Launcher $scope Fail (Get-SetupText 'PotPlayerMini64.exe SHA-256 前缀 {0}，构建不匹配。' $exeId) (Get-SetupText '检查是否混用启动器或重新打包。请使用已验证原版。')
-     }else{Add-Check Launcher $scope Pass (Get-SetupText 'x64 启动器校验通过 · SHA-256 前缀 {0}' $exeId)}
-     if($dllHash -ne $playerBuilds[$version]){
-      Add-Check Library $scope Fail (Get-SetupText 'PotPlayer64.dll SHA-256 前缀 {0}，构建不匹配。' $dllId) (Get-SetupText '同版本号可能有不同构建，请核对原版安装包。')
-     }else{Add-Check Library $scope Pass (Get-SetupText '核心 DLL 校验通过 · SHA-256 前缀 {0}' $dllId)}
-    }
-   }catch{Add-Check Files Core Fail (Get-SetupText '播放器文件无法读取或校验。') (Get-SetupText '请核对文件占用和读取权限。')}
+    $build=Get-PlayerBuild $Player
+    $version=$build.Version
+    if($build.Exact){Add-Check Version Core Pass "PotPlayer $version"}
+    else{Add-Check Version Core Warn "PotPlayer $version x64" (Get-SetupText '此构建未完成实播验收。安装后请验证本地影片统计和画面。')}
+    Add-Check Launcher Core Pass "PotPlayerMini64.exe · x64 · SHA-256 $($build.Exe.Substring(0,12))"
+    Add-Check Library Core Pass "PotPlayer64.dll · x64 · SHA-256 $($build.Dll.Substring(0,12))"
+   }catch{
+    $id=if($_.Exception.Message -match '^\[(Launcher|Library|Version)\]'){$Matches[1]}else{'Files'}
+    Add-Check $id Core Fail (Get-SetupText '播放器文件或版本校验失败。') (Get-SetupText '请使用可信的 PotPlayer 1.7.x x64 完整安装，避免混用启动器和核心文件。')
+   }
   }
-  $modern=$version -eq '1.7.23172.0'
+  $modern=$build.Modern
   if([IO.File]::Exists($ini)){
    $backend='INI'
    try{
@@ -170,14 +193,14 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
     Add-Check Profile Core Pass (Get-SetupText '当前用户注册表 · ProgramPath 与目标一致。')
    }catch{Add-Check Profile Core Fail (Get-SetupText '当前用户的 ProgramPath 缺失或指向其他目录。') (Get-SetupText '请选择当前账户登记的播放器。请勿手动伪造注册表路径。')}
   }
-  if($backend -ne 'unknown' -and $playerBuilds.ContainsKey($version)){
+  if($backend -ne 'unknown' -and $build){
    $target=if($modern){(Get-SetupText '内置 D3D11（VideoRen2=15）')}else{(Get-SetupText '默认 EVR（无 VideoRen2 覆盖）')}
    try{
     $config=Read-RendererProfile $Player $backend
     $actual=if($null -eq $config.Value){(Get-SetupText '未显式设置')}else{"VideoRen2=$($config.Value)"}
     $matched=if($modern){$config.Value -eq 15}else{$null -eq $config.Value}
     if($matched){Add-Check Renderer Studio Pass (Get-SetupText '配置为{0}。' $target)}
-    else{Add-Check Renderer Studio Fail (Get-SetupText '当前{0}，需要{1}。' $actual $target) (Get-SetupText '可在播放器中调整，或退出后选择修复渲染器。')}
+    else{Add-Check Renderer Studio Warn (Get-SetupText '当前{0}，需要{1}。' $actual $target) (Get-SetupText '可先安装。使用前打开 PotPlayer → F5 → 视频 → 视频渲染器，选择{0}并重启。' $target)}
    }catch{
     $reason=if($backend -eq 'INI'){(Get-SetupText '请核对唯一的 [Settings] 和 VideoRen2，避免重复、错节或无效数值。')}else{(Get-SetupText '请检查当前用户 Settings 和 VideoRen2 的 DWORD 类型。')}
     Add-Check Renderer Studio Fail (Get-SetupText '无法安全判定渲染器配置。') $reason
@@ -246,7 +269,7 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
     $file=if($_.Exception.Message -match '(?i)\b(dxgi\.dll|d3d9\.dll|ReShade(?:Preset)?\.ini|ReShade\.log|ReShade64\.dll|PotTraceFace\.addon64|PotTrace\.StudioStart\.dll)\b'){$Matches[1]}else{(Get-SetupText '图形插件或目录')}
     Add-Check Graphics Studio Fail (Get-SetupText '{0} 冲突、未登记或已修改。' $file) (Get-SetupText '请核对文件所属组件，先用原管理器处理。保留第三方文件。')
    }
-   if($playerBuilds.ContainsKey($version)){
+   if($build){
     $gpu=Test-SetupGraphics $modern
     Test-LiveGraphics $exe $modern
    }
@@ -268,7 +291,7 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
      }else{Add-Check Backup Studio Warn (Get-SetupText '修复后渲染器已改变。') (Get-SetupText '已保留旧备份，禁止覆盖或强行撤销。')}
     }else{
      $token=$config.Token
-     $canFix=!$matched -and $gpu -like 'D3D*'
+     $canFix=$build.Exact -and !$matched -and $gpu -like 'D3D*'
     }
    }catch{Add-Check Backup Studio Warn (Get-SetupText '无法安全读取修复备份。') (Get-SetupText '检查当前账户 PotTrace 的 RendererBackup 目录。')}
   }
@@ -284,7 +307,7 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
   InstalledVersion=$plan.InstalledVersion;VersionAction=$plan.Action
   Package=$pkg;Version=$version;Backend=$backend;Checks=$checks.ToArray()
   CoreReady=(@($blocked | Where-Object {$_.Scope -eq 'Core'}).Count -eq 0)
-  StudioReady=($blocked.Count -eq 0);CanFix=($canFix -or $repairFiles);CanUndo=$canUndo
+  StudioInstallable=($blocked.Count -eq 0);StudioReady=($blocked.Count -eq 0 -and $matched);CanFix=($canFix -or $repairFiles);CanUndo=$canUndo
   CanRepairRenderer=$canFix;CanRepairFiles=$repairFiles
   Token=(Get-SetupToken "$Player|$version|$backend|$token")
  }

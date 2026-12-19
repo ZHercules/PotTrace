@@ -1,4 +1,10 @@
 {
+  "如需恢复原设置，请在安装包的组件管理中选择「一键还原配置」。": "To revert environment changes, open Manage.cmd in the setup package and choose Restore environment.",
+  "在便携版目录的 portable_config\\mpv.conf 中逐行设置，检查启动参数是否覆盖这些选项。": "Enter these lines in portable_config\\mpv.conf inside the portable copy. Check for command-line overrides.",
+  "PotPlayer → F5 → 视频 → 视频渲染器 → 内置 Direct3D 11 视频渲染器": "PotPlayer → F5 → Video → Video Renderer → Built-in Direct3D 11 Video Renderer",
+  "PotPlayer → F5 → 视频 → 视频渲染器 → 默认设置（EVR Custom Present）": "PotPlayer → F5 → Video → Video Renderer → Default (EVR Custom Present)",
+  "Studio 图像功能需要匹配的渲染器。播放统计可独立使用。": "Studio effects require a compatible renderer. Tracking works independently.",
+  "保存后重启播放器。也可关闭播放器和 PotTrace，在安装器中勾选「一键环境配置」并应用。": "Save and restart the player. You can also close the player and PotTrace, select Configure environment in setup and apply.",
   "当前：{0}  ·  {1}  ·  mpv": "Current: {0}  ·  {1}  ·  mpv",
   "等待 mpv 连接": "Waiting for mpv",
   "已安装组件": "Installed components",

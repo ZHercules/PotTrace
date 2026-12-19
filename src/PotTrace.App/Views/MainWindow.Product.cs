@@ -8,7 +8,7 @@ namespace PotTrace.App.Views;
 
 public partial class MainWindow
 {
-    private sealed record Installation(string Product, string Version, string Edition, string[] Components, string Package);
+    private sealed record Installation(string Product, string Version, string Edition, string[] Components, string Package, string? StudioRenderer = null);
     private Installation? installation;
 
     private void ShowProduct()
@@ -39,7 +39,8 @@ public partial class MainWindow
             using (show) show.Set();
             return;
         }
-        MessageBox.Show(this, host.IsMpv ? L.T("请用 mpv 版 Studio 打开影片，等待视频窗口就绪。") : L.T("请启动已安装 Studio 的播放器并勾选 PotTrace 播放统计扩展。"), "PotTrace Studio");
+        MessageBox.Show(this, (host.IsMpv ? L.T("请用 mpv 版 Studio 打开影片，等待视频窗口就绪。") : L.T("请启动已安装 Studio 的播放器并勾选 PotTrace 播放统计扩展。"))
+            + "\n\n" + PotTrace.Localization.StudioGuidance.For(host.IsMpv, installation?.StudioRenderer != "EVR"), "PotTrace Studio");
     }
 
     private void CheckUpdatesClick(object sender, RoutedEventArgs e)
@@ -57,6 +58,7 @@ public partial class MainWindow
             "Body" => L.T("美体"), "Person" => L.T("人物同步"), _ => c
         });
         var summary = L.F($"PotTrace {info.Product} · {info.Edition} · v{info.Version}\n已安装　{string.Join(L.T("、"), names)}\n\n");
+        summary += L.T("如需恢复原设置，请在安装包的组件管理中选择「一键还原配置」。") + "\n";
         if (host.IsMpv)
         {
             MessageBox.Show(this, summary + L.T("此便携版使用独立的 Data 目录。") + "\n" +

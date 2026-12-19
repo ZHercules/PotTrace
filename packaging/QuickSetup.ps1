@@ -1,7 +1,8 @@
 ﻿param(
- [Parameter(Mandatory=$true)][ValidateSet('Install','Uninstall','Manage','Rollback','Diagnose')][string]$Action,
+ [Parameter(Mandatory=$true)][ValidateSet('RestoreEnvironment','Install','Uninstall','Manage','Rollback','Diagnose')][string]$Action,
  [Parameter(Position=0)][AllowEmptyString()][string]$PotPlayerPath,
  [ValidateSet('zh-CN','en-US','auto')][string]$Language='zh-CN',
+ [switch]$ConfigureEnvironment,
  [string]$ReportPath
 )
 $ErrorActionPreference='Stop'
@@ -45,6 +46,13 @@ if($manage -or $Action -eq 'Diagnose'){
 $failure=$null
 do{
  $options=@{}
+ if($ConfigureEnvironment -and !$manage){$options.ConfigureEnvironment=$true}
+ if($Action -eq 'RestoreEnvironment'){
+  $state=Get-Content -LiteralPath "$PotPlayerPath\Extension\Playback\Statistics\pottrace-install.json" -Encoding UTF8 -Raw | ConvertFrom-Json
+  Restore-PlayerEnvironment $PotPlayerPath $state
+  Write-Output (Get-SetupText '已还原配置。播放统计和图像功能将按还原后的设置运行。')
+  return
+ }
  if($manage){
   $record="$PotPlayerPath\Extension\Playback\Statistics\pottrace-install.json"
   $state=$null

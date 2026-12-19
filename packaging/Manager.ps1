@@ -15,7 +15,7 @@
  $choice=$window.FindName('LanguageChoice')
  $choice.SelectedIndex=if($potTraceSetupLocale.Code -eq 'en-US'){1}else{0}
  $window.MaxHeight=[Math]::Max(320,[Windows.SystemParameters]::WorkArea.Height-32)
- foreach($id in 'Reselect','Summary','Blocker','Details','DetailsText','Refresh','Export','Repair','Restore','TitleText','Target','Current','Hint','Beauty','Face','Body','Person','ResourcesPanel','Assets','Online','Browse','Notice','Apply','Undo','Remove'){
+ foreach($id in 'ConfigureEnvironment','RestoreEnvironment','Reselect','Summary','Blocker','Details','DetailsText','Refresh','Export','Repair','Restore','TitleText','Target','Current','Hint','Beauty','Face','Body','Person','ResourcesPanel','Assets','Online','Browse','Notice','Apply','Undo','Remove'){
   Set-Variable -Name "ui$id" -Value $window.FindName($id)
  }
  $uiTitleText.Text="PotTrace   $($Manifest.Product)  /  $($Manifest.Edition)   v$($Manifest.Version)"
@@ -65,9 +65,9 @@
     default {(Get-SetupText '应用更改')}
    }
    if($session.Failure){$result.Checks=@($session.Failure)+$result.Checks}
-   $label=if(!$result.CoreReady){(Get-SetupText '暂不能安装')}elseif($result.StudioReady){(Get-SetupText '统计及 Studio 可选')}else{(Get-SetupText '可安装统计')}
+   $label=if(!$result.CoreReady){(Get-SetupText '暂不能安装')}elseif($result.StudioInstallable -and !$result.StudioReady){(Get-SetupText '可安装 Studio，图像功能待配置')}elseif($result.StudioReady){(Get-SetupText '统计及 Studio 可选')}else{(Get-SetupText '可安装统计')}
    $uiSummary.Text="$label   ·   PotPlayer $($result.Version)   ·   $($result.Backend)"
-   $bad=@($result.Checks | Where-Object {($_.Scope -ne 'Studio' -or $studio) -and $_.Status -in 'Fail','Warn'})
+   $bad=@($result.Checks | Where-Object {($_.Scope -ne 'Studio' -or $studio) -and $_.Status -in 'Fail','Warn'} | Sort-Object {if($_.Status -eq 'Fail'){0}elseif($_.Id -eq 'Renderer'){1}else{2}})
    $uiBlocker.Text=if($bad){"[$($bad[0].Id)] $($bad[0].Message) $($bad[0].Advice)"}else{''}
    $uiBlocker.Visibility=if($bad){'Visible'}else{'Collapsed'}
    $names=@{Fail=(Get-SetupText '异常');Pass=(Get-SetupText '通过');Info=(Get-SetupText '提示');Warn=(Get-SetupText '注意')}
@@ -80,11 +80,12 @@
    $uiRestore.IsEnabled=$result.CanUndo
    $uiExport.IsEnabled=$true
    $uiApply.IsEnabled=$result.CoreReady
-   $reset=$first -or !$uiBeauty.IsEnabled -or !$result.StudioReady
-   $uiBeauty.IsEnabled=$result.StudioReady
+   $uiRestoreEnvironment.IsEnabled=$State -and $State.DataRoot -and [IO.File]::Exists((Get-EnvironmentBackup $State.DataRoot))
+   $reset=$first -or !$uiBeauty.IsEnabled -or !$result.StudioInstallable
+   $uiBeauty.IsEnabled=$result.StudioInstallable
    if($reset){
     foreach($id in 'Beauty','Face','Body','Person'){
-     $window.FindName($id).IsChecked=$result.StudioReady -and ($State.Components -contains $id)
+     $window.FindName($id).IsChecked=$result.StudioInstallable -and ($State.Components -contains $id)
     }
    }
    & $update
@@ -127,6 +128,14 @@
   }catch{[void][Windows.MessageBox]::Show($window,(Get-SetupText '操作未完成。{0}' $($_.Exception.Message)))}
   & $refresh
  }
+ $uiRestoreEnvironment.Add_Click({
+  try{
+   Restore-PlayerEnvironment $Player $State
+   $uiConfigureEnvironment.IsChecked=$false
+   [void][Windows.MessageBox]::Show($window,(Get-SetupText '已还原配置。播放统计和图像功能将按还原后的设置运行。'))
+  }catch{[void][Windows.MessageBox]::Show($window,$_.Exception.Message)}
+  & $refresh
+ })
  $uiRepair.Add_Click({& $change $false})
  $uiRestore.Add_Click({& $change $true})
  $uiBeauty.Add_Click($update)
@@ -160,6 +169,6 @@
  if($window.ShowDialog()){
   $components=@('Core')
   foreach($id in 'Beauty','Face','Body','Person'){if($window.FindName($id).IsChecked){$components+=$id}}
-  return @{Action=$window.Tag;Components=$components;AssetDirectory=$uiAssets.Text;DownloadModels=($uiOnline.IsChecked -and $uiFace.IsChecked)}
+  return @{Action=$window.Tag;ConfigureEnvironment=[bool]$uiConfigureEnvironment.IsChecked;Components=$components;AssetDirectory=$uiAssets.Text;DownloadModels=($uiOnline.IsChecked -and $uiFace.IsChecked)}
  }
 }

@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
-    [ValidateSet('Manage','Diagnose','Repair','Undo','Apply','Rollback','Uninstall','Shortcut','RemoveShortcut','Updates','QuickRemove')][string]$Action='Manage',
-    [string[]]$Components,[switch]$AllowDowngrade,[switch]$DownloadModels,[switch]$AcceptMetrics,[switch]$DeleteData,
+    [ValidateSet('RestoreEnvironment','Manage','Diagnose','Repair','Undo','Apply','Rollback','Uninstall','Shortcut','RemoveShortcut','Updates','QuickRemove')][string]$Action='Manage',
+    [switch]$ConfigureEnvironment,[string[]]$Components,[switch]$AllowDowngrade,[switch]$DownloadModels,[switch]$AcceptMetrics,[switch]$DeleteData,
     [string]$MpvDirectory,[string]$ReportPath,[string]$AssetDirectory,
     [ValidateSet('auto','en-US','zh-CN')][string]$Language='auto'
 )
@@ -45,12 +45,17 @@ function Request-MpvRemoval([string]$Root){
     Invoke-MpvMaintenance -Player $Root -Action Uninstall -DeleteData:($choice -eq 'No')|Out-Null
     return $true
 }
+function Restore-MpvEnvironment([string]$Root){
+    $null=Get-MpvOwner $Root -RequireClosed
+    Invoke-SetupEnvironment -Player $Root -Data "$Root\Data" -Backend mpv -Restore
+}
 switch($Action){
+    'RestoreEnvironment'{Restore-MpvEnvironment $player; 'OK';return}
     'QuickRemove'{if(Request-MpvRemoval $player){'OK'};return}
     'Updates'{Show-MpvUpdates $player;return}
     {$_ -in 'Shortcut','RemoveShortcut'}{Set-MpvShortcut $player ($Action -eq 'Shortcut');return}
     {$_ -in 'Apply','Rollback','Uninstall'}{
-        Invoke-MpvMaintenance -Player $player -Action $Action -Components $Components -AssetDirectory $AssetDirectory -DownloadModels:$DownloadModels -AcceptMetrics:$AcceptMetrics -AllowDowngrade:$AllowDowngrade -DeleteData:$DeleteData
+        Invoke-MpvMaintenance -Player $player -Action $Action -Components $Components -AssetDirectory $AssetDirectory -DownloadModels:$DownloadModels -AcceptMetrics:$AcceptMetrics -AllowDowngrade:$AllowDowngrade -DeleteData:$DeleteData -ConfigureEnvironment:$ConfigureEnvironment
         return
     }
 }
@@ -67,7 +72,7 @@ if($Action -ne 'Manage'){
 
 Add-Type -AssemblyName PresentationFramework,System.Windows.Forms
 $window=[Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText("$PSScriptRoot\Manager.xaml"))
-foreach($name in 'LanguageChoice','Reselect','Summary','Blocker','Details','DetailsText','Refresh','Export','Repair','Restore','TitleText','Target','Current','Hint','ResourcesPanel','Assets','Browse','ApplyNote','Cancel'){
+foreach($name in 'ConfigureEnvironment','RestoreEnvironment','EnvironmentNote','LanguageChoice','Reselect','Summary','Blocker','Details','DetailsText','Refresh','Export','Repair','Restore','TitleText','Target','Current','Hint','ResourcesPanel','Assets','Browse','ApplyNote','Cancel'){
     Set-Variable -Name "ui$name" -Value $window.FindName($name)
 }
 $window.MaxHeight=[Math]::Max(320,[Windows.SystemParameters]::WorkArea.Height-32)
@@ -107,6 +112,9 @@ $refresh={
     $uiRefresh.Content=Get-SetupText '重新检测'
     $uiDetails.Header=Get-SetupText '兼容性检测明细'
     $uiExport.Content=Get-SetupText '导出诊断报告'
+    $uiConfigureEnvironment.Content=Get-SetupText '一键环境配置'
+    $uiRestoreEnvironment.Content=Get-SetupText '一键还原配置'
+    $uiEnvironmentNote.Text=Get-SetupText '启用详细播放统计。选装美颜时同时配置渲染器。还原或卸载时恢复原设置。'
     $uiRepair.Content=Get-MpvText '一键修复…' 'Repair…'
     $uiRestore.Content=Get-SetupText '撤销修复…'
     $uiBrowse.Content=Get-SetupText '选择资源目录'
@@ -123,6 +131,7 @@ $refresh={
         if($r.Backend -eq 'Portable'){
             try{$owner=Get-MpvOwner $session.Player}catch{}
         }
+        $uiRestoreEnvironment.IsEnabled=$owner -and [IO.File]::Exists((Get-EnvironmentBackup "$($session.Player)\Data"))
         $session.State=$owner.State
         if($owner){
             $uiCurrent.Text+="  ·  $($owner.State.Product) $($owner.State.Edition)    $($owner.State.Components -join ' · ')"
@@ -132,6 +141,7 @@ $refresh={
             foreach($item in 'Beauty','Face','Body','Person'){
                 $window.FindName($item).IsChecked=$uiBeauty.IsEnabled -and (!$owner -or $item -in $owner.State.Components)
             }
+            $uiConfigureEnvironment.IsChecked=$false
             $session.Selected=$session.Player
             $session.Shortcut=$false
             $linkPath=Get-MpvLink
@@ -153,12 +163,12 @@ $refresh={
         $uiApply.IsEnabled=$uiRemove.IsEnabled -or ($r.Backend -eq 'Source' -and $r.CoreReady)
         $uiMpvUpdates.IsEnabled=$r.Package -ne 'unknown'
         $mode=if($r.Backend -eq 'Portable'){Get-MpvText '安装后自检' 'Self-test'}else{Get-MpvText '安装前检测' 'Preflight'}
-        $status=if(!$r.CoreReady){Get-MpvText '统计不可用' 'Tracking unavailable'}elseif($r.StudioReady){Get-MpvText '统计和 Studio 检测通过' 'Tracking and Studio checks passed'}else{Get-MpvText '统计检测通过' 'Tracking checks passed'}
+        $status=if(!$r.CoreReady){Get-MpvText '统计不可用' 'Tracking unavailable'}elseif($r.StudioInstallable -and !$r.StudioReady){Get-SetupText '可安装 Studio，图像功能待配置'}elseif($r.StudioReady){Get-MpvText '统计和 Studio 检测通过' 'Tracking and Studio checks passed'}else{Get-MpvText '统计检测通过' 'Tracking checks passed'}
         if($owner -and ($r.VersionAction -in 'Upgrade','Downgrade' -or $r.Package -notlike "$($owner.State.Product) $($owner.State.Edition) *")){
             $status=Get-MpvText '安装包与当前版本或规格不同，可应用更改' 'Change the installed version or edition with Apply'
         }
         $uiSummary.Text="$mode   ·   $status"
-        $bad=$r.Checks|Where-Object Status -in 'Fail','Warn'|Sort-Object Status|Select-Object -First 1
+        $bad=$r.Checks|Where-Object Status -in 'Fail','Warn'|Sort-Object {if($_.Status -eq 'Fail'){0}elseif($_.Id -in 'Renderer','Output'){1}else{2}}|Select-Object -First 1
         $uiBlocker.Visibility=if($bad){'Visible'}else{'Collapsed'}
         $uiBlocker.Text="[$($bad.Id)] $($bad.Message) $($bad.Advice)"
         $names=@{Fail=(Get-SetupText '异常');Pass=(Get-SetupText '通过');Info=(Get-SetupText '提示');Warn=(Get-SetupText '注意')}
@@ -199,6 +209,14 @@ $change={
     catch{[void][Windows.MessageBox]::Show($window,(Get-SetupText '操作未完成。{0}' $_.Exception.Message))}
     & $refresh
 }
+$uiRestoreEnvironment.Add_Click({
+    try{
+        Restore-MpvEnvironment $session.Player
+        $uiConfigureEnvironment.IsChecked=$false
+        [void][Windows.MessageBox]::Show($window,(Get-SetupText '已还原配置。播放统计和图像功能将按还原后的设置运行。'))
+    }catch{[void][Windows.MessageBox]::Show($window,$_.Exception.Message)}
+    & $refresh
+})
 $uiRepair.Add_Click({& $change $false})
 $uiRestore.Add_Click({& $change $true})
 $uiMpvUpdates.Add_Click({
@@ -216,13 +234,14 @@ $applyChanges={
     $prompt=$session.Player+[Environment]::NewLine+$uiCurrent.Text+[Environment]::NewLine+$caption+'?'
     if(!$rollback){
         $prompt+=[Environment]::NewLine+($items -join ' · ')
+        if($uiConfigureEnvironment.IsChecked){$prompt+=[Environment]::NewLine+$uiEnvironmentNote.Text}
         if($uiFace.IsChecked){$prompt+=[Environment]::NewLine+$uiNotice.Text}
         if($session.Result.VersionAction -eq 'Downgrade'){$prompt+=[Environment]::NewLine+(Get-SetupText '旧版本可能无法读取新版数据，请先备份。')}
     }
     if([Windows.MessageBox]::Show($window,$prompt,'PotTrace · mpv','YesNo','Warning','No') -ne 'Yes'){return}
     $window.Cursor=[Windows.Input.Cursors]::Wait
     try{
-        $opts=@{Components=$items;AssetDirectory=$uiAssets.Text;DownloadModels=($uiOnline.IsChecked -and $uiFace.IsChecked);AcceptMetrics=$uiFace.IsChecked}
+        $opts=@{ConfigureEnvironment=[bool]$uiConfigureEnvironment.IsChecked;Components=$items;AssetDirectory=$uiAssets.Text;DownloadModels=($uiOnline.IsChecked -and $uiFace.IsChecked);AcceptMetrics=$uiFace.IsChecked}
         if($rollback){
             Invoke-MpvMaintenance -Player $session.Player -Action Rollback | Out-Null
         }elseif($session.State){

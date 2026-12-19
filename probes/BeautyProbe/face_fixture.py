@@ -38,12 +38,15 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def bootstrap(script, hotkeys=True):
+def bootstrap(script, hotkeys=True, *, studio=False):
     require(digest(script.replace(b"\r\n", b"\n")) == ORIGINAL, "unexpected statistics extension")
     graphics = (b"uintptr faceGraphics = 0;\n" + script.replace(
         b"    bridge = HostLoadLibrary",
         b'    faceGraphics = HostLoadLibrary(HostGetScriptFolder() + "\\\\ReShade64.dll");\n'
         b"    bridge = HostLoadLibrary", 1))
+    if studio:
+        # StudioStart checks the renderer before loading graphics.
+        graphics = script
     if not hotkeys:
         return graphics
     return (b"uintptr previewStart = 0;\n" + graphics.replace(

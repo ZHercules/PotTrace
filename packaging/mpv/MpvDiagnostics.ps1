@@ -67,16 +67,14 @@ function Get-MpvFileHash([string]$Path){
     return 'absent'
 }
 
-function Test-MpvPlayer([string]$Exe){
+function Get-MpvVersion([string]$Exe){
     $file=Get-Item -LiteralPath $Exe
-    if($file.VersionInfo.ProductName -ne 'mpv' -or $file.VersionInfo.ProductVersion -notmatch '^v?0\.42\.0$'){return $false}
-    $reader=[IO.BinaryReader]::new($file.OpenRead())
-    try {
-        $reader.BaseStream.Position=0x3c
-        $reader.BaseStream.Position=$reader.ReadInt32()
-        return $reader.ReadInt32() -eq 0x4550 -and $reader.ReadUInt16() -eq 0x8664
-    }finally{$reader.Dispose()}
+    if($file.VersionInfo.ProductName -ne 'mpv' -or !(Test-X64Image $Exe)){return}
+    if($file.VersionInfo.ProductVersion -match '^v?(\d{1,4}\.\d{1,4}\.\d{1,5})(?:[-+][a-zA-Z0-9.-]+)?$'){
+        return $Matches[1]
+    }
 }
+function Test-MpvPlayer([string]$Exe){return [bool](Get-MpvVersion $Exe)}
 
 # Resolve the global section only. Ambiguous settings require manual review.
 function Read-MpvConfiguration([string]$Path,[bool]$Studio){
@@ -93,14 +91,7 @@ function Read-MpvConfiguration([string]$Path,[bool]$Studio){
     $tail=''
     if($split.Success){$tail=$text.Substring($split.Index);$text=$text.Substring(0,$split.Index)}
     $keys=[ordered]@{'load-scripts'='yes'}
-    if($Studio){
-        $keys['vo']='gpu-next'
-        $keys['gpu-api']='d3d11'
-        $keys['gpu-context']='d3d11'
-        $keys['d3d11-output-mode']='window'
-        $keys['d3d11-output-format']='rgba8'
-        $keys['d3d11-output-csp']='srgb'
-    }
+    if($Studio){foreach($key in $mpvRendererOptions.Keys){$keys[$key]=$mpvRendererOptions[$key]}}
     if($tail -match ('(?im)^[ \t]*(?:no-)?(' + ($keys.Keys -join '|') + ')(?=[ \t=\r\n#]|$)')){$overrides=$true}
     $newline=if(($text+$tail).Contains("`r`n")){"`r`n"}else{"`n"}
     $scriptChange=$false
@@ -147,8 +138,9 @@ function Invoke-MpvConnectionCheck([string]$App,[string]$Exe,[string]$Product){
     }finally{$p.Dispose()}
 }
 
-function Assert-MpvReady($Result,[bool]$Studio){
+function Assert-MpvReady($Result,[bool]$Studio,[switch]$Configuring){
     foreach($check in $Result.Checks){
+        if($Configuring -and $check.Id -eq 'Scripts'){continue}
         if($check.Status -eq 'Fail' -and ($Studio -or $check.Scope -eq 'Core')){
             throw "[$($check.Id)] $($check.Message) $($check.Advice)"
         }
@@ -193,10 +185,12 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
         }
         $installed=[IO.File]::Exists($marker) -or [IO.File]::Exists("$app\mpv.id") -or [IO.File]::Exists("$app\installation.json") -or [IO.File]::Exists("$Player\$plugin")
         $step='Version'
-        $advice=Get-MpvText '请使用支持 C 插件的 mpv 0.42.0 x64 完整版。' 'Use the full mpv 0.42.0 x64 build with C plugin support.'
-        if(!(Test-MpvPlayer $exe)){throw 'unsupported player'}
-        $version='0.42.0'
-        Add-Check Version Core Pass 'mpv 0.42.0 x64'
+        $advice=Get-MpvText '请使用支持 C 插件的 mpv x64 完整版。' 'Use a full x64 mpv build with C plugin support.'
+        $detected=Get-MpvVersion $exe
+        if(!$detected){throw 'unsupported player'}
+        $version=$detected
+        Add-Check Version Core Pass "mpv $version x64"
+        if($version -ne '0.42.0'){Add-Check Build Core Warn "mpv $version x64" (Get-SetupText '此构建未完成实播验收。安装后请验证本地影片统计和画面。')}
         $state=$null
         $readyForProbe=$true
         $root=$Bundle.Base
@@ -265,7 +259,7 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
             if($config.Scripts){Add-Check Scripts Core Fail 'load-scripts' (Get-MpvText '启用脚本自动加载。' 'Enable automatic script loading.')}
             else{Add-Check Scripts Core Pass 'load-scripts=yes'}
             if($studio){
-                if($config.Renderer){Add-Check Renderer Studio Fail 'mpv.conf' (Get-MpvText '恢复 gpu-next、D3D11 和 8 位 SDR。' 'Restore gpu-next, D3D11 and 8-bit SDR.')}
+                if($config.Renderer){Add-Check Renderer Studio Warn 'portable_config\mpv.conf' (Get-MpvText '可先安装。使用前选择一键环境配置，或设置 gpu-next、D3D11 和 8 位 SDR 后重启。' 'Install now. Before using Studio, apply environment settings or configure gpu-next, D3D11 and 8-bit SDR, then restart.')}
                 else{Add-Check Renderer Studio Pass 'gpu-next · D3D11 · 8-bit SDR'}
                 foreach($name in 'dxgi.dll','d3d11.dll','ReShade64.dll'){
                     if([IO.File]::Exists("$Player\$name")){
@@ -315,7 +309,7 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
             if($code -eq 21){$advice=Get-MpvText '统计通道未应答，请检查进程通信权限。' 'No response from the host. Check process communication permissions.'}
             if($code -notin 0,22){throw 'connection'}
             Add-Check Connection Core Pass (Get-MpvText 'C 插件已加载，统计通道已应答。' 'The C plugin loaded and the tracking host acknowledged the test event.')
-            if($code -eq 22){Add-Check Output Studio Fail 'gpu-next / D3D11' (Get-MpvText '当前 mpv 缺少所需输出，请使用完整版。' 'Required outputs unavailable. Use the full mpv build.')}
+            if($code -eq 22){Add-Check Output Studio Warn 'gpu-next / D3D11' (Get-MpvText '当前 mpv 缺少所需输出，请使用完整版。' 'Required outputs unavailable. Use the full mpv build.')}
             elseif($studio){Add-Check Output Studio Pass 'gpu-next / D3D11'}
         }else{
             Add-Check Connection Core Info (Get-MpvText '文件校验未通过，跳过启动测试。' 'Startup test skipped until file checks pass.')
@@ -341,7 +335,8 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
     [pscustomobject]@{
         InstalledVersion=$plan.InstalledVersion;VersionAction=$plan.Action;Package=$pkg;Version=$version
         Backend=$mode;Checks=$checks.ToArray();CoreReady=(!@($failed|Where-Object Scope -eq 'Core').Count)
-        StudioReady=($studio -and !$failed.Count);CanFix=$canFix;CanUndo=$canUndo
+        StudioInstallable=($studio -and !$failed.Count)
+        StudioReady=($studio -and !$failed.Count -and !($checks|Where-Object {$_.Id -in 'Output','Renderer' -and $_.Status -eq 'Warn'}));CanFix=$canFix;CanUndo=$canUndo
         Token=(Get-SetupToken "$Player|$identity|$pkg|$signature|$fingerprint|$($backup.Hash)")
         Fixes=$fixes;Config=$config;Backup=$backup;Identity=$identity
     }

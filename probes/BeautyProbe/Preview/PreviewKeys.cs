@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace PotTrace.BeautyPreview;
@@ -164,7 +166,7 @@ internal sealed class PreviewSession : IDisposable
                 }
                 break;
             case PreviewAction.Toggle:
-                GetPanel().ToggleEffect();
+                if (CanUseStudio()) GetPanel().ToggleEffect();
                 break;
             case PreviewAction.Original:
                 panel?.ShortcutCompare(true);
@@ -188,10 +190,55 @@ internal sealed class PreviewSession : IDisposable
         return panel;
     }
 
+    private Window? guidance;
+
+    private bool CanUseStudio()
+    {
+        if (exiting) return false;
+        ReadLanguage();
+        if (player.RendererReady)
+        {
+            guidance?.Close();
+            return true;
+        }
+        // A modal dialog blocks the timer that watches for player exit.
+        // Keep this window in the listener's normal shutdown lifecycle.
+        if (guidance == null)
+        {
+            var text = new TextBox
+            {
+                Text = player.Guidance, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+                Background = Brushes.Transparent, Foreground = Brushes.WhiteSmoke,
+                BorderThickness = new Thickness(0), FontSize = 15, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+            var close = new Button
+            {
+                Content = L.T("关闭"), HorizontalAlignment = HorizontalAlignment.Right,
+                Padding = new Thickness(20, 5, 20, 5), Margin = new Thickness(0, 16, 0, 0), IsDefault = true
+            };
+            var content = new DockPanel { Margin = new Thickness(22) };
+            DockPanel.SetDock(close, Dock.Bottom);
+            content.Children.Add(close);
+            content.Children.Add(text);
+            guidance = new Window
+            {
+                Title = "PotTrace Studio", Content = content, Width = 500,
+                MaxWidth = SystemParameters.WorkArea.Width, MaxHeight = SystemParameters.WorkArea.Height,
+                SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterScreen,
+                Background = new SolidColorBrush(Color.FromRgb(32, 33, 36))
+            };
+            close.Click += (_, _) => guidance?.Close();
+            guidance.Closed += (_, _) => guidance = null;
+            guidance.Show();
+        }
+        if (guidance.WindowState == WindowState.Minimized) guidance.WindowState = WindowState.Normal;
+        guidance.Activate();
+        return false;
+    }
+
     public void ShowPanel()
     {
-        if (exiting) return;
-        ReadLanguage();
+        if (!CanUseStudio()) return;
         var window = GetPanel();
         if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Show();

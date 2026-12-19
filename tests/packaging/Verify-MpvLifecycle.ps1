@@ -26,7 +26,7 @@ $id=[IO.File]::ReadAllText("$player\app\mpv.id")
 [IO.File]::WriteAllText("$player\portable_config\mpv.conf","volume=33"+[Environment]::NewLine)
 [IO.File]::WriteAllText("$player\portable_config\input.conf",'custom')
 function Apply-Selection([string[]]$Items){
-    & "$Studio\Manage.ps1" -Action Apply @opts -Components $Items
+    & "$Studio\Manage.ps1" -Action Apply @opts -Components $Items -ConfigureEnvironment
     Verify-Data
     $state=Read-State
     Check (($state.Components -join ',') -ceq ($Items -join ',')) 'selection not applied'
@@ -35,6 +35,24 @@ function Apply-Selection([string[]]$Items){
     $check=Get-Content $report -Encoding UTF8 -Raw |ConvertFrom-Json
     Check ($check.CoreReady -and !$check.CanFix -and ($check.StudioReady -eq ($Items -contains 'Beauty'))) 'selected components failed diagnosis'
 }
+$custom="$player\portable_config\mpv.conf"
+[IO.File]::AppendAllText($custom,"vo=gpu"+[Environment]::NewLine)
+$customHash=(Get-FileHash $custom).Hash
+& "$Studio\Manage.ps1" -Action Apply @opts -Components Core,Beauty
+Check ((Get-FileHash $custom).Hash -eq $customHash) 'Upgrade overwrote user renderer'
+$report="$root\pending.json"
+& "$Studio\Manage.ps1" -Action Diagnose -MpvDirectory $player -ReportPath $report | Out-Null
+$pending=Get-Content $report -Raw -Encoding UTF8 | ConvertFrom-Json
+Check ($pending.CoreReady -and $pending.StudioInstallable -and !$pending.StudioReady) 'Renderer should defer only Studio use'
+& "$Studio\Manage.ps1" -Action Rollback -MpvDirectory $player
+[IO.File]::AppendAllText($custom,"no-load-scripts"+[Environment]::NewLine)
+$original=(Get-FileHash $custom).Hash
+& "$Studio\Manage.ps1" -Action Apply @opts -Components Core,Beauty -ConfigureEnvironment
+Check ([IO.File]::ReadAllText($custom).Contains('load-scripts=yes')) 'Plugin loading not restored'
+& "$Studio\Manage.ps1" -Action RestoreEnvironment -MpvDirectory $player
+Check ((Get-FileHash $custom).Hash -eq $original) 'One-click restore lost user script loading preference'
+& "$Studio\Manage.ps1" -Action Rollback -MpvDirectory $player
+[IO.File]::WriteAllText($custom,"volume=33"+[Environment]::NewLine)
 Reject {& "$Studio\Manage.ps1" -Action Apply @opts -Components Core,Body}
 Reject {& "$Studio\Manage.ps1" -Action Apply -MpvDirectory $player -Components Core,Beauty,Face}
 $extra="$player\app\user-note.txt"
@@ -82,6 +100,8 @@ Check ($info.TargetPath -eq "$player\app\PotTrace.exe" -and $info.Hotkey -match 
 Set-MpvShortcut $player $false $shortcut
 Check (!(Test-Path -LiteralPath $link.FullName)) 'shortcut left behind'
 & "$Studio\Manage.ps1" -Action Uninstall -MpvDirectory $player
+Check ([IO.File]::ReadAllText($custom) -ceq ("volume=33"+[Environment]::NewLine)) 'Renderer not restored by uninstall'
+Check (!(Test-Path "$player\Data\pottrace-environment.json")) 'Environment backup remains after uninstall'
 Check (!(Test-Path "$player\app\PotTrace.exe") -and !(Test-Path "$player\portable_config\scripts\PotTrace.dll")) 'plugin not removed'
 Check ([IO.File]::ReadAllText("$player\Data\pottrace.db") -eq 'history') 'uninstall lost history'
 Check ([IO.File]::ReadAllText("$player\portable_config\input.conf") -eq 'custom') 'uninstall lost profile'

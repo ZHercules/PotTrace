@@ -67,6 +67,18 @@ try{
  }
  if($record.RegistryBackend){Remove-RegistryCollectorList $playerProfileKey $ax}
  elseif($record.Collector){Save-PlayerIni $playerIni $before $after}
+ if($record.Collector -and [IO.File]::Exists((Get-EnvironmentBackup $record.DataRoot))){
+  try{
+   if($record.Player -ne $PotPlayerPath){throw 'Player identity changed'}
+   $backend=if($record.RegistryBackend){'Registry'}else{'INI'}
+   Invoke-SetupEnvironment -Player $PotPlayerPath -Data $record.DataRoot -Backend $backend -Restore
+  }catch{
+   $failure=$_
+   if($record.RegistryBackend){New-RegistryCollectorList $playerProfileKey $ax}
+   else{Save-PlayerIni $playerIni $after $before}
+   throw $failure
+  }
+ }
 }catch{
  $reason=$_
  foreach($target in $staged.Keys){

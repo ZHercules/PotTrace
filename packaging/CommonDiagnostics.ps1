@@ -1,4 +1,5 @@
-﻿# Shared diagnostics. Export only authored messages and validated metadata.
+﻿. "$PSScriptRoot\Environment.ps1"
+# Shared diagnostics. Export only authored messages and validated metadata.
 function Assert-NoRedirect([string]$Path){
  $node=[IO.Path]::GetFullPath($Path)
  while($node){
@@ -52,13 +53,29 @@ function Export-CompatibilityReport($Result,[string]$Path){
  $path=[IO.Path]::GetFullPath($Path)
  if([IO.Path]::GetExtension($path) -ne '.json' -or $path.Substring(2).Contains(':')){throw (Get-SetupText '请另存为新的 JSON 文件。')}
  Assert-NoRedirect $path
- $safe=$Result | Select-Object Package,InstalledVersion,VersionAction,Version,Backend,CoreReady,StudioReady,CanFix,CanUndo,Checks
+ $safe=$Result | Select-Object Package,InstalledVersion,VersionAction,Version,Backend,CoreReady,StudioInstallable,StudioReady,CanFix,CanUndo,Checks
  $json=ConvertTo-Json -InputObject $safe -Depth 5
  $stream=[IO.File]::Open($path,'CreateNew','Write','None')
  try{
   $bytes=[Text.Encoding]::UTF8.GetBytes($json)
   $stream.Write($bytes,0,$bytes.Length)
  }finally{$stream.Dispose()}
+}
+
+function Test-X64Image([string]$Path,[bool]$Dll=$false){
+ Assert-NoRedirect $Path
+ $reader=[IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+ try{
+  if($reader.ReadUInt16() -ne 0x5a4d){return $false}
+  $reader.BaseStream.Position=0x3c
+  $offset=$reader.ReadInt32()
+  if($offset -lt 64 -or $offset -gt $reader.BaseStream.Length-26){return $false}
+  $reader.BaseStream.Position=$offset
+  if($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664){return $false}
+  $reader.BaseStream.Position=$offset+22
+  $flags=$reader.ReadUInt16()
+  return ([bool]($flags -band 0x2000) -eq $Dll -and ($flags -band 2) -and $reader.ReadUInt16() -eq 0x20b)
+ }finally{$reader.Dispose()}
 }
 
 function Test-SetupSystem {

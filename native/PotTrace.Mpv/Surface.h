@@ -9,6 +9,7 @@ struct Surface {
     volatile LONG current; // zero when idle, negative while paused
     volatile LONG bound;
     volatile LONG redraw;
+    volatile LONG rendererReady;
 };
 struct SurfaceLink {
     HANDLE file{};

@@ -15,6 +15,23 @@ Lite 缩小的是安装包下载体积。两个 Lite 包都要求安装 [Windows
 
 **Studio Lite 资源**　准备一个目录，放入 `ReShade_Setup_6.9.0_Addon.exe` 或匹配的 `ReShade64.dll`。安装器仅提取并校验固定版本的图形库。可将 `payload/app/Assets.json` 列出的九个模型及依赖文件放在同一目录。双击安装时若有缺失，输入 Y 才会下载。离线用户也可使用 PotPlayer Studio Full 解压后的 `studio/offline` 目录。命令行安装时用 `-AssetDirectory` 指定资源目录，只有加上 `-DownloadModels` 才允许联网补齐缺失资源。安装前须确认 MediaPipe 指标说明。
 
+## 一键环境配置
+
+当前源码构建支持检测带数字版本号的其他 mpv x64 完整版。未验证构建会显示警告，仍需通过 C 插件和统计通道实测。以下选项尚未包含在 v0.3.3 中。
+
+- **安装或更改组件** 时可勾选 **一键环境配置**。默认不勾选。它只操作独立便携副本，启用脚本加载、恢复播放统计并切换到详细模式。选装美颜时会配置可用的 Studio 输出。首次创建 Studio 副本自带输出预设，升级现有副本时默认保留个人渲染器。
+- **仅渲染器不匹配** 时也能安装。打开图像功能会提示检查便携目录中的 `portable_config\mpv.conf`。使用下面的全局设置，排查预设或命令行覆盖后重启。如果构建缺少所需输出，需换用支持相应输出的播放器。
+- **还原** 时请退出副本、面板和托盘，用 **组件管理.cmd** 选择便携副本的 `mpv.exe`，点击 **一键还原配置**。恢复原有选项，保留无关设置、组件和历史。卸载也会自动还原。备份位于 `Data\pottrace-environment.json`。使用一键配置新建的 Studio 副本还原后使用 mpv 默认输出。恢复后不满足条件的功能暂不可用。
+
+```ini
+vo=gpu-next
+gpu-api=d3d11
+gpu-context=d3d11
+d3d11-output-mode=window
+d3d11-output-format=rgba8
+d3d11-output-csp=srgb
+```
+
 ## 组件管理与版本维护
 
 v0.3.3 支持管理已有的便携副本。v0.3.2 更新包创建的受管副本可以用新版管理器升级。更早且没有归属标记的副本请先备份，再安装到新目录。
@@ -50,6 +67,8 @@ v0.3.2 的更新包包含 `Manage.ps1`，版本号不变。如果原安装包没
 Studio 仅在当前影片内保留用于人物同步的特征，只同步手动精修。换片会停用当前效果并释放绑定，需要为新影片重新开启。画面和人物特征在本机处理。MediaPipe 可能向 Google 发送使用和性能指标。若无需这些组件可安装 Standard。首次加载渲染组件或 AI 模型可能较慢。模型定位不可靠时对应区域保留原画。
 
 ## English
+
+Current source builds add **Configure environment** and **Restore environment** in **Manage.cmd**. The optional checkbox enables script loading, resumes detailed tracking and configures Studio output when Beauty is selected. The original player is untouched. A renderer mismatch leaves effects unavailable and shows the settings for `portable_config\mpv.conf` listed [above](#一键环境配置). Check launch overrides and restart. Exit the player, panel and tray before restoring the portable copy. Uninstall automatically restores managed settings. Keep `Data\pottrace-environment.json` until then. The published v0.3.3 packages follow the original requirements below.
 
 This development preview targets a C-plugin-enabled mpv 0.42.0 x64 on Windows 11. Standard includes local history, session details, library management, heatmaps, bilingual UI and dark mode. Studio adds face and body effects, mesh editing and within-film person matching.
 

@@ -2,13 +2,13 @@
 [CmdletBinding()]
 param(
     [string]$MpvDirectory, [string]$Destination, [switch]$AcceptMetrics,
-    [string]$AssetDirectory, [switch]$DownloadModels, [string[]]$Components, [switch]$ColdShortcut
+    [string]$AssetDirectory, [switch]$DownloadModels, [string[]]$Components, [switch]$ConfigureEnvironment,[switch]$ColdShortcut
 )
 $ErrorActionPreference='Stop'
 $zh=[Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'zh'
 function Get-Text([string]$Chinese,[string]$English){if($zh){$Chinese}else{$English}}
 $interactiveSetup=!$MpvDirectory
-if($interactiveSetup){$MpvDirectory=Read-Host (Get-Text '输入 mpv 0.42.0 x64 的目录或 mpv.exe 路径' 'Path to mpv 0.42.0 x64 folder or mpv.exe')}
+if($interactiveSetup){$MpvDirectory=Read-Host (Get-Text '输入 mpv x64 的目录或 mpv.exe 路径' 'Path to mpv x64 folder or mpv.exe')}
 $source=Get-Item -LiteralPath $MpvDirectory.Trim().Trim('"')
 if(!$source.PSIsContainer){if($source.Name -ne 'mpv.exe'){throw 'Expected mpv.exe'};$source=$source.Directory}
 . "$PSScriptRoot\MpvDiagnostics.ps1"
@@ -72,6 +72,14 @@ try {
     $marker=@{Id=[IO.File]::ReadAllText("$stage\app\mpv.id");PlayerHash=(Get-FileHash -LiteralPath "$stage\mpv.exe").Hash
         Record=(Get-MpvFileHash "$stage\app\installation.json");Files=@($bundle.Hashes.Keys)}
     [IO.File]::WriteAllText("$stage\app\mpv-managed.json",($marker|ConvertTo-Json))
+    $outputUnsupported=($before.Checks | Where-Object Id -eq Output).Status -eq 'Warn'
+    if($studio -and ($outputUnsupported -or $ConfigureEnvironment)){
+        # A new portable copy has no pre-existing user renderer. Restore it to mpv defaults.
+        [IO.File]::WriteAllText("$stage\portable_config\mpv.conf",'')
+    }
+    if($ConfigureEnvironment){
+        Invoke-SetupEnvironment -Player $stage -Data "$stage\Data" -Backend mpv -Studio ($studio -and !$outputUnsupported)
+    }
     $after=Get-MpvCompatibility $stage $bundle
     Assert-MpvReady $after $studio
     # A short-lived Windows file handle can survive the last probe process.

@@ -54,6 +54,13 @@ function Assert-StudioOwnership([string]$Player,$State,[bool]$Enable){
 }
 . "$PSScriptRoot\Compatibility.ps1"
 . "$PSScriptRoot\RendererRepair.ps1"
+function Restore-PlayerEnvironment([string]$Player,$State){
+ if(!$State.Collector -or $State.Player -ne $Player -or !$State.DataRoot){throw 'Invalid PotTrace installation'}
+ Assert-Closed $Player $State.InstallRoot
+ Assert-OwnedApps $State $State.InstallRoot
+ $backend=if($State.RegistryBackend){'Registry'}else{'INI'}
+ Invoke-SetupEnvironment -Player $Player -Data $State.DataRoot -Backend $backend -Restore
+}
 function Get-ActivationPaths([string]$Player,[string]$Root,[bool]$WithStudio,[bool]$WithMenu){
  $plugin="$Player\Extension\Playback\Statistics"
  $map=@{'app.lnk'="$Root\播放统计.lnk"}

@@ -24,8 +24,10 @@ $timer.Add_Tick({
                 if($dialog.FindName($child).IsEnabled -or $dialog.FindName($child).IsChecked){throw 'Face dependency not enforced'}
             }
         }
+        if($dialog.FindName('ConfigureEnvironment').IsChecked -or $dialog.FindName('RestoreEnvironment').IsEnabled){throw 'Unexpected environment selection'}
         $language=$dialog.FindName('LanguageChoice')
         $language.SelectedIndex=1
+        if($dialog.FindName('ConfigureEnvironment').Content -ne 'Configure environment' -or $dialog.FindName('RestoreEnvironment').Content -ne 'Restore environment'){throw 'Missing environment labels'}
         if($details.Text -match '[一-龥]' -or $dialog.FindName('Export').Content -ne 'Export report' -or
            $dialog.FindName('MpvUpdates').Content -ne 'Check updates' -or $dialog.FindName('Body').Content -match '[一-龥]'){throw 'Missing English labels'}
         $language.SelectedIndex=0

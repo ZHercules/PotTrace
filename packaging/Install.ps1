@@ -7,6 +7,7 @@
  [string]$AssetDirectory,
  [switch]$DownloadModels,
  [switch]$QuickShortcut,
+ [switch]$ConfigureEnvironment,
  [switch]$Validate23172
 )
 $ErrorActionPreference='Stop'
@@ -38,10 +39,11 @@ if($collector){
  . "$PSScriptRoot\CollectorConfig.ps1"
  $pluginNames+='PotTrace.Collector.ax'
  $playerIni=Join-Path $PotPlayerPath 'PotPlayerMini64.ini'
- $dll=Get-Item -LiteralPath (Join-Path $PotPlayerPath 'PotPlayer64.dll')
- $modern=$dll.VersionInfo.FileVersion -eq '1, 7, 23172, 0'
+ $build=Get-PlayerBuild $PotPlayerPath
+ $modern=$build.Modern
  $registryBackend=$modern -and -not [IO.File]::Exists($playerIni)
- if(!$modern -and $dll.VersionInfo.FileVersion -ne '1, 7, 22859, 0'){throw (Get-SetupText '[Version] 当前仅验证了 1.7.22859.0 和 1.7.23172.0 x64。')}
+ if(!$build.Exact){Write-Warning (Get-SetupText '此构建未完成实播验收。安装后请验证本地影片统计和画面。')}
+ if($Validate23172 -and (!$build.Exact -or $build.Version -ne '1.7.23172.0')){throw '[Version] 1.7.23172.0'}
  Assert-NoRedirect "$PotPlayerPath\PotPlayerMini64.exe"
  Assert-NoRedirect "$PotPlayerPath\PotPlayer64.dll"
  Assert-NoRedirect $playerIni
@@ -51,10 +53,6 @@ if($collector){
  }else{
   $iniBefore=Read-PlayerIni $playerIni
   if([string]::IsNullOrWhiteSpace($iniBefore) -or $iniBefore.Contains([char]0)){throw (Get-SetupText '[Profile] 播放器 INI 为空或格式异常。')}
- }
- if($Validate23172 -or $modern){
-  if(!$modern -or (Get-FileHash -LiteralPath $dll.FullName).Hash -ne $playerBuilds['1.7.23172.0']){throw (Get-SetupText '[Library] PotPlayer64.dll 与已验证的 1.7.23172.0 构建不一致。')}
-  if((Get-FileHash -LiteralPath "$PotPlayerPath\PotPlayerMini64.exe").Hash -ne $playerExeHash){throw (Get-SetupText '[Launcher] PotPlayerMini64.exe 与已验证的 1.7.23172.0 构建不一致。')}
  }
 }
 if($beauty){Assert-StudioPlayer $PotPlayerPath}
@@ -161,10 +159,15 @@ try{
   $rollback=Save-Activation "$versionDir\rollback" $before
  }
  $instance=@{Product=$activeProduct;Edition=$edition;Version=$manifest.Version;Components=$selection;Package=$PackagePath}
+ if($beauty){$instance.StudioRenderer=if($modern){'D3D11'}else{'EVR'}}
  [IO.File]::WriteAllText("$versionDir\installation.json",($instance | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
  $ownedApps=@(Get-ChildItem -LiteralPath $versionDir -Recurse -File | ForEach-Object {$_.FullName})
  Assert-Closed $PotPlayerPath $InstallRoot
  if($collector -and $registryBackend -and ([IO.File]::Exists($playerIni) -or !(Test-RegisteredPlayer "$PotPlayerPath\PotPlayerMini64.exe"))){throw (Get-SetupText '[Profile] 安装期间配置来源已改变。')}
+ if($collector){
+  $rechecked=Get-PlayerBuild $PotPlayerPath
+  if($rechecked.Exe -ne $build.Exe -or $rechecked.Dll -ne $build.Dll){throw '[Version] Player changed during installation'}
+ }
  if($beauty){Assert-StudioPlayer $PotPlayerPath}
  $current=Read-Activation $paths
  foreach($key in $paths.Keys){
@@ -213,6 +216,8 @@ try{
  $record=@{Product=$activeProduct;Components=$selection;Player=$PotPlayerPath;ActiveDirectory=$versionDir;StudioHashes=$studioHashes;Rollback=$rollback;Version=$manifest.Version;Edition=$edition;InstallRoot=$InstallRoot;DataRoot=$DataRoot;AppFiles=@($allApps|Select-Object -Unique);PluginFiles=$managedNames;Shortcut=$shortcutPath}
  if($collector){
   if($modern -and $beauty){$record.StudioRenderer='D3D11'}
+  $record.LauncherHash=$build.Exe
+  $record.LibraryHash=$build.Dll
   $record.Collector=$true
   $record.HadTerminator=$hadTerminator
   if($registryBackend){
@@ -230,8 +235,14 @@ try{
   else{$null=Remove-CollectorOverride (Read-PlayerIni $playerIni) $ax $hadTerminator}
  }
  [IO.File]::WriteAllText($ownership,($record|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+ if($ConfigureEnvironment -and $collector){
+  $backend=if($registryBackend){'Registry'}else{'INI'}
+  Invoke-SetupEnvironment -Player $PotPlayerPath -Data $DataRoot -Backend $backend -Studio $beauty -Legacy (!$modern)
+  Write-Output (Get-SetupText '已配置详细播放统计，请重启播放器。')
+ }else{
  Write-Output (Get-SetupText '已部署 PotTrace {0} {1} {2}。首次使用请在 PotPlayer → 选项 → 扩展功能 → 播放统计中勾选 PotTrace。' $activeProduct $($manifest.Version) $edition)
  if($collector){Write-Output (Get-SetupText '打开统计设置，勾选“启用播放统计”；选择“详细”保存播放片段。')}
+ }
  Write-Output (Get-SetupText '统计窗口入口：{0}' $shortcutPath)
  Write-Output (Get-SetupText '是否正在统计以窗口中的连接状态为准；复制成功不代表扩展已启用。')
 }catch{
