@@ -138,7 +138,7 @@ public sealed partial class PrivacyWindow
     public static void Setup(Window owner, App app)
     {
         if (app.Privacy != null || owner.Content is not UIElement original || original is Grid { Tag: CredentialForm }) return;
-        var form = new CredentialForm();
+        var form = new CredentialForm(new PrivacyShortcuts());
         var formHost = new Grid { Tag = form, Margin = new Thickness(17) };
         owner.Content = formHost;
         Shield(owner, true);
@@ -190,7 +190,7 @@ public sealed partial class PrivacyWindow
     {
         editor = true;
         Shield(this, true);
-        var form = new CredentialForm();
+        var form = new CredentialForm(service.Shortcuts);
         void Cancel()
         {
             editor = false;
@@ -206,7 +206,7 @@ public sealed partial class PrivacyWindow
         clearAuth = form.Clear;
     }
 
-    private sealed class CredentialForm
+    private sealed class CredentialForm(PrivacyShortcuts shortcuts)
     {
         private string password = "", credential = "", code = "";
         private bool ended;
@@ -261,7 +261,7 @@ public sealed partial class PrivacyWindow
                 show(Stack(Steps(1), Heading(reset ? "重设密码和恢复码" : "保护观看历史"),
                     reset ? Stack(Note(recovery ? "当前离线恢复码" : "当前密码"), current) : null,
                     Note("新密码需为 15 至 128 个字符。"), first, Note("确认密码"), confirm, error,
-                    Note("请记住在统计主窗口按 Ctrl + Shift + U 进入。"),
+                    Note(L.F($"请记住在统计主窗口按 {Services.HotkeyManager.Format(shortcuts.Entry)} 进入。")),
                     Bar(new Border(), Command("取消", cancel), next)), reset ? current : first);
             }
 
@@ -330,7 +330,7 @@ public sealed partial class PrivacyWindow
                 show(Stack(Steps(3), Heading(reset ? "确认重设" : "确认并启用"),
                     Hint(L.T(reset ? "旧恢复码将失效。旧备份仍需备份时的凭据。"
                         : "本安装已有观看历史将迁入加密存储，默认全部隐藏。旧明文文件、备份与系统副本仍可能被读取。")),
-                    Note("完成后返回普通列表。请按 Ctrl + Shift + U 并使用新密码进入。"),
+                    Note(L.F($"完成后返回普通列表。请按 {Services.HotkeyManager.Format(shortcuts.Entry)} 并使用新密码进入。")),
                     verified, error, Bar(previous, Command("取消", cancel), submit)), verified);
             }
             First();

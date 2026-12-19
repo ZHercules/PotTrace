@@ -1,5 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
+using System.Windows.Input;
+using PotTrace.Storage;
+using Shortcut=PotTrace.Storage.Shortcut;
+using KeyEventArgs=System.Windows.Input.KeyEventArgs;
 namespace PotTrace.App.Services;
 public sealed class HotkeyManager:IDisposable
 {
@@ -10,21 +14,86 @@ public sealed class HotkeyManager:IDisposable
     {
         this.show=show;source=new HwndSource(new HwndSourceParameters("PotTrace Hotkey"){ParentWindow=new IntPtr(-3),WindowStyle=0,Width=0,Height=0});source.AddHook(Hook);
     }
-    public bool Register(int modifiers,int key)
-    {UnregisterHotKey(source.Handle,1);Registered=!Reserved(modifiers,key)&&RegisterHotKey(source.Handle,1,(uint)modifiers|0x4000,(uint)key);return Registered;}
-    private static bool Reserved(int modifiers,int key)=>modifiers==6 && key is 0x55 or 0x4c or 0x50;
-    private IntPtr Hook(IntPtr hwnd,int msg,IntPtr w,IntPtr l,ref bool handled)
-    {if(msg==0x0312&&w==new IntPtr(1)){handled=true;show();}return IntPtr.Zero;}
-    public void Dispose(){UnregisterHotKey(source.Handle,1);source.Dispose();}
-    public static (int Modifiers,int Key) Parse(string text)
+    private int id=1;
+    private Shortcut current;
+
+    public bool Register(int modifiers,int key,PrivacyShortcuts? privacy=null)
     {
-        var parts=text.Split('+',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);int modifiers=0;
-        foreach(var part in parts.SkipLast(1))modifiers|=part.ToUpperInvariant() switch {"CTRL"=>2,"ALT"=>1,"SHIFT"=>4,"WIN"=>8,_=>throw new ArgumentException(L.T("快捷键修饰键支持 Ctrl、Alt、Shift、Win。"))};
-        if(parts.Length<2||modifiers==0||!Enum.TryParse<System.Windows.Forms.Keys>(parts[^1],true,out var key)||!((int)key is >=0x41 and <=0x5A or >=0x70 and <=0x7B))throw new ArgumentException(L.T("例如 Ctrl+Alt+H；主键支持 A–Z 或 F1–F12。须包含修饰键。"));
-        if(Reserved(modifiers,(int)key))throw new ArgumentException(L.T("该快捷键不可用，请换一个。"));
-        return (modifiers,(int)key);
+        var value=new Shortcut(modifiers,key);
+        if(!value.Valid() || (privacy ?? new()).Contains(value))return false;
+        if(Registered && current==value)return true;
+        // Acquire the replacement before releasing the old shortcut.
+        int next=id==1 ? 2 : 1;
+        if(!RegisterHotKey(source.Handle,next,(uint)modifiers|0x4000,(uint)key))return false;
+        if(Registered)UnregisterHotKey(source.Handle,id);
+        id=next;
+        current=value;
+        return Registered=true;
     }
-    public static string Format(int modifiers,int key)=>string.Join('+',new[]{(modifiers&2)!=0?"Ctrl":null,(modifiers&1)!=0?"Alt":null,(modifiers&4)!=0?"Shift":null,(modifiers&8)!=0?"Win":null,((System.Windows.Forms.Keys)key).ToString()}.Where(x=>x is not null));
+
+    private IntPtr Hook(IntPtr hwnd,int msg,IntPtr w,IntPtr l,ref bool handled)
+    {
+        if(msg==0x0312 && Registered && w==id){handled=true;show();}
+        return IntPtr.Zero;
+    }
+
+    public void Dispose()
+    {
+        if(Registered)UnregisterHotKey(source.Handle,id);
+        source.Dispose();
+    }
+
+    public static (int Modifiers,int Key) Parse(string text,PrivacyShortcuts? privacy=null)
+    {
+        var binding=ParseChord(text);
+        if((privacy ?? new()).Contains(binding))throw new ArgumentException(L.T("该快捷键不可用，请换一个。"));
+        return (binding.Modifiers,binding.Key);
+    }
+
+    public static Shortcut ParseChord(string text)
+    {
+        var parts=text.ToUpperInvariant().Split('+',StringSplitOptions.TrimEntries);
+        int modifiers=0;
+        foreach(var part in parts.SkipLast(1))
+        {
+            int bit=part switch { "CTRL"=>2, "ALT"=>1, "SHIFT"=>4, "WIN"=>8, _=>0 };
+            if(bit==0 || (modifiers&bit)!=0)throw new ArgumentException();
+            modifiers|=bit;
+        }
+        string main=parts[^1];
+        int key=main switch
+        {
+            [char c] when char.IsAsciiLetterOrDigit(c) => c,
+            _ when main.StartsWith('F') && int.TryParse(main.AsSpan(1),out int n) &&
+                n is >=1 and <=11 && main=="F"+n => 0x6f+n,
+            _ => 0
+        };
+        var result=new Shortcut(modifiers,key);
+        if(!result.Valid())throw new ArgumentException();
+        return result;
+    }
+
+    public static int VirtualKey(KeyEventArgs e) => KeyInterop.VirtualKeyFromKey(e.Key==Key.System?e.SystemKey:e.Key);
+    public static bool Matches(KeyEventArgs e,Shortcut value) =>
+        VirtualKey(e)==value.Key && (int)Keyboard.Modifiers==value.Modifiers;
+
+    public static bool Available(PrivacyShortcuts keys,PrivacyShortcuts prior)
+    {
+        foreach(var key in new[]{keys.Entry,keys.Lock,keys.Conceal})
+        {
+            if(prior.Contains(key))continue;
+            if(!RegisterHotKey(0,0x5043,(uint)key.Modifiers|0x4000,(uint)key.Key))return false;
+            UnregisterHotKey(0,0x5043);
+        }
+        return true;
+    }
+
+    public static string Format(Shortcut chord) => Format(chord.Modifiers,chord.Key);
+    public static string Format(int modifiers,int key)=>string.Join('+',new[]{
+        (modifiers&2)!=0?"Ctrl":null,(modifiers&1)!=0?"Alt":null,(modifiers&4)!=0?"Shift":null,
+        (modifiers&8)!=0?"Win":null,key is >=0x30 and <=0x39 ? ((char)key).ToString() : ((System.Windows.Forms.Keys)key).ToString()
+    }.Where(x=>x is not null));
+
     [DllImport("user32.dll",SetLastError=true)] private static extern bool RegisterHotKey(IntPtr hwnd,int id,uint modifiers,uint key);
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd,int id);
 }

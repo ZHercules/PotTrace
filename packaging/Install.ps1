@@ -8,7 +8,8 @@
  [switch]$DownloadModels,
  [switch]$QuickShortcut,
  [switch]$ConfigureEnvironment,
- [switch]$Validate23172
+ [switch]$Validate23172,
+ [string]$ShortcutHotkey
 )
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\Language.ps1"
@@ -121,18 +122,19 @@ if($collector){
 foreach($name in $managedNames){
  if((Test-Path -LiteralPath (Join-Path $pluginDir $name)) -and ($previous.PluginFiles -notcontains $name)){throw (Get-SetupText '发现未登记文件：{0}' $name)}
 }
-$menuLink=Join-Path ([Environment]::GetFolderPath('Programs')) 'PotTrace 播放统计.lnk'
-$withMenu=$QuickShortcut -or ($previous -and $previous.MenuShortcut)
-if($withMenu -and (Test-Path -LiteralPath $menuLink)){
- $menuTarget=(New-Object -ComObject WScript.Shell).CreateShortcut($menuLink).TargetPath
- if(-not $previous -or $previous.MenuShortcut -ne $menuLink -or $previous.AppFiles -notcontains $menuTarget){throw (Get-SetupText '开始菜单已有同名快捷方式，请先检查：{0}' $menuLink)}
-}
+$withMenu=$QuickShortcut -or $PSBoundParameters.ContainsKey('ShortcutHotkey') -or ($previous -and $previous.MenuShortcut)
 $versionDir=[IO.Path]::GetFullPath((Join-Path $InstallRoot ('versions\'+$manifest.Version+'-'+[Guid]::NewGuid().ToString('N'))))
 if(-not $versionDir.StartsWith($InstallRoot+'\versions\',[StringComparison]::OrdinalIgnoreCase)){throw (Get-SetupText '程序目录校验失败。')}
 $paths=Get-ActivationPaths $PotPlayerPath $InstallRoot ($beauty -or $wasBeauty) $withMenu
 if(!$collector){$paths.Remove('PotTrace.Collector.ax');$paths.Remove('pottrace-collector.ini')}
 if($wasBeauty -and (Get-StudioLog $PotPlayerPath)){$paths['ReShade.log']="$PotPlayerPath\ReShade.log"}
 $before=Read-Activation $paths
+if($withMenu){
+ $menuLink=$paths['menu.lnk']
+ $menu=Get-PotMenuShortcut $previous
+ $menuHotkey=if($PSBoundParameters.ContainsKey('ShortcutHotkey')){ConvertTo-ShortcutHotkey $ShortcutHotkey}
+             else{Get-PotMenuHotkey $previous $menu}
+}
 $shortcutPath=$paths['app.lnk']
 if(!$previous -and $before['app.lnk']){throw (Get-SetupText '已有同名统计快捷方式，已保留。')}
 $changed=$false
@@ -210,8 +212,7 @@ try{
   $menu.TargetPath=$exe
   $menu.Arguments=$link.Arguments
   $menu.WorkingDirectory=$versionDir
-  $menu.Hotkey='CTRL+ALT+SHIFT+H'
-  $menu.Save()
+  Save-SetupShortcut $menu $menuHotkey
  }
  $allApps=@($ownedApps);if($previous){$allApps+=@($previous.AppFiles)}
  $record=@{Product=$activeProduct;Components=$selection;Player=$PotPlayerPath;ActiveDirectory=$versionDir;StudioHashes=$studioHashes;Rollback=$rollback;Version=$manifest.Version;Edition=$edition;InstallRoot=$InstallRoot;DataRoot=$DataRoot;AppFiles=@($allApps|Select-Object -Unique);PluginFiles=$managedNames;Shortcut=$shortcutPath}
@@ -226,7 +227,7 @@ try{
    if(-not $previous.Collector){New-RegistryCollectorList $playerProfileKey $ax;$registryChanged=$true}
   }elseif($iniBefore -cne $iniAfter){Save-PlayerIni $playerIni $iniBefore $iniAfter;$iniChanged=$true}
  }
- if($withMenu){$record.MenuShortcut=$menuLink}
+ if($withMenu){$record.MenuShortcut=$menuLink;$record.ShortcutHotkey=$menuHotkey}
  if($collector -and $edition -ne 'Legacy'){
   $record.ConfigHashes=@{}
   foreach($name in 'pottrace-bridge.ini','pottrace-collector.ini'){$record.ConfigHashes[$name]=(Get-FileHash -LiteralPath "$pluginDir\$name").Hash}
@@ -245,6 +246,10 @@ try{
  if($collector){Write-Output (Get-SetupText '打开统计设置，勾选“启用播放统计”；选择“详细”保存播放片段。')}
  }
  Write-Output (Get-SetupText '统计窗口入口：{0}' $shortcutPath)
+ if($withMenu){
+  if($menuHotkey){Write-Output (Get-SetupText '按 {0} 或在开始菜单选择「PotTrace 播放统计」打开窗口。' $menuHotkey)}
+  else{Write-Output (Get-SetupText '在开始菜单选择「PotTrace 播放统计」打开窗口。')}
+ }
  Write-Output (Get-SetupText '是否正在统计以窗口中的连接状态为准；复制成功不代表扩展已启用。')
 }catch{
  $originalError=$_

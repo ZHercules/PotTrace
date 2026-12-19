@@ -86,6 +86,19 @@ $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 
 mpv samples local video at roughly 100 ms intervals. It excludes URLs, UNC paths, images and audio-only files.
 
+### Customize shortcuts
+
+In current source builds, type a new combination and save it. To undo your changes, restore defaults and save again.
+
+| Action | Default | Where to change it |
+| --- | --- | --- |
+| Open playback statistics | `Ctrl+Alt+H` for PotPlayer or `Ctrl+Alt+P` for mpv | Statistics settings |
+| Start statistics while the app is closed | `Ctrl+Alt+Shift+H` for PotPlayer or `Ctrl+Alt+Shift+P` for mpv | Component manager, Start menu hotkey |
+| Show the panel, toggle effects, hold to compare | `Ctrl+Alt+M`, `Ctrl+Alt+B`, `Ctrl+Alt+O` | Studio shortcuts in the panel |
+| Undo, redo | `Ctrl+Z`, `Ctrl+Y` | Studio shortcuts, active in the panel only |
+
+Combine Ctrl, Alt, Shift or Win with a letter, digit or F1–F11. Start menu hotkeys need at least two modifiers from Ctrl, Alt and Shift. Choose **Save hotkey only** to update an existing link. Clearing its hotkey keeps the link. The mpv link is optional. If another app or Windows has claimed the combination, choose a different one.
+
 ### Upgrading an existing mpv copy
 
 Back up the database from the File menu. Exit the player, tray app and panel before changing components.

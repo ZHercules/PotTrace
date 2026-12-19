@@ -190,6 +190,25 @@ public sealed partial class PrivacyVault
     public void Drain(VaultOwner owner,Action<byte[]> import) =>
         DrainCore(owner,(bytes,_,_)=>{ import(bytes); return true; });
 
+    // Owner-only verification of the pending observations, including those
+    // too short to become history. Never advance the archive cursor.
+    public (int Count, DateTimeOffset? Latest) PendingObservations(VaultOwner owner)
+    {
+        RequireOwner(owner);
+        int count=0;
+        DateTimeOffset? latest=null;
+        Inbox.Read(state,owner,(bytes,_)=>
+        {
+            using var batch=JsonDocument.Parse(bytes);
+            var observation=batch.RootElement.GetProperty(nameof(SealedUpdate.LastObservation));
+            if(observation.ValueKind==JsonValueKind.Null)return;
+            var at=observation.GetDateTimeOffset();
+            if(latest==null || at>latest)latest=at;
+            count++;
+        });
+        return (count,latest);
+    }
+
     internal void Drain(VaultOwner owner,PrivacyArchive archive)
     {
         // Stream verified observations into bounded transactions. The database

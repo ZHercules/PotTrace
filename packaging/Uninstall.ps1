@@ -37,7 +37,7 @@ foreach($name in $record.PluginFiles){if($allowed -notcontains $name){throw (Get
 foreach($path in $record.AppFiles){$resolved=[IO.Path]::GetFullPath($path);if(-not $resolved.StartsWith($root+'\versions\',[StringComparison]::OrdinalIgnoreCase)){throw (Get-SetupText '安装登记中的程序路径超出自有目录。')};$targets+=$resolved}
 $shortcut=Join-Path $root '播放统计.lnk';if($record.Shortcut -ne $shortcut){throw (Get-SetupText '快捷方式路径校验失败。')};$targets+=$shortcut
 if($record.MenuShortcut){
- $menuLink=Join-Path ([Environment]::GetFolderPath('Programs')) 'PotTrace 播放统计.lnk'
+ $menuLink=Get-PotMenuPath
  if($record.MenuShortcut -ne $menuLink){throw (Get-SetupText '开始菜单快捷方式路径校验失败。')}
  if(Test-Path -LiteralPath $menuLink){
   $menuTarget=(New-Object -ComObject WScript.Shell).CreateShortcut($menuLink).TargetPath

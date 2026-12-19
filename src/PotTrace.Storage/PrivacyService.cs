@@ -55,6 +55,7 @@ public sealed partial class PrivacyService
     }
 
     public bool MouseEntry => policy.Options.MouseEntry;
+    public PrivacyShortcuts Shortcuts => policy.Options.Shortcuts;
     public TimeSpan RetryAfter => vault?.RetryAfter ?? TimeSpan.Zero;
     public bool Paused => policy.Paused || guestPaused || Concealed;
     public bool CaptureStopped => policy.Stopped || guestPaused || captureRevision < 0 || Concealed;

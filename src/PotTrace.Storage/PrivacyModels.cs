@@ -35,8 +35,29 @@ public sealed record PublishRule(string Directory, string Alias, VisibleFields F
         return first<=last ? first<=day && day<=last : day>=first || day<=last;
     }
 }
+// Windows virtual-key and modifier values. Stored in the owner's signed
+// preferences so the locked app can use them without exposing them in settings.json.
+public readonly record struct Shortcut(int Modifiers, int Key)
+{
+    public bool Valid() => Modifiers is >=1 and <=15 &&
+        Key is >=0x30 and <=0x39 or >=0x41 and <=0x5a or >=0x70 and <=0x7a &&
+        (Modifiers,Key) is not ((1,0x73) or (8,'L'));
+}
+
+public sealed record PrivacyShortcuts
+{
+    public Shortcut Entry { get; init; } = new(6, 'U');
+    public Shortcut Lock { get; init; } = new(6, 'L');
+    public Shortcut Conceal { get; init; } = new(6, 'P');
+    public bool Contains(Shortcut key) => key==Entry || key==Lock || key==Conceal;
+    public bool ValidWith(Shortcut? show=null) =>
+        Entry.Valid() && Lock.Valid() && Conceal.Valid() &&
+        Entry!=Lock && Entry!=Conceal && Lock!=Conceal && (show==null || !Contains(show.Value));
+}
+
 public sealed record PrivacySettings
 {
+    public PrivacyShortcuts Shortcuts { get; init; } = new();
     public VisibleFields FieldLimit { get; init; } = VisibleFields.Summary | VisibleFields.Details;
     public bool Active { get; init; }
     public bool Record { get; init; }

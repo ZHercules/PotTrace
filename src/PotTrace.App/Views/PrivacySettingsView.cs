@@ -1,6 +1,7 @@
 namespace PotTrace.App.Views;
 
 using PotTrace.Storage;
+using PotTrace.App.Services;
 using PotTrace.Core;
 using System.Windows;
 using System.Windows.Controls;
@@ -17,9 +18,10 @@ public sealed partial class PrivacyWindow
         internal Guid? Target;
         internal bool Existing;
         internal HashSet<Guid> AddedByScope = [];
+        internal string[]? KeyText;
 
         internal bool HasChanges(PrivacySettings saved) =>
-            Selection.Dirty || !Options.Directories.SequenceEqual(saved.Directories) ||
+            Selection.Dirty || KeyText!=null || !Options.Directories.SequenceEqual(saved.Directories) ||
             !Options.Rules.SequenceEqual(saved.Rules) ||
             (Options with { Directories = saved.Directories, Rules = saved.Rules }) != saved;
     }
@@ -92,8 +94,9 @@ public sealed partial class PrivacyWindow
                 1 => draft.Options with { FieldLimit = update.FieldLimit },
                 2 => draft.Options with { Directories = update.Directories },
                 3 => draft.Options with { Rules = update.Rules },
-                _ => draft.Options with { MouseEntry = update.MouseEntry, IdleMinutes = update.IdleMinutes }
+                _ => draft.Options with { MouseEntry = update.MouseEntry, IdleMinutes = update.IdleMinutes, Shortcuts=update.Shortcuts }
             };
+            if(tab==4)draft.KeyText=null;
             ReloadOwner(() =>
             {
                 if (!draft.Selection.Dirty) draft.Selection = new(history, settings.Hidden, settings.FieldLimit);
@@ -210,6 +213,45 @@ public sealed partial class PrivacyWindow
 
     private UIElement SecurityOptions(Edits draft)
     {
+        static string[] Labels(PrivacyShortcuts keys) =>
+            [HotkeyManager.Format(keys.Entry),HotkeyManager.Format(keys.Lock),HotkeyManager.Format(keys.Conceal)];
+        var labels=Labels(draft.Options.Shortcuts);
+        var text=draft.KeyText ?? labels;
+        var entryKey=Input("进入本人视图",text[0],178);
+        var lockKey=Input("立即上锁所有统计窗口",text[1],178);
+        var stopKey=Input("隐藏历史、暂停统计并上锁",text[2],178);
+        var fields=new[]{entryKey,lockKey,stopKey};
+        foreach(var field in fields)field.TextChanged+=(_,_)=>
+        {
+            var all=fields.Select(f=>f.Text).ToArray();
+            draft.KeyText=all.SequenceEqual(labels) ? null : all;
+        };
+        void ResetKeys()
+        {
+            var defaults=Labels(new());
+            for(int i=0;i<fields.Length;i++)fields[i].Text=defaults[i];
+        }
+        void Save()
+        {
+            try
+            {
+                var keys=new PrivacyShortcuts
+                {
+                    Entry=HotkeyManager.ParseChord(entryKey.Text),
+                    Lock=HotkeyManager.ParseChord(lockKey.Text),
+                    Conceal=HotkeyManager.ParseChord(stopKey.Text)
+                };
+                if(!keys.ValidWith(new(app.Settings.HotKeyModifiers,app.Settings.HotKey)) ||
+                    !HotkeyManager.Available(keys,service.Shortcuts))
+                {
+                    Notify("快捷键重复或已被占用，请换一个组合。");
+                    return;
+                }
+                SaveOptions(settings with { IdleMinutes=draft.Options.IdleMinutes,
+                    MouseEntry=draft.Options.MouseEntry, Shortcuts=keys },4);
+            }
+            catch(ArgumentException) { Notify("请用 Ctrl、Alt、Shift 或 Win 搭配 A–Z、0–9 或 F1–F11，例如 Ctrl+Alt+M。"); }
+        }
         int[] delays = [1, 5, 15, 30];
         var idle = Options("闲置后上锁", Array.IndexOf(delays, draft.Options.IdleMinutes),
             delays.Select(v => L.F($"{v} 分钟")).ToArray());
@@ -225,13 +267,14 @@ public sealed partial class PrivacyWindow
             Gap(Heading("本人入口"), 12),
             Check("长按 PotTrace 字样 3 秒后松开", draft.Options.MouseEntry,
                 value => draft.Options = draft.Options with { MouseEntry = value }),
-            Bar(Text(L.T("进入本人视图")), Accent("Ctrl + Shift + U")),
-            Bar(Text(L.T("立即上锁所有统计窗口")), Accent("Ctrl + Shift + L")),
-            Bar(Text(L.T("隐藏历史、暂停统计并上锁")), Accent("Ctrl + Shift + P")),
+            Gap(Bar(Heading("窗口快捷键"),Link("恢复默认快捷键",ResetKeys)),13),
+            Note("输入组合键名称，例如 Ctrl+Shift+P。每项需使用不同组合。"),
+            Bar(Text(L.T("进入本人视图")), entryKey),
+            Bar(Text(L.T("立即上锁所有统计窗口")), lockKey),
+            Bar(Text(L.T("隐藏历史、暂停统计并上锁")), stopKey),
             Note("仅在统计窗口内生效。重新验证后，在「更多」中解除遮蔽。")),
             "密码与上锁", "仅解锁发起验证的统计窗口。",
-            Bar(Note("固定键盘入口始终保留。"), Command("保存设置", () => SaveOptions(settings with
-            { IdleMinutes = draft.Options.IdleMinutes, MouseEntry = draft.Options.MouseEntry }, 4), true)));
+            Bar(Note("请记住本人入口的组合键。"), Command("保存设置",Save,true)));
     }
 
     private void More()

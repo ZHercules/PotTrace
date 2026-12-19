@@ -1,9 +1,10 @@
 ﻿param(
- [Parameter(Mandatory=$true)][ValidateSet('RestoreEnvironment','Install','Uninstall','Manage','Rollback','Diagnose')][string]$Action,
+ [Parameter(Mandatory=$true)][ValidateSet('RestoreEnvironment','Install','Uninstall','Manage','Rollback','Diagnose','Shortcut')][string]$Action,
  [Parameter(Position=0)][AllowEmptyString()][string]$PotPlayerPath,
  [ValidateSet('zh-CN','en-US','auto')][string]$Language='zh-CN',
  [switch]$ConfigureEnvironment,
- [string]$ReportPath
+ [string]$ReportPath,
+ [string]$ShortcutHotkey
 )
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\Language.ps1"
@@ -27,6 +28,12 @@ function Select-PlayerDirectory {
 if($interactive){$PotPlayerPath=Select-PlayerDirectory;if(!$PotPlayerPath){return}}
 $PotPlayerPath=[IO.Path]::GetFullPath($PotPlayerPath).TrimEnd('\')
 . "$PSScriptRoot\Components.ps1"
+if($Action -eq 'Shortcut'){
+ if(!$PSBoundParameters.ContainsKey('ShortcutHotkey')){throw (Get-SetupText '请用 -ShortcutHotkey 指定启动热键、None 或 Default。')}
+ $null=Set-PotMenuHotkey $PotPlayerPath $ShortcutHotkey
+ Write-Output (Get-SetupText '已保存启动热键，其他设置未变。')
+ return
+}
 . "$PSScriptRoot\CollectorConfig.ps1"
 $manage=$Action -eq 'Manage' -or ($interactive -and $Action -eq 'Install')
 if($manage -or $Action -eq 'Diagnose'){
@@ -46,6 +53,7 @@ if($manage -or $Action -eq 'Diagnose'){
 $failure=$null
 do{
  $options=@{}
+ if($PSBoundParameters.ContainsKey('ShortcutHotkey')){$options.ShortcutHotkey=$ShortcutHotkey}
  if($ConfigureEnvironment -and !$manage){$options.ConfigureEnvironment=$true}
  if($Action -eq 'RestoreEnvironment'){
   $state=Get-Content -LiteralPath "$PotPlayerPath\Extension\Playback\Statistics\pottrace-install.json" -Encoding UTF8 -Raw | ConvertFrom-Json
@@ -60,7 +68,7 @@ do{
    Assert-NoRedirect $record
    if(Test-Path -LiteralPath $record){$state=Get-Content -LiteralPath $record -Raw -Encoding UTF8 | ConvertFrom-Json}
   }catch{$state=$null} # Manager reports the invalid record and disables installation.
-  $options=Show-ComponentManager $PotPlayerPath $manifest $state $failure
+  $options=Show-ComponentManager $PotPlayerPath $manifest $state $failure @options
   if(!$options){return}
   if($options.Action -eq 'Reselect'){
    $newTarget=Select-PlayerDirectory
@@ -73,7 +81,6 @@ do{
  try{
   if($Action -eq 'Install'){
    & "$PSScriptRoot\Install.ps1" -PotPlayerPath $PotPlayerPath -QuickShortcut @options
-   Write-Output (Get-SetupText '按 Ctrl+Alt+Shift+H 或在开始菜单选择「PotTrace 播放统计」打开窗口。')
   }elseif($Action -eq 'Rollback'){
    & "$PSScriptRoot\Rollback.ps1" -PotPlayerPath $PotPlayerPath
   }else{

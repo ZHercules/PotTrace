@@ -151,7 +151,10 @@ public sealed partial class PrivacyWindow
         {
             try
             {
-                var key = HotkeyManager.Parse(shortcut.Text);
+                var key = HotkeyManager.Parse(shortcut.Text,app.Privacy?.Shortcuts);
+                if((key.Modifiers,key.Key)!=(app.Settings.HotKeyModifiers,app.Settings.HotKey) &&
+                    ReadProduct()?.Components?.Contains("Beauty")==true && app.StudioUses(new(key.Modifiers,key.Key)))
+                    throw new ArgumentException();
                 await app.SaveSettingsAsync(app.Settings with
                 {
                     Theme = theme.SelectedIndex == 1 ? "Light" : "Dark",
@@ -168,6 +171,8 @@ public sealed partial class PrivacyWindow
         return Stack(Bar(Text(L.T("统计设置"), 20, strong: true), Link("×", close)),
             Gap(Heading("外观与快捷键"), 11), Note("主题和打开统计窗口的快捷键"),
             Gap(Bar(Text(L.T("界面主题")), theme), 13), Gap(Bar(Text(L.T("打开播放统计")), shortcut), 12),
+            Bar(Note("使用修饰键搭配字母、数字或 F1–F11。"),
+                Link("恢复默认快捷键",()=>shortcut.Text=app.IsMpv ? "Ctrl+Alt+P" : "Ctrl+Alt+H")),
             Gap(Bar(Stack(Heading("观看记录"), Note("查找影片、调整排序和列表显示。")), manager), 20, 24),
             Bar(message, Command("完成", Save, true)));
     }

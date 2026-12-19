@@ -33,7 +33,8 @@ try
     foreach (var mode in args.Skip(1))
     {
         bool studio=mode is "beauty" or "original" or "originalFolder";
-        bool conceal=mode is "conceal" or "concealEarly" or "concealPaused" or "concealDual";
+        bool load=mode is "concealLoad" or "concealBusy" or "concealFour" or "concealCustom";
+        bool conceal=load || mode is "conceal" or "concealEarly" or "concealPaused" or "concealDual" or "concealLate";
         Require(studio || conceal || mode is "locked" or "approve" or "disabled" or "folder" or "deny" or "outside" or "mixed" or "resume" or "soak" or "cycles" or "delayed" or "timeout","Unknown scenario");
         bool active=mode is not ("folder" or "deny" or "outside" or "mixed" or "originalFolder");
         bool recorded=mode is not ("deny" or "disabled" or "concealEarly");
@@ -48,6 +49,7 @@ try
         using (var owner=service.Unlock(password))
             owner.Save(owner.Settings with {
                 Active=active,Record=mode!="disabled",Hidden=mode=="locked",Original=mode=="original",
+                Shortcuts=mode=="concealCustom" ? new() { Conceal=new(6,0x78) } : new(),
                 Rules=conceal || mode is "approve" or "resume" or "timeout" ? [new(fixture,"Allowed",VisibleFields.Count,IncludePrivacy:true)] : [],
                 Directories=active ? [] : [new(folder,Record:mode is "folder" or "originalFolder",Lock:true,Original:mode=="originalFolder")]
             });
@@ -62,7 +64,7 @@ try
         service.PrepareNextCapture();
         var parent=mode is "folder" or "deny" or "originalFolder" ? folder : fixture;
         string media=Path.Combine(parent,mode+"_"+Guid.NewGuid().ToString("N")+".mp4");
-        File.Copy(Path.Combine(fixture,mode=="soak"?"long.mp4":mode=="concealDual"?"dual.mp4":studio?"studio.mp4":"a.mp4"),media);
+        File.Copy(Path.Combine(fixture,mode=="soak"?"long.mp4":load?"load.mp4":mode=="concealDual"?"dual.mp4":studio?"studio.mp4":"a.mp4"),media);
         if (mode=="mixed") File.Copy(media,Path.Combine(folder,Path.GetFileName(media)));
         long duration=await PlayAndWait(fixture,media,mode,writer);
         string? next=null;
@@ -96,11 +98,23 @@ try
             Require(guest.Count==1 && guest[0] is {Name:"Allowed",Count:1,PlayedMs:null,Last:null,Details:null},
                 "Locked publication failed or exceeded its field limit");
         else Require(guest.Count==0,"Unauthorized guest record");
+        DateTimeOffset key=default;
+        double? latest=null;
+        if (conceal)
+        {
+            key = DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(File.ReadAllText(Path.Combine(fixture,"key-ms.txt"))));
+            var vault=PrivacyVault.Open(root);
+            using var owner=vault.Unlock(password);
+            var audit=vault.PendingObservations(owner);
+            Require(audit.Count>0 && audit.Latest.HasValue,"No observations to check");
+            latest=(audit.Latest-key)?.TotalMilliseconds;
+            Console.WriteLine($"  pending samples={audit.Count} latest-minus-key={latest:F1} ms");
+        }
         var watch=Stopwatch.StartNew();
         using var check=service.Unlock(password);
         watch.Stop();
         var history=check.History();
-        int expectedRows = mode=="concealDual" ? 2 : recorded ? 1 : 0;
+        int expectedRows = load ? (mode=="concealFour" ? 4 : 2) : mode=="concealDual" ? 2 : recorded ? 1 : 0;
         count+=expectedRows;
         Require(history.Count==count,"Unexpected number of private sessions");
         Require(check.Settings.Active==active && check.Settings.Record==(mode!="disabled"),"Lost protected settings");
@@ -108,6 +122,7 @@ try
         {
             Require(check.Current().Count==0 && service.CaptureStopped && check.PreviewAfterResume().Count==0,
                 "An unfinished session was resumed or shared");
+            Require(service.Shortcuts.Conceal.Key==(mode=="concealCustom" ? 0x78 : 'P'),"Lost concealment binding");
             var captured = history.Where(x => x.Session.SourcePath==media).ToArray();
             Require(captured.Length==expectedRows && captured.Select(x=>x.Session.InstanceId).Distinct().Count()==expectedRows,
                 "Wrong number of players recorded");
@@ -115,7 +130,6 @@ try
             {
                 var session = row.Session;
                 var details = check.Details(session.SessionId);
-                var key = DateTimeOffset.FromUnixTimeMilliseconds(long.Parse(File.ReadAllText(Path.Combine(fixture,"key-ms.txt"))));
                 var lag = (session.EndedUtc!.Value-key).TotalMilliseconds;
                 Console.WriteLine($"  end-minus-key={lag:F1} ms played={session.PlayedMs} ms segments={details.Segments.Length}");
                 Require(row.Grant==null && !row.Automatic && session.IsValid && session.EndReason=="Disconnected" &&
@@ -124,6 +138,7 @@ try
                     details.Segments.All(x=>x.EndedUtc<=key) && details.Timeline.All(x=>x.AtUtc<=key),
                     "Missing pre-key playback or private data beyond the key boundary");
             }
+            Require(latest<=0,"The encrypted inbox contained a post-key observation");
             Console.WriteLine($"{mode} PASS owner={count} guest={guest.Count} sealed={pending} bytes");
             continue;
         }

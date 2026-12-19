@@ -29,6 +29,44 @@ public sealed class PrivacyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ShortcutsSurviveRestartAndRejectUnusableCombinations()
+    {
+        var svc=await Create();
+        var shortcuts=new PrivacyShortcuts { Entry=new(3,0x51), Lock=new(6,0x36), Conceal=new(5,0x75) };
+        using (var owner=svc.Unlock(Password))
+        {
+            var input=owner.Settings with { Shortcuts=shortcuts, MouseEntry=false };
+            owner.Save(input);
+            Assert.Throws<ArgumentException>(()=>owner.Save(input with { Shortcuts=shortcuts with { Entry=shortcuts.Lock } }));
+            Assert.Throws<ArgumentException>(()=>owner.Save(input with { Shortcuts=shortcuts with { Lock=new(0,0x41) } }));
+        }
+        var reopened=PrivacyService.Open(root);
+        Assert.Equal(shortcuts,reopened.Shortcuts);
+        Assert.Equal(new PrivacyShortcuts(),System.Text.Json.JsonSerializer.Deserialize<PrivacySettings>("{}")!.Shortcuts);
+    }
+
+    [Fact]
+    public async Task PendingVerificationPreservesShortObservationsForNormalImport()
+    {
+        var svc=await Create();
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,2500);
+        svc.Conceal();
+        Observe(svc,epoch,11000);
+        var vault=PrivacyVault.Open(root);
+        using var owner=vault.Unlock(Password);
+        var pending=vault.PendingObservations(owner);
+        Assert.Equal(2,pending.Count);
+        Assert.Equal(DateTimeOffset.UnixEpoch.AddMilliseconds(2500),pending.Latest);
+        Assert.Equal(pending,vault.PendingObservations(owner));
+        owner.Dispose();
+        Assert.Throws<ObjectDisposedException>(()=>vault.PendingObservations(owner));
+        using var check=svc.Unlock(Password);
+        Assert.Empty(check.History());
+    }
+
+    [Fact]
     public void EarlierDirectoryRulesRemainEnabledAfterUpgrade()
     {
         var legacy=System.Text.Json.JsonSerializer.Deserialize<PublishRule>(
@@ -260,6 +298,7 @@ public sealed class PrivacyServiceTests : IDisposable
         Observe(svc,epoch,0);
         owner.Save(owner.Settings with { IdleMinutes=15 });
         owner.Save(owner.Settings with { MouseEntry=false });
+        owner.Save(owner.Settings with { Shortcuts=new() { Lock=new(6,0x4b) } });
         Assert.True(Assert.Single(owner.Current()).MayPublish);
         Observe(svc,epoch,11000);
         Observe(svc,epoch,12000,true);

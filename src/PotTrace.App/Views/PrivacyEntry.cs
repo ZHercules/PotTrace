@@ -1,6 +1,8 @@
 namespace PotTrace.App.Views;
 
 using Microsoft.Win32;
+using Shortcut=PotTrace.Storage.Shortcut;
+using PotTrace.App.Services;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -44,10 +46,13 @@ public sealed partial class PrivacyWindow
         private readonly Func<bool> enabled;
         private readonly Func<bool> useMouse;
         private readonly Action invoke;
+        private readonly Func<Shortcut> entry;
         private readonly PrivacyEntryGesture gesture = new();
 
-        internal EntryEvents(Window host, FrameworkElement badge, Func<bool> enabled, Func<bool> useMouse, Action invoke)
+        internal EntryEvents(Window host, FrameworkElement badge, Func<bool> enabled, Func<bool> useMouse, Action invoke,
+            Func<Shortcut>? entry = null)
         {
+            this.entry=entry ?? (()=>new(6,'U'));
             this.host = host;
             this.badge = badge;
             this.enabled = enabled;
@@ -79,14 +84,14 @@ public sealed partial class PrivacyWindow
         private void KeyPressed(object sender, KeyEventArgs e)
         {
             if (e.Key == Key.Escape) { Cancel(sender, e); return; }
-            if (e.Key != Key.U || Keyboard.Modifiers != (ModifierKeys.Control | ModifierKeys.Shift) || !CanUseKeyboard()) return;
+            if (!HotkeyManager.Matches(e,entry()) || !CanUseKeyboard()) return;
             if (!e.IsRepeat) gesture.ArmShortcut();
             e.Handled = true;
         }
 
         private void KeyReleased(object sender, KeyEventArgs e)
         {
-            if (e.Key != Key.U || !gesture.ReleaseShortcut() || !CanUseKeyboard()) return;
+            if (HotkeyManager.VirtualKey(e)!=entry().Key || !gesture.ReleaseShortcut() || !CanUseKeyboard()) return;
             e.Handled = true;
             invoke();
         }

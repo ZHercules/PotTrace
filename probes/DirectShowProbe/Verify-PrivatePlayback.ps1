@@ -7,7 +7,7 @@ param(
     [switch]$MatchRegisteredPlayer,
     [ValidateRange(0,10000)][int]$DelayConfirmationMs=0,
     [ValidateSet('Together','SkipFirst','BatchSecond')][string]$ConfirmationDelivery='Together',
-    [ValidateSet('locked','approve','disabled','folder','deny','outside','mixed','resume','soak','beauty','original','originalFolder','cycles','delayed','timeout','conceal','concealEarly','concealPaused','concealDual')]
+    [ValidateSet('locked','approve','disabled','folder','deny','outside','mixed','resume','soak','beauty','original','originalFolder','cycles','delayed','timeout','conceal','concealEarly','concealPaused','concealDual','concealLoad','concealBusy','concealFour','concealCustom','concealLate')]
     [string[]]$Scenario=@('locked','approve','disabled','folder','deny','outside')
 )
 $ErrorActionPreference='Stop'
@@ -61,7 +61,7 @@ try {
     $bridge="$player\Extension\Playback\Statistics\pottrace-bridge.ini"
     if ($Scenario -like 'conceal*') {
         $config = Join-Path (Split-Path $bridge) 'pottrace-collector.ini'
-        $trace = if ($Scenario -contains 'concealDual') { 'PerProcess' } else { '1' }
+        $trace = 'PerProcess'
         [IO.File]::AppendAllText($config, "`r`nDiagnostics=$trace`r`n", [Text.Encoding]::Unicode)
     }
     if($DelayConfirmationMs -or $ConfirmationDelivery -ne 'Together'){
@@ -114,6 +114,10 @@ void PlaybackResume(const string &in path) { if (!pendingOpen) Send("Resume",pat
     if($LASTEXITCODE){throw 'Install imageio-ffmpeg for the synthetic clip'}
     & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'color=c=blue:s=320x180:r=30:d=15' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\a.mp4"
     if($LASTEXITCODE){throw 'Clip generation failed'}
+    if ($Scenario -match '^conceal(Load|Busy|Four|Custom)$') {
+        & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'color=c=blue:s=320x180:r=30:d=40' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\load.mp4"
+        if($LASTEXITCODE){throw 'Load clip generation failed'}
+    }
     if ($Scenario -contains 'concealDual') {
         & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'color=c=blue:s=320x180:r=30:d=24' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\dual.mp4"
         if($LASTEXITCODE){throw 'Dual player clip generation failed'}

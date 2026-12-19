@@ -176,6 +176,74 @@ def check_mixed(base, plugin, proc, media, startup, env):
                 raise
 
 
+def start_pressure(host, players, startup, jobs):
+    """Confine the short CPU burst and the disposable processes to the same two CPUs."""
+    cpus = psutil.Process().cpu_affinity()
+    if len(cpus) < 4:
+        raise RuntimeError("Need at least four logical processors for isolated load")
+    cpus = cpus[-2:]
+    for player, _ in players:
+        owned = psutil.Process(player.pid)
+        if player.poll() is not None or Path(owned.exe()) != Path(player.args[0]):
+            raise RuntimeError("Owned player changed")
+        owned.cpu_affinity(cpus)
+    host.cpu_affinity(cpus)
+    burn = ("import time\nend=time.monotonic()+6\n"
+            "while time.monotonic()<end: sum(range(4000))")
+    for cpu in cpus:
+        job = subprocess.Popen([sys.executable, "-I", "-c", burn], startupinfo=startup)
+        jobs.append(job)
+        psutil.Process(job.pid).cpu_affinity([cpu])
+    psutil.cpu_percent(percpu=True)
+    return cpus
+
+
+def send_to_fixture(host, hwnd, chord, stall, counter):
+    import ctypes as c
+    from ctypes import wintypes as w
+    k = c.WinDLL("kernel32", use_last_error=True)
+    thread = None
+    if stall:
+        # Only the disposable window's UI thread. Keep the pipe, writer and
+        # shortcut worker running. Never wait on a window while suspended.
+        pid = w.DWORD()
+        tid = u.GetWindowThreadProcessId(w.HWND(hwnd), c.byref(pid))
+        k.OpenThread.restype = w.HANDLE
+        k.GetProcessIdOfThread.argtypes = k.SuspendThread.argtypes = k.ResumeThread.argtypes = [w.HANDLE]
+        k.CloseHandle.argtypes = [w.HANDLE]
+        if not tid or pid.value != host.pid or not host.is_running():
+            raise RuntimeError("Unverified UI thread")
+        thread = k.OpenThread(0x0802, False, tid)
+        if not thread or k.GetProcessIdOfThread(thread) != host.pid:
+            if thread:
+                k.CloseHandle(thread)
+            raise RuntimeError("Unverified test host")
+    suspended = False
+    try:
+        if thread:
+            previous = k.SuspendThread(thread)
+            suspended = previous >= 0
+            if previous != 0:
+                raise RuntimeError("Could not isolate the UI stall")
+        if (any(u.GetAsyncKeyState(key) < 0 for key in (16, 17, 18, 80, 91, 92, 0x78)) or
+                u.GetForegroundWindow() != hwnd):
+            raise RuntimeError("Focus or keys changed. No input sent.")
+        key_ms = time.time_ns() // 1_000_000
+        k.QueryPerformanceCounter(c.byref(counter))
+        if u.SendInput(len(chord), chord, c.sizeof(chord[0])) != len(chord):
+            raise RuntimeError("The foreground test shortcut was not delivered")
+        if suspended:
+            time.sleep(.45)
+        return key_ms
+    finally:
+        if thread:
+            try:
+                if suspended and k.ResumeThread(thread) < 0:
+                    raise RuntimeError("Could not resume test UI")
+            finally:
+                k.CloseHandle(thread)
+
+
 def check_conceal(base, plugin, proc, mode, query, startup, env):
     import ctypes as c
     from ctypes import wintypes as w
@@ -196,22 +264,32 @@ def check_conceal(base, plugin, proc, mode, query, startup, env):
     frequency = c.c_longlong()
     counter = c.c_longlong()
     c.windll.kernel32.QueryPerformanceFrequency(c.byref(frequency))
-    chord = (Input * 6)(*(Input(1, Keyboard(key, 0, release, 0, 0))
-                          for release, keys in [(0, (17, 16, 80)), (2, (80, 16, 17))] for key in keys))
+    def chord(main):
+        return (Input * 6)(*(Input(1, Keyboard(key, 0, release, 0, 0))
+                             for release, keys in [(0, (17, 16, main)), (2, (main, 16, 17))] for key in keys))
     host, show = fixture_host(base, plugin)
     policy = base / "data" / "capture-policy.json"
     probes = [(proc, query)]
-    other = None
+    load = mode in ("concealLoad", "concealBusy", "concealFour", "concealCustom", "concealLate")
+    stall = load and mode != "concealLoad"
+    extras, jobs = [], []
 
     def read(path):
-        return json.loads(path.read_bytes())
+        # A diagnostic snapshot is replaced atomically by the manager.
+        # Retry only transient sharing errors, never a malformed snapshot.
+        for attempt in range(10):
+            try:
+                return json.loads(path.read_bytes())
+            except (PermissionError, FileNotFoundError):
+                if attempt == 9:
+                    raise
+                time.sleep(.01)
 
     def guest_windows():
         return [win["hwnd"] for win in windows(host.pid) if win["title"].startswith("PotTrace · ")]
 
     def reports():
-        unique = "Diagnostics=PerProcess" in (plugin / "pottrace-collector.ini").read_text("utf-16")
-        return [read(plugin / (f"collector-health-{player.pid}.json" if unique else "collector-health.json"))
+        return [read(plugin / f"collector-health-{player.pid}.json")
                 for player, _ in probes]
 
     def sealed():
@@ -224,11 +302,13 @@ def check_conceal(base, plugin, proc, mode, query, startup, env):
                 raise RuntimeError("Player did not reach the target position")
             time.sleep(.02)
 
-    position = 4500 if mode == "concealEarly" else 11500
+    position = 4500 if mode == "concealEarly" else 14600 if mode == "concealLate" else 11500
     guard(proc.pid)
     try:
-        if mode == "concealDual":
+        extra_count = 3 if mode == "concealFour" else int((load and mode != "concealLate") or mode == "concealDual")
+        for _ in range(extra_count):
             other = subprocess.Popen(proc.args, cwd=base / "player", env=env, startupinfo=startup)
+            extras.append(other)
             deadline = time.monotonic() + 7
             while time.monotonic() < deadline and other.poll() is None:
                 second = next((v["hwnd"] for v in windows(other.pid) if v["cls"] == "PotPlayer64"), None)
@@ -242,19 +322,38 @@ def check_conceal(base, plugin, proc, mode, query, startup, env):
             else:
                 raise RuntimeError("Second test player did not start")
 
-            def query_second(key):
+            def query_second(key, other=other, second=second):
                 if other.poll() is not None or not any(v["hwnd"] == second for v in windows(other.pid)):
                     raise RuntimeError("Second test window changed")
                 return send(second, 0x400, key)
 
             probes.append((other, query_second))
-        until_position(position - 1800)
+        until_position(position - (4600 if mode == "concealLate" else 3200 if load else 1800))
         subprocess.run(show, env=env, startupinfo=startup, check=True, timeout=8)
         deadline = time.monotonic() + 4
         while not guest_windows() and time.monotonic() < deadline:
             time.sleep(.03)
         hwnd, = guest_windows()
         u.SetForegroundWindow(hwnd)
+        # SetForegroundWindow may return while the other thread is still
+        # activating. Do not generate load or send keys before it settles.
+        deadline = time.monotonic() + 1.5
+        while u.GetForegroundWindow() != hwnd and time.monotonic() < deadline:
+            time.sleep(.02)
+        time.sleep(.15)
+        if u.GetForegroundWindow() != hwnd:
+            raise RuntimeError("Test window did not gain focus. No input sent.")
+        if mode == "concealCustom":
+            if not host.is_running() or Path(host.exe()) != show[0] or guest_windows() != [hwnd]:
+                raise RuntimeError("Fixture changed before testing old shortcut")
+            send_to_fixture(host, hwnd, chord(80), False, counter)
+            time.sleep(.6)
+            if any(not r["enabled"] or r["lastAcceptedQpc"] <= counter.value for r in reports()):
+                raise RuntimeError("Old shortcut stopped capture")
+            print("old shortcut inactive, both collectors accepted new samples", flush=True)
+        if load:
+            cpus = start_pressure(host, probes, startup, jobs)
+            time.sleep(.8)
         until_position(position)
         if mode == "concealPaused":
             query(0x5007, 1)
@@ -265,15 +364,21 @@ def check_conceal(base, plugin, proc, mode, query, startup, env):
                 or read(policy)["RecordingPaused"]):
             raise RuntimeError("Expected a live, recording collector")
         positions = [get(0x5004) for _, get in probes]
-        if (not host.is_running() or Path(host.exe()) != show[0] or guest_windows() != [hwnd] or
-                any(u.GetAsyncKeyState(key) < 0 for key in (16, 17, 18, 80, 91, 92)) or
-                u.GetForegroundWindow() != hwnd):
-            raise RuntimeError("Test window is not focused or keys are in use. No input sent.")
-        key_ms = time.time_ns() // 1_000_000
-        c.windll.kernel32.QueryPerformanceCounter(c.byref(counter))
-        if u.SendInput(6, chord, c.sizeof(Input)) != 6:
-            raise RuntimeError("The foreground test shortcut was not delivered")
+        if not host.is_running() or Path(host.exe()) != show[0] or guest_windows() != [hwnd]:
+            raise RuntimeError("Test window changed. No input sent.")
+        if any(u.GetAsyncKeyState(key) < 0 for key in (16, 17, 18, 80, 91, 92, 0x78)):
+            raise RuntimeError("Keys are in use. No input sent.")
+        if u.GetForegroundWindow() != hwnd:
+            raise RuntimeError("Test window lost focus. No input sent.")
+        if mode == "concealLate" and positions[0] >= 14966:
+            raise RuntimeError("Missed the final playback interval")
+        key_ms = send_to_fixture(host, hwnd, chord(0x78 if mode == "concealCustom" else 80), stall, counter)
         (base / "key-ms.txt").write_text(str(key_ms), encoding="ascii")
+        if load:
+            use = psutil.cpu_percent(percpu=True)
+            print("test CPUs busy %", [use[i] for i in cpus], "UI stall ms", 450 if stall else 0, flush=True)
+            if any(job.poll() is not None for job in jobs):
+                raise RuntimeError("CPU load ended before the shortcut")
         deadline = time.monotonic() + 2
         while True:
             stopped = reports()
@@ -293,22 +398,30 @@ def check_conceal(base, plugin, proc, mode, query, startup, env):
         time.sleep(.25)
         baseline = sealed()
         deadline = time.monotonic() + 5
-        while any(get(0x5004) < pos + 2000 for (_, get), pos in zip(probes, positions)):
+        while mode != "concealLate" and any(get(0x5004) < pos + 2000 for (_, get), pos in zip(probes, positions)):
             if time.monotonic() > deadline:
                 raise RuntimeError("Playback did not continue through concealment")
             time.sleep(.04)
         if mode == "concealEarly":
             until_position(14000)
             time.sleep(1.6)
+        if mode == "concealLate":
+            time.sleep(2)
         for report, after in zip(stopped, reports()):
             if (after["enabled"] or not after["bridgeState"] & 32 or after["stoppedQpc"] != report["stoppedQpc"]
                     or after["lastAcceptedQpc"] != report["lastAcceptedQpc"] or not baseline or baseline != sealed()):
                 raise RuntimeError("Recording continued after concealment")
-        print("post-stop playback advanced >=2000 ms, collector inactive, sealed data unchanged", flush=True)
+        print("post-stop observation >=2000 ms, collector inactive, sealed data unchanged", flush=True)
     finally:
+        for job in jobs:
+            if job.poll() is None:
+                job.terminate()
+            job.wait(timeout=5)
         for hwnd in guest_windows():
             u.PostMessageW(hwnd, 16, 0, 0)
-        if other is not None and other.poll() is None:
+        for other in extras:
+            if other.poll() is not None:
+                continue
             for window in windows(other.pid):
                 if window["cls"] == "PotPlayer64":
                     u.PostMessageW(window["hwnd"], 16, 0, 0)
@@ -360,6 +473,8 @@ def play(folder, media, mode):
             raise RuntimeError("The test fixture did not start playing")
         duration = query(0x5002)
         expected = 180000 if mode == "soak" else 24000 if mode == "concealDual" else 15000
+        if mode in ("concealBusy", "concealLoad", "concealFour", "concealCustom"):
+            expected = 40000
         if abs(duration - expected) > 100:
             raise RuntimeError(f"Unexpected clip length {duration}")
         print(f"duration_ms={duration}", flush=True)
@@ -395,7 +510,8 @@ def play(folder, media, mode):
                 print("sample", position, flush=True)
                 if abs(position - (32000 + index * 30000)) > 2500:
                     raise RuntimeError("Player stopped advancing")
-        if mode in ("conceal", "concealEarly", "concealPaused", "concealDual"):
+        if mode in ("conceal", "concealEarly", "concealPaused", "concealDual", "concealLoad",
+                    "concealBusy", "concealFour", "concealLate", "concealCustom"):
             check_conceal(base, plugin, proc, mode, query, startup, env)
         elif mode == "concealedNext":
             import json

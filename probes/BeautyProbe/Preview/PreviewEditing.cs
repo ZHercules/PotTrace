@@ -50,14 +50,19 @@ public partial class PreviewWindow
         ResetEdit.Click += (_, _) => { history.Clear(); lost = false; RefreshHistory(); };
         PreviewKeyDown += (_, e) =>
         {
+            if (EditingShortcuts) return;
             if (e.Key == Key.Escape && Editing)
             {
                 if (layer?.Dragging == true) layer.Cancel();
                 else EditMode.IsChecked = false;
                 e.Handled = true;
             }
-            if (!HasEdits || Keyboard.Modifiers != ModifierKeys.Control || e.Key is not (Key.Z or Key.Y)) return;
-            if (e.Key == Key.Z ? history.Undo() : history.Redo()) RefreshHistory();
+            if (!HasEdits) return;
+            int key = KeyInterop.VirtualKeyFromKey(e.Key == Key.System ? e.SystemKey : e.Key);
+            int modifiers = (int)Keyboard.Modifiers;
+            var action = shortcuts.EditAction(modifiers, key);
+            if (action == PreviewAction.None || new StudioChord(modifiers, key) == statisticsShortcut) return;
+            if (action == PreviewAction.Undo ? history.Undo() : history.Redo()) RefreshHistory();
             e.Handled = true;
         };
     }

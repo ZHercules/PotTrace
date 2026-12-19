@@ -34,6 +34,19 @@ public partial class App
     private readonly SemaphoreSlim settingsGate=new(1,1);
     private readonly Services.SourceResolver sources=new();
     private Services.HotkeyManager? hotkey;
+    internal bool StudioUses(Storage.Shortcut chord)
+    {
+        try
+        {
+            var text=File.ReadAllText(Path.Combine(dataDirectory,"studio-shortcuts.json"));
+            var keys=System.Text.Json.JsonSerializer.Deserialize<Dictionary<string,string>>(text);
+            if(keys!=null)return keys.Values.Any(value=>Services.HotkeyManager.ParseChord(value)==chord);
+        }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException) {}
+        return chord is (3,'B' or 'M' or 'O') or (2,'Y' or 'Z');
+    }
+    private volatile Services.ConcealShortcut? shortcut;
+    internal Services.ConcealShortcut ForegroundShortcut => shortcut ??= new(Dispatcher);
     public bool HotkeyRegistered=>hotkey?.Registered??false;
     public Database Database {get;private set;}=null!;
     public IngestionWriter Writer {get;private set;}=null!;
@@ -125,6 +138,9 @@ public partial class App
             }
             server=new(instance.PipeName,lifetime,async (item,ct)=>
             {
+                // Never hold an ingestion or vault lock while waiting for input.
+                if (shortcut is {} keys && Privacy is { CaptureStopped:false })
+                    await keys.BeforeCaptureAsync(item.MonotonicMs,ct);
                 await ingestionGate.WaitAsync(ct);
                 try
                 {
@@ -168,7 +184,7 @@ public partial class App
             },command=>
             {Dispatcher.BeginInvoke(new Action(async ()=>{if(command=="Show")ShowHistory();else if(command=="Exit")await StopAsync(true);}));return Task.CompletedTask;});
             server.Error+=ex=>{Status=Privacy==null ? "采集连接异常，请查看诊断日志" : "采集连接异常";Log(ex);};server.Start();
-            hotkey=new(ShowHistory);hotkey.Register(Settings.HotKeyModifiers,Settings.HotKey);
+            hotkey=new(ShowHistory);hotkey.Register(Settings.HotKeyModifiers,Settings.HotKey,Privacy?.Shortcuts);
             tray=new(){Icon=System.Drawing.SystemIcons.Application,Text=TrayText,Visible=true};
             var menu=new System.Windows.Forms.ContextMenuStrip();menu.Items.Add(L.T("播放统计"),null,(_,_)=>ShowHistory());
             menu.Items.Add(L.T("暂停 / 恢复统计"),null,async (_,_)=>
@@ -239,8 +255,12 @@ public partial class App
     public async Task SaveSettingsAsync(CaptureSettings settings)
     {
         await settingsGate.WaitAsync();
+        var prior=Settings;
+        bool changed=settings.HotKey!=prior.HotKey || settings.HotKeyModifiers!=prior.HotKeyModifiers;
         try
         {
+        if(changed && hotkey!=null && !hotkey.Register(settings.HotKeyModifiers,settings.HotKey,Privacy?.Shortcuts))
+            throw new ArgumentException();
         if(Privacy is {} privacy)
         {
             if(!settings.Enabled || settings.RecordingPaused)
@@ -248,7 +268,6 @@ public partial class App
             Settings=Settings with {Theme=settings.Theme,Mode=settings.Mode,HotKey=settings.HotKey,
                 HotKeyModifiers=settings.HotKeyModifiers,RecordingPaused=privacy.Paused,ExcludedDirectories=null};
             await SettingsStore.SaveAsync(Settings,default);
-            hotkey?.Register(Settings.HotKeyModifiers,Settings.HotKey);
             return;
         }
         settings = settings with { CompactClock = Settings.CompactClock, CompactHeat = Settings.CompactHeat, Language = Settings.Language };
@@ -257,10 +276,18 @@ public partial class App
             await capturePolicy.UpdateAsync(settings.Enabled,settings.RecordingPaused,default);
         }
         await SettingsStore.SaveAsync(settings,default);Settings=settings;
-        hotkey?.Register(settings.HotKeyModifiers,settings.HotKey);
         Writer.SetNextCaptureMode(settings.Mode);await Writer.SetCaptureEnabledAsync(!settings.RecordingPaused&&settings.Enabled,default);
         if(IsMpv && (settings.RecordingPaused || !settings.Enabled)) Latest=null;
         Status=!settings.Enabled?"统计已关闭":settings.RecordingPaused?"统计已暂停":"正在采集";
+        }
+        catch
+        {
+            if(changed)
+            {
+                Settings=Settings with { HotKey=prior.HotKey, HotKeyModifiers=prior.HotKeyModifiers };
+                hotkey?.Register(prior.HotKeyModifiers,prior.HotKey,Privacy?.Shortcuts);
+            }
+            throw;
         }
         finally {settingsGate.Release();}
     }
@@ -315,5 +342,5 @@ public partial class App
     {
         if (!migrating && Privacy==null) diagnostics.Report(dataDirectory,ex);
     }
-    protected override void OnExit(ExitEventArgs e){hotkey?.Dispose();tray?.Dispose();directoryLease?.Dispose();instance?.Dispose();base.OnExit(e);}
+    protected override void OnExit(ExitEventArgs e){shortcut?.Dispose();hotkey?.Dispose();tray?.Dispose();directoryLease?.Dispose();instance?.Dispose();base.OnExit(e);}
 }

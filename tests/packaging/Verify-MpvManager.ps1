@@ -25,12 +25,21 @@ $timer.Add_Tick({
             }
         }
         if($dialog.FindName('ConfigureEnvironment').IsChecked -or $dialog.FindName('RestoreEnvironment').IsEnabled){throw 'Unexpected environment selection'}
+        $link=$dialog.FindName('MpvShortcut')
+        $key=$dialog.FindName('ShortcutHotkey')
+        if($link.IsChecked -or $key.IsEnabled -or $key.Text -ne 'Ctrl+Alt+Shift+P'){throw 'Wrong mpv shortcut defaults'}
+        $link.IsChecked=$true
+        $link.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+        if(!$key.IsEnabled -or $dialog.FindName('SaveHotkey').IsVisible){throw 'Wrong shortcut controls for source player'}
+        $key.Text='Ctrl+Alt+K'
         $language=$dialog.FindName('LanguageChoice')
         $language.SelectedIndex=1
+        if($dialog.FindName('ShortcutLabel').Content -ne 'Start menu hotkey' -or $dialog.FindName('SaveHotkey').Content -ne 'Save hotkey only'){throw 'Missing hotkey labels'}
         if($dialog.FindName('ConfigureEnvironment').Content -ne 'Configure environment' -or $dialog.FindName('RestoreEnvironment').Content -ne 'Restore environment'){throw 'Missing environment labels'}
         if($details.Text -match '[一-龥]' -or $dialog.FindName('Export').Content -ne 'Export report' -or
            $dialog.FindName('MpvUpdates').Content -ne 'Check updates' -or $dialog.FindName('Body').Content -match '[一-龥]'){throw 'Missing English labels'}
         $language.SelectedIndex=0
+        if($dialog.FindName('ClearHotkey').Content -ne '清空' -or $key.Text -ne 'Ctrl+Alt+K'){throw 'Language switch reset hotkey'}
         if($dialog.FindName('Export').Content -ne '导出诊断报告'){throw 'Missing Chinese labels'}
         $progress.Passed=$true
     }catch{$progress.Error=$_.Exception.Message}finally{$dialog.Close()}

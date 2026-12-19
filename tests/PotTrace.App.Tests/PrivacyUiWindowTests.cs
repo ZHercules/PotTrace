@@ -94,7 +94,8 @@ public sealed class PrivacyUiWindowTests
                     Assert.True(window.IsGuest);
                     Assert.Empty(Descendants(root).OfType<PasswordBox>());
                     string[] blocked = ["隐私设置", "本人验证", "使用离线恢复码", "立即上锁", "本次播放", "统计预览",
-                        "恢复本机绑定", "核对恢复数据", "仅导入到本人历史", "隔离保留", "恢复后"];
+                        "恢复本机绑定", "核对恢复数据", "仅导入到本人历史", "隔离保留", "恢复后",
+                        "窗口快捷键", "进入本人视图", "隐藏历史、暂停统计并上锁"];
                     foreach (var node in Descendants(root))
                     {
                         string? name = node switch
@@ -207,6 +208,23 @@ public sealed class PrivacyUiWindowTests
                 {
                     Invoke("SettingsPage", tab, null);
                     Layout();
+                    if(tab==4)
+                    {
+                        var key=Assert.Single(Descendants(root).OfType<TextBox>(),x=>x.Text=="Ctrl+Shift+P");
+                        key.Text="Ctrl+Shift+U";
+                        void Click(string name) => Assert.Single(Descendants(root).OfType<Button>(),
+                            x=>x.Content as string==UiLanguage.T(name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Click("保存设置");
+                        Assert.Contains(Descendants(root).OfType<TextBlock>(),
+                            x=>x.Text==UiLanguage.T("快捷键重复或已被占用，请换一个组合。"));
+                        key.Text="Ctrl+Shift+F9";
+                        Invoke("SettingsPage",0,null);
+                        Invoke("SettingsPage",4,null);
+                        key=Assert.Single(Descendants(root).OfType<TextBox>(),x=>x.Text=="Ctrl+Shift+F9");
+                        Click("恢复默认快捷键");
+                        Assert.Equal("Ctrl+Shift+P",key.Text);
+                        Assert.Equal(new PrivacyShortcuts(),service.Shortcuts);
+                    }
                     if (tab==3)
                     {
                         var edit=Assert.Single(Descendants(root).OfType<Button>(),x=>x.Content as string==UiLanguage.T("编辑"));

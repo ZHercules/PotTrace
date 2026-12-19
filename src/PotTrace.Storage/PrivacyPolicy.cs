@@ -23,7 +23,7 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
     internal static PrivacyPolicy Compile(PrivacySettings options, bool paused, string[] excluded, byte[] key)
     {
         CheckFields("", options.FieldLimit);
-        if (options.IdleMinutes is not (1 or 5 or 15 or 30) ||
+        if (options.Shortcuts?.ValidWith()!=true || options.IdleMinutes is not (1 or 5 or 15 or 30) ||
             options.Directories.Length + excluded.Length > 4095 || options.Rules.Length > 4096)
             throw new ArgumentException("Invalid privacy preferences");
         var dirs = options.Directories.Select(d =>

@@ -25,13 +25,18 @@ $timer.Add_Tick({
    $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
   }
   if($dialog.FindName('ConfigureEnvironment').IsChecked -or $dialog.FindName('RestoreEnvironment').IsEnabled){throw 'Unexpected environment selection'}
+  $hotkey=$dialog.FindName('ShortcutHotkey')
+  if(!$state.MenuShortcut -and $hotkey.Text -ne 'Ctrl+Alt+Shift+H'){throw 'Wrong initial Start menu hotkey'}
+  $hotkey.Text='alt+ctrl+k'
   $language=$dialog.FindName('LanguageChoice')
   $language.SelectedIndex=1
+  if($dialog.FindName('ShortcutLabel').Content -ne 'Start menu hotkey' -or $dialog.FindName('SaveHotkey').Content -ne 'Save hotkey only'){throw 'Missing hotkey labels'}
   if($dialog.FindName('ConfigureEnvironment').Content -ne 'Configure environment' -or $dialog.FindName('RestoreEnvironment').Content -ne 'Restore environment'){throw 'Missing environment labels'}
   if($ExpectFileRepair -and $dialog.FindName('Apply').Content -ne 'Repair files'){throw 'Missing English repair button'}
   if($dialog.Title -notmatch 'Components' -or $dialog.FindName('DetailsText').Text -match '[一-龥]' -or
      $dialog.FindName('Export').Content -ne 'Export report'){throw 'Missing English labels or diagnostics'}
   $language.SelectedIndex=0
+  if($dialog.FindName('ClearHotkey').Content -ne '清空' -or $hotkey.Text -ne 'alt+ctrl+k'){throw 'Language switch reset hotkey'}
   if($dialog.FindName('Export').Content -ne '导出诊断报告'){throw 'Chinese labels not restored'}
   Click-Button Refresh
   if(!$dialog.FindName('DetailsText').Text.Contains('[Profile]') -or !$dialog.FindName('Export').IsEnabled){throw 'Missing diagnostics'}
@@ -80,6 +85,7 @@ try{
  $expected=if($manifest.Product -eq 'Studio' -and !$RendererMismatch){'Core,Beauty,Face,Body'}else{'Core'}
  if($ExpectFileRepair){$expected=$state.Components -join ','}
  if([bool]$result.ConfigureEnvironment -ne [bool]$RendererMismatch){throw 'Environment opt-in not propagated'}
+ if($result.ShortcutHotkey -ne 'Ctrl+Alt+K'){throw 'Edited Start menu hotkey not propagated'}
  if(!$result -or $result.Action -ne 'Install' -or ($result.Components -join ',') -ne $expected){throw 'Unexpected component plan'}
  "PASS $($manifest.Product) manager, selected $expected"
 }finally{$app.Shutdown()}

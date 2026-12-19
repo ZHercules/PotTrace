@@ -91,7 +91,11 @@ public sealed partial class PrivacyService
             {
                 var update = tracker.Apply(item);
                 if (CaptureStopped) { rollback(); return item.Sequence; }
-                if (update.Sessions.Count != 0) CommitObservation(update,item,decision);
+                if (update.Sessions.Count != 0 && !CommitObservation(update,item,decision))
+                {
+                    rollback();
+                    return item.Sequence;
+                }
                 confirmed[id] = item.Sequence;
                 return item.Sequence;
             }
@@ -99,7 +103,7 @@ public sealed partial class PrivacyService
         }
     }
 
-    private void CommitObservation(EngineUpdate update, PlaybackEvent? sample, PrivacyPolicy.Decision? decision)
+    private bool CommitObservation(EngineUpdate update, PlaybackEvent? sample, PrivacyPolicy.Decision? decision)
     {
         var endings = new Dictionary<Guid,Authorization>();
         var publications = new List<(PrivacyMovie Row,VisibleFields Fields)>();
@@ -151,7 +155,13 @@ public sealed partial class PrivacyService
             }).ToArray()
         };
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new SealedUpdate(Guid.NewGuid(),policy.Revision,increment,endings,sample?.ObservedAtUtc));
-        try { vault.Append(bytes); }
+        try
+        {
+            // Concealment can revoke the sample during projection or serialization.
+            // A disconnect only closes the last already-confirmed observation.
+            if (sample!=null && CaptureStopped) return false;
+            vault.Append(bytes);
+        }
         finally { CryptographicOperations.ZeroMemory(bytes); }
         foreach (var s in update.Sessions) current.Remove(s.InstanceId);
         if (open != null) current[open.Now.Instance] = open;
@@ -160,6 +170,7 @@ public sealed partial class PrivacyService
         // re-sent. The next owner rebuild uses the sealed grant exactly once.
         foreach (var (row,fields) in publications)
             Publish(row,fields);
+        return true;
     }
 
     private void Close(Guid id)
@@ -199,8 +210,8 @@ public sealed partial class PrivacyService
         var after=policy.Options;
         // Compare compiled rules separately. Empty raw arrays may have
         // different identities after crossing the worker boundary.
-        bool entryOnly=(before.IdleMinutes!=after.IdleMinutes || before.MouseEntry!=after.MouseEntry)
-            && before with { IdleMinutes=after.IdleMinutes,MouseEntry=after.MouseEntry,
+        bool entryOnly=(before.IdleMinutes!=after.IdleMinutes || before.MouseEntry!=after.MouseEntry || before.Shortcuts!=after.Shortcuts)
+            && before with { IdleMinutes=after.IdleMinutes,MouseEntry=after.MouseEntry,Shortcuts=after.Shortcuts,
                 Directories=after.Directories,Rules=after.Rules } == after
             && previous.Paused==policy.Paused && previous.Folders.SequenceEqual(policy.Folders)
             && previous.Excluded.SequenceEqual(policy.Excluded) && previous.Rules.SequenceEqual(policy.Rules);

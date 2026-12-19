@@ -1,4 +1,4 @@
-﻿function Show-ComponentManager([string]$Player,$Manifest,$State,$LastFailure=$null){
+﻿function Show-ComponentManager([string]$Player,$Manifest,$State,$LastFailure=$null,[string]$ShortcutHotkey){
  Add-Type -AssemblyName PresentationFramework
  Add-Type -AssemblyName System.Windows.Forms
  $layout=[xml][IO.File]::ReadAllText("$PSScriptRoot\Manager.xaml")
@@ -19,12 +19,31 @@
   Set-Variable -Name "ui$id" -Value $window.FindName($id)
  }
  $uiTitleText.Text="PotTrace   $($Manifest.Product)  /  $($Manifest.Edition)   v$($Manifest.Version)"
+ Initialize-ShortcutEditor $window
+ $uiShortcutHotkey=$window.FindName('ShortcutHotkey')
+ $uiSaveHotkey=$window.FindName('SaveHotkey')
+ if($State.MenuShortcut){
+  # Keep uninstall and diagnostics accessible even if the shortcut was replaced.
+  try{
+   $link=Get-PotMenuShortcut $State
+   $uiShortcutHotkey.Text=Get-PotMenuHotkey $State $link
+   if($link){$uiSaveHotkey.Visibility='Visible'}
+  }catch{}
+ }
+ $session=@{Result=$null;Failure=$LastFailure;OriginalHotkey=$uiShortcutHotkey.Text}
+ if($PSBoundParameters.ContainsKey('ShortcutHotkey')){$uiShortcutHotkey.Text=ConvertTo-ShortcutHotkey $ShortcutHotkey}
+ $uiSaveHotkey.Add_Click({
+  try{
+   $session.OriginalHotkey=Set-PotMenuHotkey $Player $uiShortcutHotkey.Text
+   $uiShortcutHotkey.Text=$session.OriginalHotkey
+   [void][Windows.MessageBox]::Show($window,(Get-SetupText '已保存启动热键，其他设置未变。'))
+  }catch{[void][Windows.MessageBox]::Show($window,$_.Exception.Message)}
+ })
  $uiTarget.Text=$Player
  $uiRemove.IsEnabled=[bool]$State
  $uiUndo.IsEnabled=[bool]$State.Rollback
  $lite=$Manifest.Edition -eq 'Lite'
  $studio=$Manifest.Product -eq 'Studio'
- $session=@{Result=$null;Failure=$LastFailure}
  $translate={
   foreach($caption in $labels){
    $caption.Control.($caption.Property)=Get-SetupText $caption.Key
@@ -146,6 +165,10 @@
   try{if($picker.ShowDialog() -eq 'OK'){$uiAssets.Text=$picker.SelectedPath}}finally{$picker.Dispose()}
  })
  $uiApply.Add_Click({
+  if($uiShortcutHotkey.Text -cne $session.OriginalHotkey){
+   try{$session.ShortcutHotkey=ConvertTo-ShortcutHotkey $uiShortcutHotkey.Text}
+   catch{[void][Windows.MessageBox]::Show($window,$_.Exception.Message);[void]$uiShortcutHotkey.Focus();return}
+  }else{$session.Remove('ShortcutHotkey')}
   if($lite -and $uiBeauty.IsChecked -and ![IO.Directory]::Exists($uiAssets.Text)){
    [void][Windows.MessageBox]::Show($window,(Get-SetupText '请先选择本地资源目录。'));return
   }
@@ -169,6 +192,8 @@
  if($window.ShowDialog()){
   $components=@('Core')
   foreach($id in 'Beauty','Face','Body','Person'){if($window.FindName($id).IsChecked){$components+=$id}}
-  return @{Action=$window.Tag;ConfigureEnvironment=[bool]$uiConfigureEnvironment.IsChecked;Components=$components;AssetDirectory=$uiAssets.Text;DownloadModels=($uiOnline.IsChecked -and $uiFace.IsChecked)}
+  $plan=@{Action=$window.Tag;ConfigureEnvironment=[bool]$uiConfigureEnvironment.IsChecked;Components=$components;AssetDirectory=$uiAssets.Text;DownloadModels=($uiOnline.IsChecked -and $uiFace.IsChecked)}
+  if($session.ContainsKey('ShortcutHotkey')){$plan.ShortcutHotkey=$session.ShortcutHotkey}
+  return $plan
  }
 }

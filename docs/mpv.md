@@ -53,6 +53,10 @@ v0.3.2 的更新包包含 `Manage.ps1`，版本号不变。如果原安装包没
 3. **故障诊断**　在「组件管理.cmd」查看失败项，或导出新的本地 JSON 文件。报告只含版本、状态、检查项和建议，不含本地路径、影片、配置原文、通道标识和人物特征。`Runtime` 失败请修复桌面运行时或用 Full 另装。`Connection` 失败请核对 C 插件支持和通信权限。
 4. **一键修复**　退出副本、托盘和面板，在同版本同规格解压包中确认待改文件。可修复受管组件、脚本自动加载以及 Studio 的 gpu-next、D3D11 与 8 位 SDR 全局选项。Studio Lite 补充外部组件需提供完整本地资源。修复会先备份再复检，失败时尝试自动回退。「撤销修复」逐次恢复，包括故障发生时的文件状态。修复后文件已被改动、配置键重复或归属异常时，先人工核对。原版 mpv、`Data`、文件关联、注册表和 PotPlayer 均不参与修复。
 
+## 快捷键
+
+统计设置可修改打开窗口的组合键。在 Studio 面板下方的「Studio 快捷键」中可分别设置显示面板、开关美颜、按住对比、撤销和重做。输入新组合或恢复默认后保存。需要冷启动时，在组件管理中勾选开始菜单快捷方式，填写启动热键并选择「仅保存热键」。清空热键仍保留开始菜单入口。
+
 ## 使用
 
 1. 解压所选版本，运行 `Install.cmd`，选择原版 `mpv.exe` 并确认组件。安装器读取原版程序，在其中新建 `PotTrace-mpv-Standard` 或 `PotTrace-mpv-Studio` 子目录。已有同名目录会保留，另选目录可用 `Install.ps1 -MpvDirectory "..." -Destination "..."`。
@@ -86,6 +90,10 @@ Use one Studio window at a time. Studio uses gpu-next with D3D11 and 8-bit SDR. 
 Only loaded local videos count. Stay longer than ten seconds for a valid opening. Pauses contribute to dwell time only. Detailed segments require over five seconds of continuous playback. Speed changes remain within a segment. Seeks and pauses end it. Sampling at roughly 100 ms intervals introduces boundary error. Audio, stills, URLs and UNC paths are outside this preview.
 
 Each installation has its own ID and `Data` directory. Use the File menu to back up history. To remove PotTrace, close the player, panel and tray app, then run **Uninstall.cmd**. The player and history are kept by default. Person matching keeps features in memory for the current movie and applies only to manual edits. Changing movies clears the binding and turns off the effect. Frames and features are processed locally. MediaPipe may report performance and usage metrics to Google. Choose Standard to omit AI components.
+
+### Shortcuts
+
+Use statistics settings to change the shortcut for opening history. Under Studio shortcuts, set the panel, toggle, hold-to-compare, undo and redo keys and save. In the component manager, enable the optional Start menu link and choose **Save hotkey only**. Clearing the hotkey keeps the link.
 
 ### Components and maintenance
 

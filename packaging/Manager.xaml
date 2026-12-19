@@ -72,7 +72,25 @@
     <TextBlock Name="EnvironmentNote" Text="启用详细播放统计。选装美颜时同时配置渲染器。还原或卸载时恢复原设置。" Foreground="#C1D5E5" TextWrapping="Wrap"/>
    </StackPanel>
   </Border>
-  <CheckBox Name="MpvShortcut" Visibility="Collapsed"/>
+  <Border Background="#252C33" CornerRadius="5" Padding="12,8" Margin="0,0,0,8">
+   <StackPanel>
+    <CheckBox Name="MpvShortcut" Visibility="Collapsed" Content="在开始菜单创建 mpv 统计快捷方式"/>
+    <StackPanel Name="ShortcutEditor">
+     <DockPanel>
+      <Label Name="ShortcutLabel" Content="开始菜单启动热键" Foreground="#ECF1F5" Padding="0,5,12,5"
+             Target="{Binding ElementName=ShortcutHotkey}"/>
+      <Button Name="SaveHotkey" DockPanel.Dock="Right" Content="仅保存热键" Padding="10,5" Visibility="Collapsed"/>
+      <Button Name="ResetHotkey" DockPanel.Dock="Right" Content="恢复默认" Padding="10,5"/>
+      <Button Name="ClearHotkey" DockPanel.Dock="Right" Content="清空" Padding="10,5"/>
+      <TextBox Name="ShortcutHotkey" AutomationProperties.LabeledBy="{Binding ElementName=ShortcutLabel}"
+               Background="#292C30" BorderBrush="#596776" Foreground="#EEF3F5" Padding="6,4" Margin="0,0,6,0"
+               VerticalContentAlignment="Center"/>
+     </DockPanel>
+     <TextBlock Name="ShortcutHint" Margin="0,4,0,0" Foreground="#C1D5E5" TextWrapping="Wrap" FontSize="13"
+                Text="输入组合键，例如 Ctrl+Alt+K。留空只保留开始菜单入口。"/>
+    </StackPanel>
+   </StackPanel>
+  </Border>
   <StackPanel Name="ResourcesPanel">
    <DockPanel>
     <Button DockPanel.Dock="Right" Name="Browse" Content="选择资源目录"/>

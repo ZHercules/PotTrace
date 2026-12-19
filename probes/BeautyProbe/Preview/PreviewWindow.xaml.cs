@@ -52,7 +52,7 @@ public partial class PreviewWindow : Window
         }
     }
 
-    internal PreviewWindow(TestPlayer player)
+    internal PreviewWindow(TestPlayer player, Action<StudioShortcuts> saveShortcuts)
     {
         this.player = player;
         InitializeComponent();
@@ -66,6 +66,7 @@ public partial class PreviewWindow : Window
         RefreshLanguage();
         Precise.Checked += OnModeChanged;
         Precise.Unchecked += OnModeChanged;
+        SetupShortcuts(saveShortcuts);
         SetupEditing();
         void OnModeChanged(object sender, RoutedEventArgs e)
         {
@@ -113,6 +114,7 @@ public partial class PreviewWindow : Window
 
     internal void RefreshLanguage()
     {
+        ShortcutError.Text = "";
         if (!enabled && feedbackKey.Length != 0) ShowFeedback(feedbackKey);
         if (player.Installed) Title = L.T("PotTrace Studio · 美颜与美体") + (player.IsMpv ? " · mpv" : "");
         if (!player.SupportsFace) Precise.Content = L.T("精准面部 · 未安装组件");
@@ -123,7 +125,62 @@ public partial class PreviewWindow : Window
         ShowTools();
     }
 
-    internal void ShowKeyStatus(string hint) => KeyHint.Text = hint;
+    private StudioShortcuts shortcuts = StudioShortcuts.Defaults;
+    private StudioChord statisticsShortcut;
+    internal event Action? ShortcutFocusChanged;
+    internal bool EditingShortcuts => ShortcutEditor.IsExpanded && ShortcutEditor.IsKeyboardFocusWithin;
+
+    internal void ShowKeyStatus(StudioShortcuts value, StudioChord statistics, string hint)
+    {
+        shortcuts = value;
+        statisticsShortcut = statistics;
+        KeyHint.Text = hint;
+        UndoEdit.ToolTip = value.Undo == statistics ? L.T("已被占用") : value.Undo.Caption;
+        RedoEdit.ToolTip = value.Redo == statistics ? L.T("已被占用") : value.Redo.Caption;
+    }
+
+    private void SetupShortcuts(Action<StudioShortcuts> save)
+    {
+        void Fill(StudioShortcuts value)
+        {
+            PanelKey.Text = value.Panel.ToString();
+            ToggleKey.Text = value.Toggle.ToString();
+            OriginalKey.Text = value.Original.ToString();
+            UndoKey.Text = value.Undo.ToString();
+            RedoKey.Text = value.Redo.ToString();
+            ShortcutError.Text = "";
+        }
+        void Apply()
+        {
+            try
+            {
+                save(StudioShortcuts.Parse(PanelKey.Text, ToggleKey.Text, OriginalKey.Text, UndoKey.Text, RedoKey.Text));
+                ShortcutEditor.IsExpanded = false;
+            }
+            catch (ArgumentException error) { ShortcutError.Text = error.Message; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            { ShortcutError.Text = L.T("快捷键未保存，请检查数据目录的写入权限。"); }
+        }
+        ShortcutEditor.Expanded += (_, _) =>
+        {
+            Fill(shortcuts);
+            ShortcutFocusChanged?.Invoke();
+            Dispatcher.InvokeAsync(() => ShortcutEditor.BringIntoView(), DispatcherPriority.Loaded);
+        };
+        ShortcutEditor.Collapsed += (_, _) => ShortcutFocusChanged?.Invoke();
+        ShortcutEditor.IsKeyboardFocusWithinChanged += (_, _) => ShortcutFocusChanged?.Invoke();
+        RestoreShortcuts.Click += (_, _) => Fill(StudioShortcuts.Defaults);
+        CancelShortcuts.Click += (_, _) => ShortcutEditor.IsExpanded = false;
+        SaveShortcuts.Click += (_, _) => Apply();
+        ShortcutEditor.PreviewKeyDown += (_, e) =>
+        {
+            if (!ShortcutEditor.IsExpanded) return;
+            if (e.Key == Key.Escape) ShortcutEditor.IsExpanded = false;
+            else if (e.Key == Key.Enter && e.OriginalSource is System.Windows.Controls.TextBox) Apply();
+            else return;
+            e.Handled = true;
+        };
+    }
 
     internal void ToggleEffect()
     {

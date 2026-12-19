@@ -66,13 +66,52 @@ function Restore-PlayerEnvironment([string]$Player,$State){
  $backend=if($State.RegistryBackend){'Registry'}else{'INI'}
  Invoke-SetupEnvironment -Player $Player -Data $State.DataRoot -Backend $backend -Restore
 }
+function Get-PotMenuPath {
+ Join-Path ([Environment]::GetFolderPath('Programs')) 'PotTrace 播放统计.lnk'
+}
+function Get-PotMenuShortcut($State){
+ $path=Get-PotMenuPath
+ Assert-NoRedirect $path
+ if([IO.Directory]::Exists($path)){throw (Get-SetupText '开始菜单已有同名快捷方式，请先检查：{0}' $path)}
+ if([IO.File]::Exists($path)){
+  $link=(New-Object -ComObject WScript.Shell).CreateShortcut($path)
+  if($State.MenuShortcut -ne $path -or $State.AppFiles -notcontains $link.TargetPath){
+   throw (Get-SetupText '开始菜单已有同名快捷方式，请先检查：{0}' $path)
+  }
+  return $link
+ }
+}
+function Get-PotMenuHotkey($State,$Link){
+ if($Link){return Get-ShortcutHotkey $Link}
+ # Recreate a missing shortcut on repair, including a deliberately cleared key.
+ if($State.MenuShortcut -eq (Get-PotMenuPath) -and $State.ShortcutHotkey -is [string]){
+  try{return ConvertTo-ShortcutHotkey $State.ShortcutHotkey}catch{return ''}
+ }
+ ConvertTo-ShortcutHotkey Default
+}
+function Set-PotMenuHotkey([string]$Player,[string]$ShortcutHotkey){
+ $key=ConvertTo-ShortcutHotkey $ShortcutHotkey
+ $record="$Player\Extension\Playback\Statistics\pottrace-install.json"
+ $before=Read-EnvironmentFile $record
+ $state=Read-EnvironmentJson $before
+ if($state.Player -ne $Player -or !$state.InstallRoot){throw (Get-SetupText '开始菜单快捷方式已更改。')}
+ Assert-OwnedApps $state $state.InstallRoot
+ $link=Get-PotMenuShortcut $state
+ if(!$link -or $link.TargetPath -ne "$($state.ActiveDirectory)\PotTrace.exe"){throw (Get-SetupText '开始菜单快捷方式已更改。')}
+ $state | Add-Member NoteProperty ShortcutHotkey $key -Force
+ $after=ConvertTo-EnvironmentJson $state
+ Set-EnvironmentFile $record $before $after
+ try{Save-SetupShortcut $link $key}
+ catch{Set-EnvironmentFile $record $after $before;throw}
+ return $key
+}
 function Get-ActivationPaths([string]$Player,[string]$Root,[bool]$WithStudio,[bool]$WithMenu){
  $plugin="$Player\Extension\Playback\Statistics"
  $map=@{'app.lnk'="$Root\播放统计.lnk"}
  foreach($file in 'PotTrace.Bridge.dll','PlaybackStatistics - PotTrace.as','PotTrace.Collector.ax','pottrace-collector.ini','pottrace-bridge.ini','pottrace-install.json'){
   $map[$file]="$plugin\$file"
  }
- if($WithMenu){$map['menu.lnk']=Join-Path ([Environment]::GetFolderPath('Programs')) 'PotTrace 播放统计.lnk'}
+ if($WithMenu){$map['menu.lnk']=Get-PotMenuPath}
  if($WithStudio){$map+=Get-StudioPaths $Player}
  $map
 }

@@ -86,6 +86,19 @@ $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 
 mpv 仅统计已载入的本地视频，不含 URL、UNC 路径、图片和纯音频。计时采样间隔约 100 毫秒。
 
+### 自定义快捷键
+
+以下是当前源码测试版的默认组合。设置中可输入新组合并保存，也可先恢复默认值再保存。
+
+| 操作 | 默认快捷键 | 修改位置 |
+| --- | --- | --- |
+| 打开播放统计 | PotPlayer 用 `Ctrl+Alt+H`，mpv 用 `Ctrl+Alt+P` | 统计设置 → 外观与快捷键 |
+| 启动尚未运行的统计程序 | PotPlayer 用 `Ctrl+Alt+Shift+H`，mpv 用 `Ctrl+Alt+Shift+P` | 组件管理 → 开始菜单启动热键 |
+| 显示面板、开关美颜、按住看原画 | `Ctrl+Alt+M`、`Ctrl+Alt+B`、`Ctrl+Alt+O` | Studio 面板 → Studio 快捷键 |
+| 撤销、重做 | `Ctrl+Z`、`Ctrl+Y` | Studio 面板 → Studio 快捷键，仅在面板内生效 |
+
+应用内支持 Ctrl、Alt、Shift、Win 中的修饰键与字母、数字或 F1–F11 组合。开始菜单使用 Ctrl、Alt、Shift 中至少两个修饰键。已有入口可点「仅保存热键」，清空后仍能从开始菜单启动。mpv 的开始菜单入口默认不创建。若系统或其他应用占用了组合，请换一组未使用的按键。
+
 ### 已有 mpv 副本怎样升级
 
 先在统计窗口的「文件」菜单备份数据库，再退出播放器、托盘和面板。

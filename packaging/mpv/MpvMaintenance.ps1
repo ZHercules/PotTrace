@@ -31,14 +31,17 @@ function Get-MpvLink([string]$Folder){
     Assert-NoRedirect $path
     $path
 }
-function Set-MpvShortcut([string]$Player,[bool]$Enable,[string]$Folder){
+function Test-MpvShortcutOwner($Link,[string]$Player,$Owner){
+    $Link.TargetPath -eq "$Player\app\PotTrace.exe" -and $Link.Description -ceq "PotTrace mpv $($Owner.Id)"
+}
+function Set-MpvShortcut([string]$Player,[bool]$Enable,[string]$Folder,[string]$ShortcutHotkey){
     $owner=Get-MpvOwner $Player
     $path=Get-MpvLink $Folder
     if(!$Enable -and ![IO.File]::Exists($path)){return}
     $shell=New-Object -ComObject WScript.Shell
     $link=$shell.CreateShortcut($path)
     $program="$Player\app\PotTrace.exe"
-    if([IO.File]::Exists($path) -and ($link.TargetPath -ne $program -or $link.Description -cne "PotTrace mpv $($owner.Id)")){
+    if([IO.File]::Exists($path) -and !(Test-MpvShortcutOwner $link $Player $owner)){
         if($Enable){throw (Get-MpvText '快捷方式已由其他副本占用。' 'Another copy owns the shortcut.')}
         return
     }
@@ -47,8 +50,10 @@ function Set-MpvShortcut([string]$Player,[bool]$Enable,[string]$Folder){
     $link.Arguments=''
     $link.WorkingDirectory="$Player\app"
     $link.Description="PotTrace mpv $($owner.Id)"
-    $link.Hotkey='CTRL+ALT+SHIFT+P'
-    $link.Save()
+    $key=if($PSBoundParameters.ContainsKey('ShortcutHotkey')){ConvertTo-ShortcutHotkey $ShortcutHotkey -Mpv}
+         elseif([IO.File]::Exists($path)){Get-ShortcutHotkey $link}
+         else{ConvertTo-ShortcutHotkey Default -Mpv}
+    Save-SetupShortcut $link $key
 }
 function Get-MpvTree([string]$Root){
     # No following junctions, including in a rollback snapshot or uninstall target.

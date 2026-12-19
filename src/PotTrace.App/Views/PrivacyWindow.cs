@@ -2,6 +2,7 @@ namespace PotTrace.App.Views;
 
 using Microsoft.Win32;
 using PotTrace.Storage;
+using PotTrace.App.Services;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -71,7 +72,8 @@ public sealed partial class PrivacyWindow : Window
         PreviewKeyDown += KeyDownInWindow;
         PreviewMouseDown += (_, _) => Activity();
         PreviewMouseWheel += (_, _) => Activity();
-        Deactivated += (_, _) => { if (authenticating || editor) Lock(); };
+        Activated += (_, _) => UpdateShortcut();
+        Deactivated += (_, _) => { LeaveShortcut(); if (authenticating || editor) Lock(); };
         StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) Lock(); };
         IsVisibleChanged += (_, _) =>
         {
@@ -85,6 +87,7 @@ public sealed partial class PrivacyWindow : Window
         Closed += (_, _) =>
         {
             closed = true;
+            LeaveShortcut();
             clock.Stop();
             service.Locked -= AllLocked;
             service.GuestChanged -= GuestChanged;
@@ -110,15 +113,33 @@ public sealed partial class PrivacyWindow : Window
         if (IsGuest && modal == null && titleLanguage != L.Current.Code) GuestHome();
     }
 
+    private nint shortcutWindow;
+    private void UpdateShortcut()
+    {
+        if (!IsActive || closed)return;
+        shortcutWindow=new WindowInteropHelper(this).Handle;
+        app.ForegroundShortcut.Activate(shortcutWindow,service.Shortcuts.Conceal,() =>
+        {
+            var completion=service.ConcealAsync();
+            Dispatcher.InvokeAsync(()=>ClearForConcealment(completion),DispatcherPriority.Send);
+        });
+    }
+
+    private void LeaveShortcut()
+    {
+        if(shortcutWindow!=0)app.ForegroundShortcut.Leave(shortcutWindow);
+        shortcutWindow=0;
+    }
+
     private void KeyDownInWindow(object sender, KeyEventArgs e)
     {
         Activity();
-        if (e.Key == Key.P && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        if (HotkeyManager.Matches(e,service.Shortcuts.Conceal))
         {
             e.Handled = true;
             if (!e.IsRepeat) ConcealAll();
         }
-        else if (e.Key == Key.L && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && !IsGuest)
+        else if (HotkeyManager.Matches(e,service.Shortcuts.Lock) && !IsGuest)
         {
             e.Handled = true;
             LockAll();
@@ -252,6 +273,7 @@ public sealed partial class PrivacyWindow : Window
         Dispatcher.InvokeAsync(() =>
         {
             if (closed) return;
+            UpdateShortcut();
             if (access?.Revoked == true) { Lock(); return; }
             invalidatePreview?.Invoke();
             if (access == null)
@@ -298,7 +320,8 @@ public sealed partial class PrivacyWindow : Window
         page.Content = Layout(body, bottom: feedback);
         if (badge != null || access != null)
             entry = new EntryEvents(this, badge ?? page, () => modal == null && !editor && activeMenu?.IsOpen != true,
-                () => badge != null && service.MouseEntry, () => { if (access == null) Authenticate(); else ReturnHome(); });
+                () => badge != null && service.MouseEntry, () => { if (access == null) Authenticate(); else ReturnHome(); },
+                () => service.Shortcuts.Entry);
     }
     private string titleLanguage = "";
 
