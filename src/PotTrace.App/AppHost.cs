@@ -36,14 +36,9 @@ public partial class App
     private Services.HotkeyManager? hotkey;
     internal bool StudioUses(Storage.Shortcut chord)
     {
-        try
-        {
-            var text=File.ReadAllText(Path.Combine(dataDirectory,"studio-shortcuts.json"));
-            var keys=System.Text.Json.JsonSerializer.Deserialize<Dictionary<string,string>>(text);
-            if(keys!=null)return keys.Values.Any(value=>Services.HotkeyManager.ParseChord(value)==chord);
-        }
-        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException) {}
-        return chord is (3,'B' or 'M' or 'O') or (2,'Y' or 'Z');
+        var store=new BeautyPreview.StudioShortcutStore(Path.Combine(dataDirectory,"settings.json"),IsMpv);
+        return store.Load().ConflictsWithStatistics(new(chord.Modifiers,chord.Key),
+            key=>Services.HotkeyManager.Available(new Storage.Shortcut(key.Modifiers,key.Key)));
     }
     private volatile Services.ConcealShortcut? shortcut;
     internal Services.ConcealShortcut ForegroundShortcut => shortcut ??= new(Dispatcher);

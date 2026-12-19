@@ -47,34 +47,9 @@ Describe 'PotTrace package version check' {
         (Get-InstallVersionPlan '0.3.1-' $null).Action | Should Be 'Invalid'
     }
 }
-Describe 'Start menu hotkeys' {
+Describe 'Plain Start menu links' {
     . "$repo\packaging\Components.ps1"
     . "$repo\packaging\mpv\MpvMaintenance.ps1"
-    It 'accepts Windows shortcut combinations and rejects invalid or repeated modifiers' {
-        ConvertTo-ShortcutHotkey ' alt + CTRL + shift + f11 ' | Should Be 'Ctrl+Alt+Shift+F11'
-        ConvertTo-ShortcutHotkey 'shift+ctrl+0' | Should Be 'Ctrl+Shift+0'
-        ConvertTo-ShortcutHotkey 'none' | Should Be ''
-        foreach($invalid in 'A','Ctrl+H','Ctrl+Alt+','Win+Shift+K','Ctrl+Alt+F12','Ctrl+Alt+F0','Alt+Alt+K','Alt+Ctrl+Shift+Shift+K','Ctrl++Alt+K','Ctrl+Alt+Delete'){
-            {ConvertTo-ShortcutHotkey $invalid} | Should Throw
-        }
-    }
-    It 'edits, clears and resets both hotkeys without displaying a window' {
-        Add-Type -AssemblyName PresentationFramework
-        foreach($mpv in $true,$false){
-            $window=[Windows.Markup.XamlReader]::Parse([IO.File]::ReadAllText("$repo\packaging\Manager.xaml"))
-            try {
-                Initialize-ShortcutEditor $window -Mpv:$mpv
-                $field=$window.FindName('ShortcutHotkey')
-                $expected=if($mpv){'Ctrl+Alt+Shift+P'}else{'Ctrl+Alt+Shift+H'}
-                $field.Text | Should Be $expected
-                $field.Text='Ctrl+Alt+K'
-                $window.FindName('ClearHotkey').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
-                $field.Text | Should Be ''
-                $window.FindName('ResetHotkey').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
-                $field.Text | Should Be $expected
-            }finally{$window.Close()}
-        }
-    }
     It 'round trips an owned mpv link and protects other copies' {
         function Get-MpvOwner { @{Id='test-copy'} }
         function Get-MpvText($Chinese,$English){$English}
@@ -83,18 +58,17 @@ Describe 'Start menu hotkeys' {
         $path=Get-MpvLink $folder
         $shell=New-Object -ComObject WScript.Shell
         Set-MpvShortcut $TestDrive $true $folder
-        Get-ShortcutHotkey ($shell.CreateShortcut($path)) | Should Be 'Ctrl+Alt+Shift+P'
-        Set-MpvShortcut $TestDrive $true $folder -ShortcutHotkey 'Alt+Shift+K'
-        Set-MpvShortcut $TestDrive $true $folder
-        Get-ShortcutHotkey ($shell.CreateShortcut($path)) | Should Be 'Alt+Shift+K'
-        {Set-MpvShortcut $TestDrive $true $folder -ShortcutHotkey 'Ctrl++K'} | Should Throw
-        {Set-MpvShortcut "$TestDrive\other" $true $folder -ShortcutHotkey Default} | Should Throw
-        Get-ShortcutHotkey ($shell.CreateShortcut($path)) | Should Be 'Alt+Shift+K'
-        Set-MpvShortcut $TestDrive $true $folder -ShortcutHotkey None
-        Set-MpvShortcut $TestDrive $true $folder
+        $link=$shell.CreateShortcut($path)
+        $link.Hotkey | Should Be ''
+        $link.Hotkey='Ctrl+Shift+F9'
+        $link.Save()
+        Clear-MpvLegacyHotkey "$TestDrive\other" $folder
+        $shell.CreateShortcut($path).Hotkey | Should Not Be ''
+        {Set-MpvShortcut "$TestDrive\other" $true $folder} | Should Throw
+        Clear-MpvLegacyHotkey $TestDrive $folder
+        $shell.CreateShortcut($path).Hotkey | Should Be ''
         [BitConverter]::ToUInt16([IO.File]::ReadAllBytes($path),64) | Should Be 0
-        Set-MpvShortcut $TestDrive $true $folder -ShortcutHotkey Default
-        Get-ShortcutHotkey ($shell.CreateShortcut($path)) | Should Be 'Ctrl+Alt+Shift+P'
+        $shell.CreateShortcut($path).TargetPath | Should Be "$TestDrive\app\PotTrace.exe"
         Set-MpvShortcut $TestDrive $false $folder
         Test-Path -LiteralPath $path | Should Be $false
     }
@@ -123,7 +97,7 @@ Describe 'PotTrace owned installation' {
         $state.Product | Should Be 'Standard'
         ($state.Components -join ',') | Should Be 'Core'
     }
-    It 'preserves a custom Start menu hotkey during upgrade and repair in a private menu' {
+    It 'creates a plain Start menu link and clears only its own legacy binding on upgrade and repair' {
         # Stage the actual scripts with a private Programs directory. Never redirect HKCU.
         $menu="$package\menu"
         [void][IO.Directory]::CreateDirectory($menu)
@@ -141,43 +115,28 @@ Describe 'PotTrace owned installation' {
             $record="$player\Extension\Playback\Statistics\pottrace-install.json"
             $shell=New-Object -ComObject WScript.Shell
             $path="$menu\PotTrace 播放统计.lnk"
-            $output=& "$package\QuickSetup.ps1" @argsForSetup -ShortcutHotkey 'alt+ctrl+k'
-            ($output -join ' ') | Should Match 'Press Ctrl\+Alt\+K'
-            $before=(Get-FileHash $record).Hash
-            {& "$package\QuickSetup.ps1" @argsForSetup -ShortcutHotkey 'ctrl+ctrl+k'} | Should Throw
-            (Get-FileHash $record).Hash | Should Be $before
-            $active=(Get-Content $record -Raw -Encoding UTF8 | ConvertFrom-Json).ActiveDirectory
-            & "$package\QuickSetup.ps1" -PotPlayerPath $player -Action Shortcut -ShortcutHotkey 'Alt+Ctrl+4'
-            Get-ShortcutHotkey ($shell.CreateShortcut($path)) | Should Be 'Ctrl+Alt+4'
-            $saved=Get-Content $record -Raw -Encoding UTF8 | ConvertFrom-Json
-            $saved.ActiveDirectory | Should Be $active
-            $saved.ShortcutHotkey | Should Be 'Ctrl+Alt+4'
-            {& "$package\QuickSetup.ps1" -PotPlayerPath $player -Action Shortcut} | Should Throw
+            & "$package\QuickSetup.ps1" @argsForSetup
             $link=$shell.CreateShortcut($path)
+            $link.Hotkey | Should Be ''
+            $target=$link.TargetPath
             $link.TargetPath="$player\other.exe"
-            $link.Save()
-            {& "$package\QuickSetup.ps1" -PotPlayerPath $player -Action Shortcut -ShortcutHotkey None} | Should Throw
-            Get-ShortcutHotkey ($shell.CreateShortcut($path)) | Should Be 'Ctrl+Alt+4'
-            $link.TargetPath="$active\PotTrace.exe"
-            $link.Save()
-            $link=$shell.CreateShortcut($path)
             $link.Hotkey='Ctrl+Shift+F7'
+            $link.Save()
+            {& "$package\Install.ps1" -PotPlayerPath $player} | Should Throw
+            $shell.CreateShortcut($path).Hotkey | Should Not Be ''
+            $link.TargetPath=$target
             $link.Save()
             $manifest=Get-Content "$package\manifest.json" -Raw | ConvertFrom-Json
             $manifest.Version='0.2.0'
             $manifest | ConvertTo-Json -Depth 4 | Set-Content "$package\manifest.json"
             & "$package\QuickSetup.ps1" @argsForSetup
-            Get-ShortcutHotkey ($shell.CreateShortcut($path)) | Should Be 'Ctrl+Shift+F7'
+            $shell.CreateShortcut($path).Hotkey | Should Be ''
+            $saved=Get-Content $record -Raw -Encoding UTF8 | ConvertFrom-Json
+            $saved.PSObject.Properties.Name -contains 'ShortcutHotkey' | Should Be $false
+            [BitConverter]::ToUInt16([IO.File]::ReadAllBytes($path),64) | Should Be 0
             [IO.File]::Delete($path)
             & "$package\Install.ps1" -PotPlayerPath $player
-            Get-ShortcutHotkey ($shell.CreateShortcut($path)) | Should Be 'Ctrl+Shift+F7'
-            $output=& "$package\QuickSetup.ps1" @argsForSetup -ShortcutHotkey None
-            ($output -join ' ') | Should Not Match 'Press Ctrl'
-            [BitConverter]::ToUInt16([IO.File]::ReadAllBytes($path),64) | Should Be 0
-            & "$package\QuickSetup.ps1" @argsForSetup
-            Get-ShortcutHotkey ($shell.CreateShortcut($path)) | Should Be ''
-            & "$package\QuickSetup.ps1" @argsForSetup -ShortcutHotkey Default
-            Get-ShortcutHotkey ($shell.CreateShortcut($path)) | Should Be 'Ctrl+Alt+Shift+H'
+            $shell.CreateShortcut($path).Hotkey | Should Be ''
             & "$package\Uninstall.ps1" -PotPlayerPath $player
             Test-Path -LiteralPath $path | Should Be $false
         }finally{$env:LOCALAPPDATA=$oldLocal}

@@ -81,7 +81,7 @@ $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 ### mpv 安装
 
 1. 解压 mpv 包，运行 **Install.cmd**，选择原版 `mpv.exe`。选择组件后点击「创建便携副本」。安装器新建 `PotTrace-mpv-Standard` 或 `PotTrace-mpv-Studio`，保留原版程序和文件关联。Studio Lite 可使用 PotPlayer Studio Full 中的 `studio/offline` 作为资源目录。
-2. 用**新目录中的 mpv.exe** 打开本地视频。按 **Ctrl+Alt+P** 查看统计，默认详细模式。可选的开始菜单快捷方式 **Ctrl+Alt+Shift+P** 能在后台未运行时启动统计窗口。默认不创建。
+2. 用**新目录中的 mpv.exe** 打开本地视频。按 **Ctrl+Alt+P** 查看统计，默认详细模式。可选择在开始菜单添加普通快捷方式，默认不创建。
 3. Studio 播放窗口在前台时，按 **Ctrl+Alt+M** 打开面板，**Ctrl+Alt+B** 开关效果，按住 **Ctrl+Alt+O** 对比原画。暂停统计不会关闭美颜预览。
 
 mpv 仅统计已载入的本地视频，不含 URL、UNC 路径、图片和纯音频。计时采样间隔约 100 毫秒。
@@ -93,11 +93,10 @@ mpv 仅统计已载入的本地视频，不含 URL、UNC 路径、图片和纯�
 | 操作 | 默认快捷键 | 修改位置 |
 | --- | --- | --- |
 | 打开播放统计 | PotPlayer 用 `Ctrl+Alt+H`，mpv 用 `Ctrl+Alt+P` | 统计设置 → 外观与快捷键 |
-| 启动尚未运行的统计程序 | PotPlayer 用 `Ctrl+Alt+Shift+H`，mpv 用 `Ctrl+Alt+Shift+P` | 组件管理 → 开始菜单启动热键 |
 | 显示面板、开关美颜、按住看原画 | `Ctrl+Alt+M`、`Ctrl+Alt+B`、`Ctrl+Alt+O` | Studio 面板 → Studio 快捷键 |
 | 撤销、重做 | `Ctrl+Z`、`Ctrl+Y` | Studio 面板 → Studio 快捷键，仅在面板内生效 |
 
-应用内支持 Ctrl、Alt、Shift、Win 中的修饰键与字母、数字或 F1–F11 组合。开始菜单使用 Ctrl、Alt、Shift 中至少两个修饰键。已有入口可点「仅保存热键」，清空后仍能从开始菜单启动。mpv 的开始菜单入口默认不创建。若系统或其他应用占用了组合，请换一组未使用的按键。
+应用内支持 Ctrl、Alt、Shift、Win 中的修饰键与字母、数字或 F1–F11 组合。开始菜单入口不绑定全局热键。若系统或其他应用占用了组合，请换一组未使用的按键。
 
 ### 已有 mpv 副本怎样升级
 

@@ -3,6 +3,21 @@ using System.Text.Json;
 
 public class ShortcutTests
 {
+    [Theory]
+    [InlineData('M')]
+    [InlineData('O')]
+    public void StatisticsCannotTakeTheLastWorkingStudioShortcut(char letter)
+    {
+        var candidate = new StudioChord(7, letter);
+        var defaults = StudioShortcuts.Defaults;
+        Assert.True(defaults.ConflictsWithStatistics(new(3,letter), _ => true));
+        Assert.True(defaults.ConflictsWithStatistics(candidate, _ => false));
+        Assert.False(defaults.ConflictsWithStatistics(candidate, _ => true));
+        var changed = defaults with { Panel = new(6,0x70), Original = new(6,0x72) };
+        Assert.False(changed.ConflictsWithStatistics(candidate, _ => false));
+        Assert.True(changed.ConflictsWithStatistics(changed.Panel, _ => true));
+    }
+
     [Fact]
     public void RegistrationUsesFreeCombinationsAndNeverClaimsTheStatisticsShortcut()
     {

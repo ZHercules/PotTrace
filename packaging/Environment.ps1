@@ -3,47 +3,17 @@
  'd3d11-output-mode'='window';'d3d11-output-format'='rgba8';'d3d11-output-csp'='srgb'
 }
 
-# Both installers create Windows shell links. Their hotkeys are independent of
-# the shortcuts registered by the running app.
-function ConvertTo-ShortcutHotkey([string]$Hotkey,[switch]$Mpv){
- $text=$Hotkey.Trim()
- if(!$text -or $text -eq 'None'){return ''}
- if($text -eq 'Default'){
-  if($Mpv){return 'Ctrl+Alt+Shift+P'}
-  return 'Ctrl+Alt+Shift+H'
- }
- $parts=$text -split '\s*\+\s*'
- $key=$parts[-1].ToUpperInvariant()
- $modifiers=@('Ctrl','Alt','Shift' | Where-Object {$_ -in $parts})
- if($modifiers.Count -lt 2 -or $modifiers.Count+1 -ne $parts.Count -or $key -cnotmatch '^([A-Z0-9]|F([1-9]|10|11))\z'){
-  throw (Get-SetupText '启动热键需包含 Ctrl、Alt、Shift 中的两个或三个，再加 A–Z、0–9 或 F1–F11。留空可清除热键。')
- }
- return ($modifiers+$key) -join '+'
-}
-function Get-ShortcutHotkey($Link){
- # WScript can return Alt+Ctrl in the opposite order. Preserve custom keys
- # outside the editor's supported range when upgrading an existing link.
- $text=[string]$Link.Hotkey
- try{ConvertTo-ShortcutHotkey $text}catch{$text}
-}
-function Save-SetupShortcut($Link,[string]$Hotkey){
- if($Hotkey -and $Hotkey -ne $Link.Hotkey){$Link.Hotkey=$Hotkey}
+# WScript.Hotkey = '' can leave VK_XBUTTON1 in the .lnk. Use the
+# shell's numeric field only after the caller verified shortcut ownership.
+function Save-SetupShortcut($Link){
  $Link.Save()
- if(!$Hotkey -and $Link.Hotkey){
-  # WScript.Hotkey = '' can store VK_XBUTTON1. Set a real zero via the shell.
+ if($Link.Hotkey){
   $path=$Link.FullName
   $folder=(New-Object -ComObject Shell.Application).NameSpace([IO.Path]::GetDirectoryName($path))
   $item=$folder.ParseName([IO.Path]::GetFileName($path)).GetLink
   $item.Hotkey=0
   $item.Save($path)
  }
-}
-function Initialize-ShortcutEditor($Window,[switch]$Mpv){
- $field=$Window.FindName('ShortcutHotkey')
- $default=ConvertTo-ShortcutHotkey Default -Mpv:$Mpv
- $Window.FindName('ResetHotkey').Add_Click({$field.Text=$default}.GetNewClosure())
- $Window.FindName('ClearHotkey').Add_Click({$field.Clear()}.GetNewClosure())
- $field.Text=$default
 }
 
 # Only fixed playback, extension and renderer keys are eligible. Never persist a

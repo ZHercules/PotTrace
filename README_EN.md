@@ -81,7 +81,7 @@ $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 ### mpv setup
 
 1. Extract the mpv package, run **Install.cmd** and choose the original `mpv.exe`. Select components and click **Create portable copy**. The new `PotTrace-mpv-Standard` or `PotTrace-mpv-Studio` folder leaves the original player and file associations intact. Studio Lite accepts the `studio/offline` directory from PotPlayer Studio Full.
-2. Open a local video with **mpv.exe in the new folder**. Use **Ctrl+Alt+P** for history. Detailed tracking is enabled by default. An optional Start menu shortcut, **Ctrl+Alt+Shift+P**, can launch statistics when the background app is closed.
+2. Open a local video with **mpv.exe in the new folder**. Use **Ctrl+Alt+P** for history. Detailed tracking is enabled by default. You can also add a Start menu shortcut.
 3. With Studio in the foreground, press **Ctrl+Alt+M** for the panel, **Ctrl+Alt+B** to toggle effects and hold **Ctrl+Alt+O** to compare. Pausing tracking keeps the preview available.
 
 mpv samples local video at roughly 100 ms intervals. It excludes URLs, UNC paths, images and audio-only files.
@@ -93,11 +93,10 @@ In current source builds, type a new combination and save it. To undo your chang
 | Action | Default | Where to change it |
 | --- | --- | --- |
 | Open playback statistics | `Ctrl+Alt+H` for PotPlayer or `Ctrl+Alt+P` for mpv | Statistics settings |
-| Start statistics while the app is closed | `Ctrl+Alt+Shift+H` for PotPlayer or `Ctrl+Alt+Shift+P` for mpv | Component manager, Start menu hotkey |
 | Show the panel, toggle effects, hold to compare | `Ctrl+Alt+M`, `Ctrl+Alt+B`, `Ctrl+Alt+O` | Studio shortcuts in the panel |
 | Undo, redo | `Ctrl+Z`, `Ctrl+Y` | Studio shortcuts, active in the panel only |
 
-Combine Ctrl, Alt, Shift or Win with a letter, digit or F1–F11. Start menu hotkeys need at least two modifiers from Ctrl, Alt and Shift. Choose **Save hotkey only** to update an existing link. Clearing its hotkey keeps the link. The mpv link is optional. If another app or Windows has claimed the combination, choose a different one.
+Combine Ctrl, Alt, Shift or Win with a letter, digit or F1–F11. Start menu shortcuts have no global hotkey. If another app or Windows has claimed the combination, choose a different one.
 
 ### Upgrading an existing mpv copy
 

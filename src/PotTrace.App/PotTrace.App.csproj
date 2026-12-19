@@ -15,6 +15,7 @@
     <RuntimeHostConfigurationOption Include="PotTrace.HistoryFormat" Value="PTC1" />
     <EmbeddedResource Include="Localization/English.json" LogicalName="PotTrace.English.json" />
     <Compile Include="../../packaging/ReleaseVersion.cs" Link="Versioning/ReleaseVersion.cs" />
+    <Compile Include="../../probes/BeautyProbe/Preview/StudioShortcuts.cs" Link="Services/StudioShortcuts.cs" />
     <ProjectReference Include="../PotTrace.Storage/PotTrace.Storage.csproj" />
   </ItemGroup>
 </Project>

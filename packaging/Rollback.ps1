@@ -52,7 +52,13 @@ foreach($name in $paths.Keys){
 if($beauty){
  foreach($name in $studioNames){if(!$next[$name]){throw (Get-SetupText '缺少组件备份 {0}' $name)}}
 }
-try{Restore-Activation $paths $next}
+try{
+ Restore-Activation $paths $next
+ if($next['menu.lnk']){
+  $link=Get-PotMenuShortcut $prior
+  if($link.Hotkey){Save-SetupShortcut $link}
+ }
+}
 catch{
  $reason=$_
  Restore-Activation $paths $now

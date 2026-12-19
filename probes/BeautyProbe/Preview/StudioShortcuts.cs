@@ -3,6 +3,9 @@ using System.Text.Json;
 
 namespace PotTrace.BeautyPreview;
 
+// Keep the original WM_HOTKEY identifiers stable, even when the keys change.
+internal enum PreviewAction { None, Restore, Undo, Redo, Panel = 'M', Toggle = 'B', Original = 'O' }
+
 // The Win32 MOD_* flags are also the WPF ModifierKeys values.
 internal readonly record struct StudioChord(int Modifiers, int Key)
 {
@@ -63,6 +66,17 @@ internal sealed record StudioShortcuts(StudioChord Panel, StudioChord Toggle, St
     }
 
     private StudioChord[] All => [Panel, Toggle, Original, Undo, Redo];
+
+    // The global shortcut is saved while Studio is in the background and
+    // has released its keys. Account for the fallback it will need on return.
+    public bool ConflictsWithStatistics(StudioChord candidate, Func<StudioChord, bool> available)
+    {
+        if (All.Contains(candidate)) return true;
+        if (candidate.Modifiers != 7) return false;
+        var primary = candidate with { Modifiers = 3 };
+        return ((primary == Panel && Panel == Defaults.Panel) ||
+                (primary == Original && Original == Defaults.Original)) && !available(primary);
+    }
 
     public void ValidateChange(StudioShortcuts previous, StudioChord statistics,
         IReadOnlyDictionary<PreviewAction, StudioChord> active, Func<PreviewAction, StudioChord, bool> checkLocal)

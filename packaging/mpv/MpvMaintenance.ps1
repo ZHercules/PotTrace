@@ -34,7 +34,7 @@ function Get-MpvLink([string]$Folder){
 function Test-MpvShortcutOwner($Link,[string]$Player,$Owner){
     $Link.TargetPath -eq "$Player\app\PotTrace.exe" -and $Link.Description -ceq "PotTrace mpv $($Owner.Id)"
 }
-function Set-MpvShortcut([string]$Player,[bool]$Enable,[string]$Folder,[string]$ShortcutHotkey){
+function Set-MpvShortcut([string]$Player,[bool]$Enable,[string]$Folder){
     $owner=Get-MpvOwner $Player
     $path=Get-MpvLink $Folder
     if(!$Enable -and ![IO.File]::Exists($path)){return}
@@ -50,10 +50,15 @@ function Set-MpvShortcut([string]$Player,[bool]$Enable,[string]$Folder,[string]$
     $link.Arguments=''
     $link.WorkingDirectory="$Player\app"
     $link.Description="PotTrace mpv $($owner.Id)"
-    $key=if($PSBoundParameters.ContainsKey('ShortcutHotkey')){ConvertTo-ShortcutHotkey $ShortcutHotkey -Mpv}
-         elseif([IO.File]::Exists($path)){Get-ShortcutHotkey $link}
-         else{ConvertTo-ShortcutHotkey Default -Mpv}
-    Save-SetupShortcut $link $key
+    Save-SetupShortcut $link
+}
+function Clear-MpvLegacyHotkey([string]$Player,[string]$Folder){
+    $path=Get-MpvLink $Folder
+    if(![IO.File]::Exists($path)){return}
+    $link=(New-Object -ComObject WScript.Shell).CreateShortcut($path)
+    if($link.Hotkey -and (Test-MpvShortcutOwner $link $Player (Get-MpvOwner $Player))){
+        Save-SetupShortcut $link
+    }
 }
 function Get-MpvTree([string]$Root){
     # No following junctions, including in a rollback snapshot or uninstall target.
@@ -201,6 +206,7 @@ function Invoke-MpvMaintenance {
             $restoreData=if($DeleteData){"$saved\Data"}else{"$Player\Data"}
             Invoke-SetupEnvironment -Player $Player -Data $restoreData -Backend mpv -Restore
         }
+        if($Action -ne 'Uninstall'){Clear-MpvLegacyHotkey $Player}
         "OK $Action"
     }catch{
         $errorRecord=$_

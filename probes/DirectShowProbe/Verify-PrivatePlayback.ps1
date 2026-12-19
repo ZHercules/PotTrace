@@ -4,6 +4,9 @@
 param(
     [Parameter(Mandatory)][string]$PlayerDirectory,
     [Parameter(Mandatory)][string]$Package,
+    [switch]$ShortcutTest,
+    [switch]$Mpv,
+    [switch]$AcceptMetrics,
     [switch]$MatchRegisteredPlayer,
     [ValidateRange(0,10000)][int]$DelayConfirmationMs=0,
     [ValidateSet('Together','SkipFirst','BatchSecond')][string]$ConfirmationDelivery='Together',
@@ -21,6 +24,11 @@ $priorLocal=$env:LOCALAPPDATA
 $priorRuntime=$env:DOTNET_ROOT
 Push-Location $repo
 try {
+    if($Mpv -and (!$ShortcutTest -or $MatchRegisteredPlayer)){throw 'mpv requires the isolated shortcut test'}
+    if($ShortcutTest){
+        if(!$AcceptMetrics){throw 'The shortcut test uses the bundled face model. Review the MediaPipe metrics notice first.'}
+        if(Get-Process -Name PotPlayerMini64,mpv,PotTrace,PotTrace.BeautyPreview -ErrorAction SilentlyContinue){throw 'Exit other players and statistics hosts first'}
+    }
     if($MatchRegisteredPlayer){
         $profile='Registry::HKEY_CURRENT_USER\Software\DAUM'
         $exe=Get-ItemPropertyValue -LiteralPath "$profile\PotPlayer64" -Name ProgramPath
@@ -42,6 +50,11 @@ try {
     if($LASTEXITCODE){throw 'Probe build failed'}
     if(Test-Path -LiteralPath "$repo\.tools\dotnet\dotnet.exe"){$env:DOTNET_ROOT="$repo\.tools\dotnet"}
     if(Get-Process -Name PotPlayerMini64 -ErrorAction SilentlyContinue){throw 'Another PotPlayer is already running'}
+    if($Mpv){
+        & "$bundle\Install.ps1" -MpvDirectory $source -Destination $case -Components Beauty,Face -ConfigureEnvironment -AcceptMetrics
+        $null=New-Item -ItemType Directory -Path "$case\Local"
+        $env:LOCALAPPDATA="$case\Local"
+    }else{
     $null=New-Item -ItemType Directory -Path $case
     $null=New-Item -ItemType Directory -Path $data,$player,"$case\Local"
     $env:LOCALAPPDATA="$case\Local"
@@ -56,7 +69,7 @@ try {
         'VideoRen2=15','RepeatPlay2=1','SeamlessPlay=0','PauseOnMin=0','AutoPauseResume=0',
         '[PotTraceFixture]','Isolated=1'
     $studio=@($Scenario | Where-Object {$_ -in 'beauty','original','originalFolder'}).Count -gt 0
-    $component=if($studio){'Beauty'}else{'Core'}
+    $component=if($ShortcutTest){'Face'}elseif($studio){'Beauty'}else{'Core'}
     & "$bundle\Install.ps1" -PotPlayerPath $player -InstallRoot "$case\Programs" -DataRoot $data -Components $component -ConfigureEnvironment
     $bridge="$player\Extension\Playback\Statistics\pottrace-bridge.ini"
     if ($Scenario -like 'conceal*') {
@@ -110,8 +123,19 @@ void PlaybackResume(const string &in path) { if (!pendingOpen) Send("Resume",pat
     }
     $channel='test'+[guid]::NewGuid().ToString('N')
     [IO.File]::WriteAllText($bridge,[IO.File]::ReadAllText($bridge).Replace('Channel=main',"Channel=$channel"),[Text.Encoding]::Unicode)
+    }
     $ffmpeg=python -c "import site; site.addsitedir('.tools/python'); import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
     if($LASTEXITCODE){throw 'Install imageio-ffmpeg for the synthetic clip'}
+    if($ShortcutTest){
+        $image="$repo\.tools\beauty-runtime\astronaut.png"
+        if((Get-FileHash -LiteralPath $image).Hash -ne '88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5'){throw 'Invalid public fixture'}
+        & $ffmpeg -nostdin -hide_banner -loglevel error -loop 1 -i $image -vf 'crop=384:216:32:12,scale=960:540' -t 120 -r 25 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\keys.mp4"
+        if($LASTEXITCODE){throw 'Fixture generation failed'}
+        Write-Output "Isolated shortcut test $case"
+        & "$PSScriptRoot\PrivatePlayback\bin\Release\net10.0-windows\PrivatePlayback.exe" $case shortcuts
+        if($LASTEXITCODE){throw 'Shortcut playback probe failed'}
+        return
+    }
     & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'color=c=blue:s=320x180:r=30:d=15' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\a.mp4"
     if($LASTEXITCODE){throw 'Clip generation failed'}
     if ($Scenario -match '^conceal(Load|Busy|Four|Custom)$') {

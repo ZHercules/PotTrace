@@ -39,7 +39,7 @@ v0.3.3 支持管理已有的便携副本。v0.3.2 更新包创建的受管副本
 1. 双击 **Install.cmd** 或 **组件管理.cmd**，选择原版 `mpv.exe` 创建独立副本。选择已安装的副本可调整组件。Studio 包可仅安装统计，也可选基础美颜、精准面部、美体和人物同步。后两项各自依赖精准面部。仅选择基础美颜时无需 AI 模型。
 2. 统计窗口和管理器的 **检查更新** 由用户手动触发，通过 GitHub 查询匹配 mpv 产品及 Lite / Full 规格的发行包。不会自动下载或安装。原版播放器尚未安装 PotTrace 时，管理器比较当前安装包版本。切换规格请使用目标包。
 3. 先备份历史并退出副本、面板和托盘。在目标包中选择已安装副本，核对版本与勾选项后应用。降级需确认。更新会先在临时目录自检，再替换程序，保留独立标识和 Data。确认后仅保留上一次程序快照。**回退上一版** 切换程序及组件，统计库仍保持当前内容。旧程序可能无法读取新库。**撤销修复** 只撤销对应版本的文件修复。
-4. 可选的开始菜单快捷方式使用 **Ctrl+Alt+Shift+P** 冷启动统计。默认不创建。移动便携目录前先取消快捷方式，再在新位置启用，以免旧路径失效。
+4. 可选的开始菜单快捷方式默认不创建。移动便携目录前先取消快捷方式，再在新位置启用，以免旧路径失效。
 5. **快速卸载.cmd** 可移除本副本的 PotTrace、修复及回退文件，保留便携播放器、个人配置和原版 mpv。默认保留 Data。删除全部历史与设置需要额外确认。彻底移除整个便携副本时，请先备份，再自行删除该副本目录。
 
 暂停或关闭统计时，插件停止读取影片路径和播放进度，统计引擎结束当前会话。恢复后从当前时刻重新计时。Studio 继续接收换片、暂停和重绘信号，仍可预览和精修。
@@ -55,7 +55,7 @@ v0.3.2 的更新包包含 `Manage.ps1`，版本号不变。如果原安装包没
 
 ## 快捷键
 
-统计设置可修改打开窗口的组合键。在 Studio 面板下方的「Studio 快捷键」中可分别设置显示面板、开关美颜、按住对比、撤销和重做。输入新组合或恢复默认后保存。需要冷启动时，在组件管理中勾选开始菜单快捷方式，填写启动热键并选择「仅保存热键」。清空热键仍保留开始菜单入口。
+统计设置可修改打开窗口的组合键。在 Studio 面板下方的「Studio 快捷键」中可分别设置显示面板、开关美颜、按住对比、撤销和重做。输入新组合或恢复默认后保存。组件管理中的「开始菜单快捷方式」只添加普通入口。
 
 ## 使用
 
@@ -93,7 +93,7 @@ Each installation has its own ID and `Data` directory. Use the File menu to back
 
 ### Shortcuts
 
-Use statistics settings to change the shortcut for opening history. Under Studio shortcuts, set the panel, toggle, hold-to-compare, undo and redo keys and save. In the component manager, enable the optional Start menu link and choose **Save hotkey only**. Clearing the hotkey keeps the link.
+Use statistics settings to change the shortcut for opening history. Under Studio shortcuts, set the panel, toggle, hold-to-compare, undo and redo keys and save. The component manager offers an optional Start menu link without a hotkey.
 
 ### Components and maintenance
 
@@ -102,7 +102,7 @@ PotTrace v0.3.3 can update a managed copy created by the refreshed v0.3.2 instal
 - Run **Install.cmd** or **Manage.cmd**. Select the original executable to create a portable copy, or select a managed copy to change components. Studio can install tracking alone, basic beauty without AI, or precision face with optional body and person matching.
 - **Check updates** in the manager or statistics window looks for matching mpv releases on GitHub on request. For a fresh install it compares the package version. There is no automatic download. Choose the desired package to switch products or editions.
 - Back up history and exit the player, panel and tray before applying changes. Setup tests a staged copy before activation. Downgrades require confirmation. Rollback restores the previous program and components while keeping current Data and the private channel. Older software may require the database backup taken before an upgrade. Undo repair only reverses file repairs.
-- Optional **Ctrl+Alt+Shift+P** starts statistics through a Start menu shortcut. Disable the shortcut before moving the copy and enable it again at the new location.
+- You can launch statistics from the optional Start menu shortcut. Disable the shortcut before moving the copy and enable it again at the new location.
 - **Uninstall.cmd** removes PotTrace, repair backups and the rollback snapshot. The portable player and personal profile remain. Keeping Data is the default. Removing history and settings requires a second confirmation.
 - Pausing tracking ends the session and stops the plugin from reading paths and positions. Resume begins a fresh session. Studio continues to receive film changes, pause state and redraw requests.
 

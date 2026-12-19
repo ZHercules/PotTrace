@@ -9,9 +9,6 @@ using System.Windows.Threading;
 
 namespace PotTrace.BeautyPreview;
 
-// Keep the original WM_HOTKEY identifiers stable, even when the keys change.
-internal enum PreviewAction { None, Restore, Undo, Redo, Panel = 'M', Toggle = 'B', Original = 'O' }
-
 internal sealed class PreviewKeys
 {
     public bool Active { get; private set; }

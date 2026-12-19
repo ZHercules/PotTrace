@@ -54,6 +54,19 @@
 
 Studio 场景需保持测试视频窗口无遮挡。仅从测试视频区域读取单点色值，不保存截图。故障注入前按路径和进程身份核对测试对象。不要在挂起测试进程期间强制终止脚本。
 
+#### 实播检查统计和 Studio 快捷键
+
+仅在明确允许前台输入的交互桌面上运行。先退出两款播放器、统计窗口、后台与 Studio。逐个运行下面的命令，期间不要使用键盘和鼠标。使用解压后的 Studio Full 测试包和本机已校验的公开测试图片 `.tools/beauty-runtime/astronaut.png`。精准面部依赖本机 MediaPipe，可能向 Google 发送使用和性能指标。确认接受后再使用 `-AcceptMetrics`。
+
+```powershell
+.\probes\DirectShowProbe\Verify-PrivatePlayback.ps1 -PlayerDirectory out/beauty-player -Package artifacts/v0.3.4-privacy.12-win11-x64-potplayer-dev-studio-full -MatchRegisteredPlayer -ShortcutTest -AcceptMetrics
+.\probes\DirectShowProbe\Verify-PrivatePlayback.ps1 -PlayerDirectory out/source-mpv -Package artifacts/v0.3.4-mpv.12-win11-x64-mpv-dev-studio-full -Mpv -ShortcutTest -AcceptMetrics
+```
+
+mpv 的源目录应只含播放器原始文件。每次运行创建全新的播放器、凭据和历史目录。探针在三个独立进程周期内依次验证默认快捷键、通过实际设置界面改键、重启后的新旧快捷键。使用 Ctrl + Shift + F1 至 F9 依次测试面板、美颜、原画、撤销、重做、打开统计、本人入口、上锁和遮蔽。未占用的组合才可参与测试。若默认面板或原画组合已被占用，测试 Studio 的加 Shift 备用组合，跳过已被占用的原组合。
+
+发键前核对进程路径、窗口归属、前台和按键状态。按住原画时检查渲染器回执，精修通过已校验的测试窗口产生一笔，再核对撤销和重做后的笔画数。检查临时占用解除后的重新注册、切出统计窗口时释放、管理记录不进入本人验证、重复遮蔽不恢复、加密样本与归档时间。不会在开始菜单注册热键。另用 `tests/packaging/Verify-StartMenuMigration.ps1` 的 `-Previous`、`-Package` 和 `-PlayerDirectory` 在工作区验证 PotPlayer 的旧入口迁移。
+
 #### 隔离实播验证快捷遮蔽
 
 **仅在允许短暂切换前台窗口的交互桌面上执行。** 先退出其他 PotPlayer，执行期间避免操作键盘或切换焦点。只有显式指定本节的遮蔽场景才会用 Windows `SendInput` 发送 Ctrl + Shift + P。`concealCustom` 还会发送 Ctrl + Shift + F9。脚本在发键前核对测试宿主、窗口归属、焦点和相关按键状态，不满足条件就中止。请勿把这组场景加入无人值守测试。

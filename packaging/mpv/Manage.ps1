@@ -3,16 +3,11 @@ param(
     [ValidateSet('RestoreEnvironment','Manage','Diagnose','Repair','Undo','Apply','Rollback','Uninstall','Shortcut','RemoveShortcut','Updates','QuickRemove')][string]$Action='Manage',
     [switch]$ConfigureEnvironment,[string[]]$Components,[switch]$AllowDowngrade,[switch]$DownloadModels,[switch]$AcceptMetrics,[switch]$DeleteData,
     [string]$MpvDirectory,[string]$ReportPath,[string]$AssetDirectory,
-    [ValidateSet('auto','en-US','zh-CN')][string]$Language='auto',
-    [string]$ShortcutHotkey
+    [ValidateSet('auto','en-US','zh-CN')][string]$Language='auto'
 )
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\MpvDiagnostics.ps1"
 Set-SetupLanguage $Language
-$shortcutOptions=@{}
-if($PSBoundParameters.ContainsKey('ShortcutHotkey')){
-    $shortcutOptions.ShortcutHotkey=ConvertTo-ShortcutHotkey $ShortcutHotkey -Mpv
-}
 function Select-MpvPlayer {
     Add-Type -AssemblyName PresentationFramework
     $picker=New-Object Microsoft.Win32.OpenFileDialog
@@ -58,10 +53,9 @@ switch($Action){
     'RestoreEnvironment'{Restore-MpvEnvironment $player; 'OK';return}
     'QuickRemove'{if(Request-MpvRemoval $player){'OK'};return}
     'Updates'{Show-MpvUpdates $player;return}
-    {$_ -in 'Shortcut','RemoveShortcut'}{Set-MpvShortcut $player ($Action -eq 'Shortcut') @shortcutOptions;return}
+    {$_ -in 'Shortcut','RemoveShortcut'}{Set-MpvShortcut $player ($Action -eq 'Shortcut');return}
     {$_ -in 'Apply','Rollback','Uninstall'}{
         Invoke-MpvMaintenance -Player $player -Action $Action -Components $Components -AssetDirectory $AssetDirectory -DownloadModels:$DownloadModels -AcceptMetrics:$AcceptMetrics -AllowDowngrade:$AllowDowngrade -DeleteData:$DeleteData -ConfigureEnvironment:$ConfigureEnvironment
-        if($Action -eq 'Apply' -and $shortcutOptions.Count){Set-MpvShortcut $player $true @shortcutOptions}
         return
     }
 }
@@ -82,12 +76,10 @@ foreach($name in 'ConfigureEnvironment','RestoreEnvironment','EnvironmentNote','
     Set-Variable -Name "ui$name" -Value $window.FindName($name)
 }
 $window.MaxHeight=[Math]::Max(320,[Windows.SystemParameters]::WorkArea.Height-32)
-foreach($name in 'Core','Beauty','Face','Body','Person','Remove','Apply','Undo','Notice','Online','MpvUpdates','MpvShortcut','ShortcutHotkey','ShortcutEditor','SaveHotkey'){
+foreach($name in 'Core','Beauty','Face','Body','Person','Remove','Apply','Undo','Notice','Online','MpvUpdates','MpvShortcut'){
     Set-Variable -Name "ui$name" -Value $window.FindName($name)
 }
 $uiMpvUpdates.Visibility=$uiMpvShortcut.Visibility='Visible'
-Initialize-ShortcutEditor $window -Mpv
-$uiMpvShortcut.Add_Click({$uiShortcutEditor.IsEnabled=$uiMpvShortcut.IsChecked})
 $layout=[xml][IO.File]::ReadAllText("$PSScriptRoot\Manager.xaml")
 $uiDetails.IsExpanded=$false
 $uiDetailsText.MaxHeight=260
@@ -107,12 +99,13 @@ foreach($box in $uiBeauty,$uiFace){$box.Add_Click($updateSelection)}
 $refresh={
     $uiRepair.IsEnabled=$uiRestore.IsEnabled=$uiExport.IsEnabled=$false
     $uiApply.IsEnabled=$uiRemove.IsEnabled=$uiUndo.IsEnabled=$false
-    foreach($name in 'Core','Beauty','Face','Body','Person','Remove','Undo','Notice','Online','MpvShortcut','ShortcutLabel','ResetHotkey','ClearHotkey','SaveHotkey','ShortcutHint'){
+    foreach($name in 'Core','Beauty','Face','Body','Person','Remove','Undo','Notice','Online'){
         $node=$layout.SelectSingleNode("//*[@Name='$name']")
-        $key=if($name -in 'Notice','ShortcutHint'){'Text'}else{'Content'}
+        $key=if($name -eq 'Notice'){'Text'}else{'Content'}
         $window.FindName($name).$key=Get-SetupText ($node.GetAttribute($key))
     }
     $uiMpvUpdates.Content=Get-MpvText '检查更新' 'Check updates'
+    $uiMpvShortcut.Content=Get-MpvText '开始菜单快捷方式' 'Start menu shortcut'
     $window.Title='PotTrace · mpv'
     $uiTarget.Text=$session.Player
     $uiReselect.Content=Get-SetupText '重选播放器'
@@ -140,7 +133,6 @@ $refresh={
         }
         $uiRestoreEnvironment.IsEnabled=$owner -and [IO.File]::Exists((Get-EnvironmentBackup "$($session.Player)\Data"))
         $session.State=$owner.State
-        $uiSaveHotkey.Visibility=if($owner){'Visible'}else{'Collapsed'}
         if($owner){
             $uiCurrent.Text+="  ·  $($owner.State.Product) $($owner.State.Edition)    $($owner.State.Components -join ' · ')"
         }
@@ -152,19 +144,12 @@ $refresh={
             $uiConfigureEnvironment.IsChecked=$false
             $session.Selected=$session.Player
             $session.Shortcut=$false
-            $session.Hotkey=ConvertTo-ShortcutHotkey Default -Mpv
-            if($owner){
-                $linkPath=Get-MpvLink
-                if([IO.File]::Exists($linkPath)){
-                    $link=(New-Object -ComObject WScript.Shell).CreateShortcut($linkPath)
-                    $session.Shortcut=Test-MpvShortcutOwner $link $session.Player $owner
-                    if($session.Shortcut){$session.Hotkey=Get-ShortcutHotkey $link}
-                }
+            $linkPath=Get-MpvLink
+            if($owner -and [IO.File]::Exists($linkPath)){
+                $shell=New-Object -ComObject WScript.Shell
+                $session.Shortcut=Test-MpvShortcutOwner ($shell.CreateShortcut($linkPath)) $session.Player (Get-MpvOwner $session.Player)
             }
-            $uiMpvShortcut.IsChecked=$session.Shortcut -or $shortcutOptions.Count
-            $uiShortcutEditor.IsEnabled=$uiMpvShortcut.IsChecked
-            $uiShortcutHotkey.Text=if($shortcutOptions.Count){$shortcutOptions.ShortcutHotkey}else{$session.Hotkey}
-            $shortcutOptions.Clear()
+            $uiMpvShortcut.IsChecked=$session.Shortcut
         }
         & $updateSelection
         $uiApply.Content=switch($r.VersionAction){
@@ -238,27 +223,12 @@ $uiMpvUpdates.Add_Click({
     try{Show-MpvUpdates $session.Player}
     catch{[void][Windows.MessageBox]::Show($window,$_.Exception.Message)}
 })
-$uiSaveHotkey.Add_Click({
-    try{
-        $hotkey=ConvertTo-ShortcutHotkey $uiShortcutHotkey.Text -Mpv
-        Set-MpvShortcut $session.Player $true -ShortcutHotkey $hotkey
-        $session.Shortcut=$true
-        $session.Hotkey=$uiShortcutHotkey.Text=$hotkey
-        [void][Windows.MessageBox]::Show($window,(Get-SetupText '已保存启动热键，其他设置未变。'))
-    }catch{[void][Windows.MessageBox]::Show($window,$_.Exception.Message)}
-})
 $uiRemove.Add_Click({
     try{if(Request-MpvRemoval $session.Player){$window.Close()}}
     catch{[void][Windows.MessageBox]::Show($window,$_.Exception.Message)}
 })
 $applyChanges={
     param([bool]$rollback)
-    $changeShortcut=$uiMpvShortcut.IsChecked -ne $session.Shortcut -or
-        ($uiMpvShortcut.IsChecked -and $uiShortcutHotkey.Text -cne $session.Hotkey)
-    if(!$rollback -and $changeShortcut -and $uiMpvShortcut.IsChecked){
-        try{$newHotkey=ConvertTo-ShortcutHotkey $uiShortcutHotkey.Text -Mpv}
-        catch{[void][Windows.MessageBox]::Show($window,$_.Exception.Message);[void]$uiShortcutHotkey.Focus();return}
-    }
     $items=@('Core')+@('Beauty','Face','Body','Person'|Where-Object {$window.FindName($_).IsChecked})
     $caption=if($rollback){$uiUndo.Content}else{$uiApply.Content}
     $prompt=$session.Player+[Environment]::NewLine+$uiCurrent.Text+[Environment]::NewLine+$caption+'?'
@@ -282,8 +252,8 @@ $applyChanges={
             & "$PSScriptRoot\Install.ps1" -MpvDirectory $session.Player -Destination $dest @opts|Out-Null
             $session.Player=$dest
         }
-        if(!$rollback -and $changeShortcut){
-            Set-MpvShortcut $session.Player $uiMpvShortcut.IsChecked -ShortcutHotkey $newHotkey
+        if(!$rollback -and $uiMpvShortcut.IsChecked -ne $session.Shortcut){
+            Set-MpvShortcut $session.Player $uiMpvShortcut.IsChecked
         }
         [void][Windows.MessageBox]::Show($window,((Get-MpvText '已完成，便携副本位于' 'Done. Portable copy location')+[Environment]::NewLine+$session.Player),'PotTrace · mpv')
     }catch{[void][Windows.MessageBox]::Show($window,(Get-SetupText '操作未完成。{0}' $_.Exception.Message))}

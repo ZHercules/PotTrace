@@ -81,30 +81,6 @@ function Get-PotMenuShortcut($State){
   return $link
  }
 }
-function Get-PotMenuHotkey($State,$Link){
- if($Link){return Get-ShortcutHotkey $Link}
- # Recreate a missing shortcut on repair, including a deliberately cleared key.
- if($State.MenuShortcut -eq (Get-PotMenuPath) -and $State.ShortcutHotkey -is [string]){
-  try{return ConvertTo-ShortcutHotkey $State.ShortcutHotkey}catch{return ''}
- }
- ConvertTo-ShortcutHotkey Default
-}
-function Set-PotMenuHotkey([string]$Player,[string]$ShortcutHotkey){
- $key=ConvertTo-ShortcutHotkey $ShortcutHotkey
- $record="$Player\Extension\Playback\Statistics\pottrace-install.json"
- $before=Read-EnvironmentFile $record
- $state=Read-EnvironmentJson $before
- if($state.Player -ne $Player -or !$state.InstallRoot){throw (Get-SetupText '开始菜单快捷方式已更改。')}
- Assert-OwnedApps $state $state.InstallRoot
- $link=Get-PotMenuShortcut $state
- if(!$link -or $link.TargetPath -ne "$($state.ActiveDirectory)\PotTrace.exe"){throw (Get-SetupText '开始菜单快捷方式已更改。')}
- $state | Add-Member NoteProperty ShortcutHotkey $key -Force
- $after=ConvertTo-EnvironmentJson $state
- Set-EnvironmentFile $record $before $after
- try{Save-SetupShortcut $link $key}
- catch{Set-EnvironmentFile $record $after $before;throw}
- return $key
-}
 function Get-ActivationPaths([string]$Player,[string]$Root,[bool]$WithStudio,[bool]$WithMenu){
  $plugin="$Player\Extension\Playback\Statistics"
  $map=@{'app.lnk'="$Root\播放统计.lnk"}

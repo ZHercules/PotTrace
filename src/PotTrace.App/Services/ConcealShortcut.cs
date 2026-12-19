@@ -64,16 +64,23 @@ internal sealed class ConcealShortcut : IDisposable
     }
 
     private Target? attempted;
+    private long retryAfter;
     private void Update()
     {
         var target=active;
         focusTimer!.IsEnabled=target!=null;
         if(target!=null && GetForegroundWindow()!=target.Window)target=null;
-        if(ReferenceEquals(target,attempted))return;
+        // A foreground handoff can race with the previous application
+        // unregistering its chord. Keep the in-window path available and
+        // retry only while this same protected window still has focus.
+        if(ReferenceEquals(target,attempted) &&
+            (target==null || registered!=null || Environment.TickCount64<retryAfter))return;
         Release();
         attempted=target;
-        if(target!=null && RegisterHotKey(0,Id,(uint)(target.Key.Modifiers|NoRepeat),(uint)target.Key.Key))
+        if(target==null)return;
+        if(RegisterHotKey(0,Id,(uint)(target.Key.Modifiers|NoRepeat),(uint)target.Key.Key))
             registered=target;
+        else retryAfter=Environment.TickCount64+250;
     }
     private void Release()
     {

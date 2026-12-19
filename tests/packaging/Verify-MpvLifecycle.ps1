@@ -96,7 +96,7 @@ Set-MpvShortcut $player $true $shortcut
 $link=Get-ChildItem -LiteralPath $shortcut -Filter '*.lnk'
 $shell=New-Object -ComObject WScript.Shell
 $info=$shell.CreateShortcut($link.FullName)
-Check ($info.TargetPath -eq "$player\app\PotTrace.exe" -and $info.Hotkey -match 'P') 'cold start shortcut'
+Check ($info.TargetPath -eq "$player\app\PotTrace.exe" -and !$info.Hotkey) 'Start menu shortcut without a hotkey'
 Set-MpvShortcut $player $false $shortcut
 Check (!(Test-Path -LiteralPath $link.FullName)) 'shortcut left behind'
 & "$Studio\Manage.ps1" -Action Uninstall -MpvDirectory $player
@@ -112,4 +112,4 @@ $erase="$root\erase"
 & "$Standard\Manage.ps1" -Action Uninstall -MpvDirectory $erase -DeleteData
 Check (!(Test-Path -LiteralPath "$erase\Data") -and (Test-Path -LiteralPath "$erase\mpv.exe")) 'explicit removal failed'
 Check ((Get-FileHash -LiteralPath "$MpvDirectory\mpv.exe").Hash -eq $origin) 'original player modified'
-"PASS component dependencies, version rollback, profile, cold shortcut and uninstall"
+"PASS component dependencies, version rollback, profile, plain shortcut and uninstall"

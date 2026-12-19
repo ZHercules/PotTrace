@@ -27,6 +27,11 @@ try
     var db=await Database.CreateAsync(Path.Combine(root,"pottrace.db"));
     var service=PrivacyService.CreateHost(root,password,PrivacyVault.NewRecoveryCode(),db,[],false);
     File.WriteAllBytes(Path.Combine(root,"privacy.enabled"),"PTC1"u8.ToArray());
+    if (args is [_, "shortcuts"])
+    {
+        await ShortcutPlayback.Verify(fixture,service,password);
+        return 0;
+    }
     var folder=Directory.CreateDirectory(Path.Combine(fixture,"私密 目录")).FullName;
     int count=0;
     Require(args.Length>1,"Select a playback scenario");

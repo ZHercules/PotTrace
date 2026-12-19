@@ -82,11 +82,13 @@ public sealed class HotkeyManager:IDisposable
         foreach(var key in new[]{keys.Entry,keys.Lock,keys.Conceal})
         {
             if(prior.Contains(key))continue;
-            if(!RegisterHotKey(0,0x5043,(uint)key.Modifiers|0x4000,(uint)key.Key))return false;
-            UnregisterHotKey(0,0x5043);
+            if(!Available(key))return false;
         }
         return true;
     }
+
+    internal static bool Available(Shortcut key) =>
+        RegisterHotKey(0,0x5043,(uint)key.Modifiers|0x4000,(uint)key.Key) && UnregisterHotKey(0,0x5043);
 
     public static string Format(Shortcut chord) => Format(chord.Modifiers,chord.Key);
     public static string Format(int modifiers,int key)=>string.Join('+',new[]{
