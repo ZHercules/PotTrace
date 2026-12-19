@@ -31,7 +31,7 @@ internal sealed record SealedUpdate(Guid Id, Guid Revision, EngineUpdate Update,
 
 // All of these tables are created only in the authenticated owner's database.
 // A signed revision selects a complete settings + authorization snapshot.
-internal sealed class PrivacyArchive(Database db, Guid revision)
+internal sealed partial class PrivacyArchive(Database db, Guid revision)
 {
     private static T Parse<T>(string json) => JsonSerializer.Deserialize<T>(json) ?? throw new InvalidDataException();
 
@@ -46,7 +46,10 @@ internal sealed class PrivacyArchive(Database db, Guid revision)
             CREATE TABLE IF NOT EXISTS PendingSession(Id TEXT PRIMARY KEY REFERENCES Session(Id) ON DELETE CASCADE,
                 Observed TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS IX_OwnerSummary ON Session(SourceId,StartedUtc,OpenedDate,PlayedMs) WHERE Valid=1;
-            CREATE INDEX IF NOT EXISTS IX_OwnerHistory ON Session(StartedUtc DESC,Id) WHERE Valid=1;
+            CREATE INDEX IF NOT EXISTS IX_OwnerEditor ON Session(StartedUtc DESC,Id,SourceId,PlayedMs,
+                json_extract(Payload,'$.EndedUtc'),json_extract(Payload,'$.Mode'),
+                json_extract(Payload,'$.TimeZoneId')) WHERE Valid=1;
+            DROP INDEX IF EXISTS IX_OwnerHistory;
             DELETE FROM Metadata WHERE Key='tracker';
             """);
         cmd.ExecuteNonQuery();

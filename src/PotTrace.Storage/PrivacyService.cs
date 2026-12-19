@@ -16,7 +16,13 @@ public sealed partial class PrivacyService
     private long captureRevision;
     private bool guestPaused;
     private volatile bool concealing;
-    public bool Concealed => concealing || vault?.Concealed == true;
+    private readonly object concealGate = new();
+    private Task? concealTask;
+    private long lockVersion;
+    internal long LockVersion => Interlocked.Read(ref lockVersion);
+    internal bool ConcealPending { get => Volatile.Read(ref pending); private set => Volatile.Write(ref pending, value); }
+    private bool pending;
+    public bool Concealed => ConcealPending || concealing || vault?.Concealed == true;
     public event Action? Locked;
     public event Action? GuestChanged;
 
@@ -49,7 +55,7 @@ public sealed partial class PrivacyService
 
     public bool MouseEntry => policy.Options.MouseEntry;
     public TimeSpan RetryAfter => vault?.RetryAfter ?? TimeSpan.Zero;
-    public bool Paused => policy.Paused || guestPaused;
+    public bool Paused => policy.Paused || guestPaused || Concealed;
     public bool CaptureStopped => policy.Stopped || guestPaused || captureRevision < 0 || Concealed;
     public void BindCapture(Func<bool,bool,Func<long,byte[]>,long,long> commit, bool keepPaused = false)
     {
@@ -76,8 +82,12 @@ public sealed partial class PrivacyService
         }
     }
 
-    private long InstallCapture(long prepared) => capture!(policy.Stopped || guestPaused, Paused,
-        r=>policy.NativePolicy(r,NeedsRescue ? VaultKeys.RandomKey() : vault.MatchingKey,guestPaused),prepared);
+    private long InstallCapture(long prepared)
+    {
+        bool stopped = guestPaused || Concealed;
+        return capture!(policy.Stopped || stopped, policy.Paused || stopped,
+            r=>policy.NativePolicy(r,NeedsRescue ? VaultKeys.RandomKey() : vault.MatchingKey,stopped),prepared);
+    }
 
     private void RefreshCapture(long prepared=0)
     {
@@ -99,31 +109,66 @@ public sealed partial class PrivacyService
         }
     }
 
-    public void Conceal()
+    public void Conceal() => ConcealAsync().GetAwaiter().GetResult();
+
+    // Invalidate owner leases and reject capture on the caller's thread.
+    // A busy reader, a file picker or a delayed dispatcher cannot postpone it.
+    public Task ConcealAsync()
     {
-        concealing=true;
+        lock (concealGate)
+        {
+            if (concealTask is { IsCompleted: false }) return concealTask;
+            ConcealPending = true;
+            concealing = true;
+            Interlocked.Increment(ref lockVersion);
+            CancelBackup();
+            return concealTask = Task.Run(CompleteConcealment);
+        }
+    }
+
+    private void CompleteConcealment()
+    {
         lock(gate)
         {
             guestPaused=true;
             try
             {
-                Lock();
-                if (!NeedsRescue) vault.Pause(conceal:true);
-                RefreshCapture();
-                StopAll();
+                // Let workers shut down while the stop policy is persisted.
+                // Lock still waits for their exit before acknowledging completion.
+                foreach (var lease in access) lease.Worker?.Disconnect();
+                try
+                {
+                    try { if (!NeedsRescue) vault.Pause(conceal:true); }
+                    finally { RefreshCapture(); }
+                }
+                finally { StopAll(); }
                 concealing=false;
             }
-            finally { GuestChanged?.Invoke(); }
+            finally
+            {
+                try { Lock(); }
+                finally
+                {
+                    ConcealPending = false;
+                    GuestChanged?.Invoke();
+                }
+            }
         }
     }
 
     public PrivacyAccess Unlock(string password)
     {
+        var version = LockVersion;
+        if (ConcealPending) throw new InvalidOperationException();
         lock(gate)
         {
+            if (ConcealPending || version != LockVersion) throw new InvalidOperationException();
             if (NeedsRescue) throw new CryptographicException();
             var live = current.Values.Select(x=>x.Now.Session.SessionId).ToHashSet();
-            return isolated ? UnlockWorker(password, live) : UnlockLocal(password, live);
+            var lease = isolated ? UnlockWorker(password, live) : UnlockLocal(password, live);
+            if (!ConcealPending && version == LockVersion) return lease;
+            Release(lease);
+            throw new InvalidOperationException();
         }
     }
 
@@ -146,6 +191,8 @@ public sealed partial class PrivacyService
 
     public void Lock()
     {
+        Interlocked.Increment(ref lockVersion);
+        CancelBackup();
         lock(gate)
         {
             var active=access.ToArray();
@@ -192,10 +239,15 @@ public sealed partial class PrivacyService
 
     public IReadOnlyList<PrivacyMovie> Guest()
     {
+        if (Concealed) return [];
         lock(gate)
         {
             if (VisibleRevision == null) return [];
-            try { return PublicationLedger.Read(root,vault,policy.Revision); }
+            try
+            {
+                var rows = PublicationLedger.Read(root,vault,policy.Revision);
+                return Concealed ? [] : rows;
+            }
             catch (Exception e) when (Recoverable(e))
             {
                 unavailable=true;
@@ -204,6 +256,14 @@ public sealed partial class PrivacyService
             }
         }
     }
+
+    // Only an authenticated owner may look past the temporary concealment.
+    // Permanent hiding and the published field limits still apply.
+    internal PrivacyMovie[] PreviewAfterResume(PrivacyAccess lease) => Live<PrivacyMovie[]>(lease, () =>
+    {
+        if (!Concealed || unavailable) throw new InvalidOperationException();
+        return policy.Options.Hidden ? [] : PublicationLedger.Read(root, vault, policy.Revision);
+    });
 
     internal void Restore(PrivacyAccess lease,string targetPassword,string path,string backupCredential,bool recovery)
     {
@@ -242,12 +302,6 @@ public sealed partial class PrivacyService
             throw new ArgumentException("Choose a location outside the active data directory.");
     }
 
-    internal void Backup(PrivacyAccess lease,string destination)
-    {
-        CheckDestination(destination);
-        Use(lease,_=>{vault.Backup(lease.Owner,destination);return true;},true);
-    }
-
     internal T Use<T>(PrivacyAccess lease, Func<PrivacyArchive,T> action, bool drain = false)
     {
         lock(gate)
@@ -255,7 +309,9 @@ public sealed partial class PrivacyService
             if (lease.Revoked || !access.Contains(lease)) throw new ObjectDisposedException(nameof(PrivacyAccess));
             var archive = new PrivacyArchive(lease.Owner.Database,policy.Revision);
             if (drain) vault.Drain(lease.Owner,archive);
-            return action(archive);
+            var result = action(archive);
+            RejectLateResponse(lease);
+            return result;
         }
     }
 
@@ -451,9 +507,10 @@ public sealed partial class PrivacyAccess : IDisposable
     internal VaultOwner Owner { get; } = null!;
     internal PrivacyWorker? Worker { get; }
     private volatile bool revoked;
-    public bool Revoked { get => revoked || Worker is { Alive:false }; internal set => revoked=value; }
-    internal PrivacyAccess(PrivacyService service, VaultOwner owner) { this.service=service; Owner=owner; }
-    internal PrivacyAccess(PrivacyService service, PrivacyWorker worker) { this.service=service; Worker=worker; }
+    private readonly long version;
+    public bool Revoked { get => revoked || version != service.LockVersion || service.ConcealPending || Worker is { Alive:false }; internal set => revoked=value; }
+    internal PrivacyAccess(PrivacyService service, VaultOwner owner) { this.service=service; version=service.LockVersion; Owner=owner; }
+    internal PrivacyAccess(PrivacyService service, PrivacyWorker worker) { this.service=service; version=service.LockVersion; Worker=worker; }
 
     private T Remote<T>(Operation op, object? value = null) => service.Call<T>(this,op,value);
     public PrivacySettings Settings => Worker == null ? service.Use(this,a=>a.Preferences().Settings)
@@ -476,7 +533,12 @@ public sealed partial class PrivacyAccess : IDisposable
 
     internal void CloseCursors()
     {
-        try { historyReader?.Dispose(); }
+        try
+        {
+            editorReader?.Dispose();
+            editorReader = null;
+            historyReader?.Dispose();
+        }
         finally { historyReader = null; CloseReader(); }
     }
 
@@ -522,6 +584,7 @@ public sealed partial class PrivacyAccess : IDisposable
     public void StopRecording(Guid instance, Guid sessionId) => service.Live(this,()=>service.Override(instance,sessionId,true));
     public IReadOnlyList<PrivacyMovie> Preview(bool hidden, IReadOnlyList<PrivacyGrant> grants) => Worker == null
         ? service.Share(this,hidden,grants,false) : Remote<PrivacyMovie[]>(Operation.Preview,new Sharing(hidden,grants.ToArray()));
+    public IReadOnlyList<PrivacyMovie> PreviewAfterResume() => service.PreviewAfterResume(this);
     public void Revoke(Guid sessionId)
     {
         if (Worker==null) service.Revoke(this,sessionId);
@@ -538,16 +601,6 @@ public sealed partial class PrivacyAccess : IDisposable
     {
         if (Worker == null) service.Save(this,settings,expected:expected);
         else Remote<bool>(Operation.Save,new SettingsUpdate(settings,expected));
-    }
-    public void Backup(string destination)
-    {
-        if (!service.BulkOperation.Wait(0)) throw new InvalidOperationException("Another operation is running");
-        try
-        {
-            if (Worker == null) service.Backup(this,destination);
-            else Remote<bool>(Operation.Backup,destination);
-        }
-        finally { service.BulkOperation.Release(); }
     }
     public void Restore(string targetPassword,string path,string backupCredential,bool recovery)
     {
@@ -571,8 +624,15 @@ public sealed partial class PrivacyAccess : IDisposable
         // The visual tree must be cleared without blocking the dispatcher
         // on a connection that may still be completing its last transaction.
         Revoked=true;
+        service.CancelBackup(this);
+        if (service.ConcealPending) return; // CompleteConcealment owns disposal.
         if (Worker==null) Dispose();
         else _=Task.Run(Dispose);
     }
-    public void Dispose() => service.Release(this);
+    public void Dispose()
+    {
+        Revoked = true;
+        service.CancelBackup(this);
+        service.Release(this);
+    }
 }

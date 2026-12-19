@@ -162,10 +162,12 @@ public sealed class HistoryRepository(Database database)
         IEnumerable<LibrarySource> Sources()
         {
             using var command=Database.Command(connection,tx,$"""
-                SELECT sg.SourceId,src.Path,sg.GroupId,m.DisplayName,count(*),sum(s.Played),
+                SELECT sg.SourceId,src.Path,sg.GroupId,m.DisplayName,s.Opens,s.Played,
                     sg.SourceId=m.PrimaryId,sg.Fingerprint
-                FROM ExportOrder s {Membership} JOIN MediaSource src ON src.Id=sg.SourceId
-                GROUP BY sg.SourceId ORDER BY sg.GroupId,sg.SourceId=m.PrimaryId DESC,src.Path,sg.SourceId
+                FROM (SELECT SourceId,count(*) AS Opens,sum(Played) AS Played
+                      FROM ExportOrder GROUP BY SourceId) s
+                {Membership} JOIN MediaSource src ON src.Id=sg.SourceId
+                ORDER BY sg.GroupId,sg.SourceId=m.PrimaryId DESC,src.Path,sg.SourceId
                 """);
             using var reader=command.ExecuteReader();
             while (reader.Read()) yield return Source(reader);

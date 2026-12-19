@@ -7,6 +7,7 @@ namespace PotTrace.Storage;
 public sealed partial class PrivacyService
 {
     private bool unavailable;
+    internal long PublicationVersion { get; private set; }
 
     private static bool Recoverable(Exception e) => e is IOException or UnauthorizedAccessException
         or InvalidDataException or CryptographicException or SqliteException or JsonException or InvalidOperationException
@@ -21,6 +22,9 @@ public sealed partial class PrivacyService
 
     private void Publish(PrivacyMovie row,VisibleFields fields)
     {
+        // An automatic merge may remove fields from a guest alias without
+        // issuing a new policy revision. Invalidate outstanding snapshots.
+        PublicationVersion++;
         try
         {
             var permit=PublicationLedger.Prepare(root,vault,policy.Revision,row,fields);

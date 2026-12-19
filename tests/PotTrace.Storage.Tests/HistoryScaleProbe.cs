@@ -13,7 +13,7 @@ internal static class HistoryScaleProbe
     private const int Sessions = 100_000, Movies = 5_000;
     private static Guid Key(int id) => new(id, 0, 0, new byte[8]);
 
-    public static async Task<int> Run()
+    public static async Task<int> Run(bool contention = false)
     {
         var folder = Directory.CreateTempSubdirectory("PotTrace-scale-");
         try
@@ -22,6 +22,11 @@ internal static class HistoryScaleProbe
             PrivacyVault.BindingDirectory.Value = Path.Combine(folder.FullName, "bindings");
             await Seed(root);
             var service = PrivacyService.OpenHost(root);
+            if (contention)
+            {
+                await Contention(service, Path.Combine(folder.FullName, "interrupted.json"));
+                return 0;
+            }
             using var owner = service.Unlock(Password);
             var movies = owner.Movies(new());
             Assert.Equal(Movies, movies.Length);
@@ -80,6 +85,56 @@ internal static class HistoryScaleProbe
         {
             SqliteConnection.ClearAllPools();
             folder.Delete(true);
+        }
+    }
+
+    // Opt-in storage benchmark. The worker and export are real. The capture
+    // callback only records when the host has requested a stopped policy.
+    private static async Task Contention(PrivacyService service, string path)
+    {
+        var request = new PrivacyExport(path, false, true, Enumerable.Range(1, Sessions).Select(Key).ToArray());
+        var clock = new Stopwatch();
+        var editor = new double[30];
+        var stop = new double[30];
+        var locked = new double[30];
+        long revision = 0;
+        double stoppedAt = -1;
+        service.BindCapture((stopped, paused, _, _) =>
+        {
+            if (stopped && paused) stoppedAt = clock.Elapsed.TotalMilliseconds;
+            return ++revision;
+        });
+        for (int i = 0; i < editor.Length; i++)
+        {
+            using var owner = service.Unlock(Password);
+            if (service.Concealed) owner.Resume();
+            using var worker = Process.GetProcessById(owner.Worker!.Id);
+            var export = Task.Run(() => owner.ExportHistory(request));
+            await Task.Delay(50);
+            clock.Restart();
+            var snapshot = owner.EditorSnapshot();
+            editor[i] = clock.Elapsed.TotalMilliseconds;
+            Assert.Equal(Sessions, snapshot.Rows.Count);
+            Assert.Equal(Movies, snapshot.Sources.Count);
+            Assert.Equal(Sessions * 100_000L, snapshot.Sources.Values.Sum(x => x.PlayedMs));
+            Assert.False(export.IsCompleted);
+            stoppedAt = -1;
+            clock.Restart();
+            var completion = service.ConcealAsync();
+            Assert.True(owner.Revoked && service.Concealed && service.CaptureStopped);
+            await completion;
+            locked[i] = clock.Elapsed.TotalMilliseconds;
+            stop[i] = stoppedAt;
+            Assert.InRange(stop[i], 0, locked[i]);
+            Assert.True(worker.HasExited);
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => export);
+            Assert.False(File.Exists(path));
+            Assert.Empty(service.Guest());
+        }
+        foreach (var (label, times) in new[] { ("editor", editor), ("stop request", stop), ("lock", locked) })
+        {
+            Array.Sort(times);
+            Console.WriteLine($"{label} n={times.Length} p95={times[28]:F1} ms max={times[^1]:F1} ms");
         }
     }
 

@@ -25,6 +25,7 @@ public sealed class WorkerTests
     {
         if (args is ["--privacy-worker",var name]) return PrivacyService.RunWorker(name);
         if (args is ["--history-scale"]) return await HistoryScaleProbe.Run();
+        if (args is ["--privacy-contention"]) return await HistoryScaleProbe.Run(contention: true);
         if (args is not ["--probe"]) return 2;
         var folder=Directory.CreateTempSubdirectory("PotTrace-Worker-");
         try
@@ -59,7 +60,10 @@ public sealed class WorkerTests
             Assert.True(Assert.Single(owner.Current()).MayPublish);
             Observe(12500);
             using (var viewer=service.Unlock(password))
+            {
                 Assert.Null(Assert.Single(viewer.History()).Session.EndedUtc);
+                Assert.Null(Assert.Single(viewer.EditorSnapshot().Rows).Session.EndedUtc);
+            }
             Assert.Empty(service.Guest());
             using var process=Process.GetProcessById(owner.Worker.Id);
             service.Lock();
@@ -69,6 +73,10 @@ public sealed class WorkerTests
             Assert.Equal(1,Assert.Single(service.Guest()).Count);
             using var check=service.Unlock(password);
             var item=Assert.Single(check.History());
+            var projected = Assert.Single(check.EditorSnapshot().Rows);
+            Assert.Equal(item.Grant, projected.Grant);
+            Assert.True(projected.Automatic);
+            Assert.Equal(item.Session.SourcePath, projected.Session.SourcePath);
             var summary=Assert.Single(check.Movies(new()));
             Assert.Equal(item,Assert.Single(check.MovieSessions(new(MovieKey:summary.Key))));
             Assert.Equal(item.Session.SessionId,Assert.Single(check.SelectExport(new()).SessionIds));
@@ -85,6 +93,13 @@ public sealed class WorkerTests
                 Assert.Equal(item.Session.SessionId, row.GetProperty("SessionId").GetGuid());
             }
             finally { File.Delete(export); }
+            string backup = folder.FullName + ".ptbackup";
+            try
+            {
+                check.Backup(backup);
+                Assert.True(new FileInfo(backup).Length > 0);
+            }
+            finally { File.Delete(backup); }
             epoch=Guid.NewGuid();
             Observe(15500);
             Observe(27500);

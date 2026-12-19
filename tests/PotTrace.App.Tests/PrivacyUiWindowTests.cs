@@ -3,6 +3,7 @@ using PotTrace.App.Settings;
 using PotTrace.Localization;
 using PotTrace.Storage;
 using PotTrace.Core;
+using PotTrace.Contracts;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
@@ -93,7 +94,7 @@ public sealed class PrivacyUiWindowTests
                     Assert.True(window.IsGuest);
                     Assert.Empty(Descendants(root).OfType<PasswordBox>());
                     string[] blocked = ["隐私设置", "本人验证", "使用离线恢复码", "立即上锁", "本次播放", "统计预览",
-                        "恢复本机绑定", "核对恢复数据", "仅导入到本人历史", "隔离保留"];
+                        "恢复本机绑定", "核对恢复数据", "仅导入到本人历史", "隔离保留", "恢复后"];
                     foreach (var node in Descendants(root))
                     {
                         string? name = node switch
@@ -132,7 +133,25 @@ public sealed class PrivacyUiWindowTests
                 CheckGuest();
 
                 bool concealed = transition == PowerModes.Suspend;
-                if (concealed) service.Conceal();
+                if (concealed)
+                {
+                    var instance = Guid.NewGuid();
+                    var media = Guid.NewGuid();
+                    var path = Path.Combine(sandbox.Path, "preview-only.mp4");
+                    File.WriteAllBytes(path, []);
+                    for (int i = 0; i < 3; i++)
+                        service.Apply(new PlaybackEvent
+                        {
+                            InstanceId = instance, Sequence = i + 1, MediaEpoch = media, MonotonicMs = i * 12000,
+                            ObservedAtUtc = DateTimeOffset.UnixEpoch.AddSeconds(i * 12),
+                            Kind = i == 0 ? PlaybackEventKind.MediaOpened :
+                                i == 1 ? PlaybackEventKind.Snapshot : PlaybackEventKind.Stopped,
+                            SourcePath = path, PositionMs = i * 12000, Rate = 1, State = PlaybackState.Playing
+                        }, CaptureMode.Detailed);
+                    service.Conceal();
+                    // Process the lock notification before simulating a new authentication.
+                    window.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                }
                 using var owner = service.Unlock(password);
                 var record = new PrivacyHistory(new SessionRecord
                 {
@@ -141,6 +160,32 @@ public sealed class PrivacyUiWindowTests
                 }, null, false, false);
                 record = record with { Grant = new(record.Session.SessionId, "Sample") };
                 typeof(PrivacyWindow).GetField("access", Private)!.SetValue(window, owner);
+                if (concealed)
+                {
+                    var item = Assert.Single(owner.History());
+                    var selection = new PrivacySelection([item], true) { Hidden = false };
+                    selection.Set(item, true);
+                    selection.Edit(item.Session.SessionId, "Approved", VisibleFields.Count);
+                    window.Dispatcher.Invoke(() => Invoke("Preview", (Action)(() => { }), selection), DispatcherPriority.Normal);
+                    var timer = System.Diagnostics.Stopwatch.StartNew();
+                    while (!selection.Reviewed && timer.Elapsed < TimeSpan.FromSeconds(4))
+                    {
+                        window.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                        Thread.Sleep(5);
+                    }
+                    Assert.True(selection.Reviewed);
+                    void Switch(string key) => Assert.Single(Descendants(root).OfType<Button>(),
+                        x => x.Content as string == UiLanguage.T(key)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    int Count() => Assert.Single(Descendants(root).OfType<DataGrid>()).Items.Count;
+                    Layout();
+                    Assert.Equal(1, Count());
+                    Switch("当前生效");
+                    Assert.Equal(0, Count());
+                    Switch("恢复后");
+                    Assert.Equal(1, Count());
+                    Assert.True(service.Concealed && service.CaptureStopped);
+                    Assert.Empty(service.Guest());
+                }
                 typeof(PrivacyWindow).GetField("settings",Private)!.SetValue(window,new PrivacySettings {
                     Hidden=false,
                     Rules=[new(record.Session.SourcePath,"Sample",FileSource:true,Day:DayOfWeek.Friday,ThroughDay:DayOfWeek.Monday)]

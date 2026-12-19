@@ -43,9 +43,16 @@ public sealed partial class PrivacyService
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(lease.Revoked || !access.Contains(lease),lease);
-            return action();
+            var result = action();
+            RejectLateResponse(lease);
+            return result;
         }
     }
+
+    // Lock and window revocation take effect while a reader owns the gate.
+    // A completed mutation (e.g. restore) may itself have released the lease.
+    private void RejectLateResponse(PrivacyAccess lease) =>
+        ObjectDisposedException.ThrowIf(lease.Revoked && access.Contains(lease), lease);
 
     internal VaultRescue PendingRescue(PrivacyAccess lease) => Live(lease,()=>vault.PendingRescue(lease.Owner));
     internal void QuarantineRescue(PrivacyAccess lease) => Live(lease,()=>

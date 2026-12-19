@@ -30,6 +30,7 @@ public sealed partial class PrivacyAccess
     // in the owner process, returning only a bounded page at each IPC call.
     internal ExportBatch ReadExport(ExportRead request)
     {
+        if (!request.Close) service.YieldToEditor();
         if (Worker != null) return Remote<ExportBatch>(Operation.ReadExport, request);
         return service.Use(this, _ =>
         {
@@ -63,12 +64,13 @@ public sealed partial class PrivacyAccess
                 ct.ThrowIfCancellationRequested();
                 ObjectDisposedException.ThrowIf(Revoked, this);
             }
-            var (visible, revision) = service.Live(this, () =>
-                (request.SessionIds == null ? service.Guest() : [], service.VisibleRevision));
+            var (visible, revision, publication) = service.Live(this, () =>
+                (request.SessionIds == null ? service.Guest() : [], service.VisibleRevision, service.PublicationVersion));
             bool CheckVisibility()
             {
                 Check();
-                if (request.SessionIds == null && revision != service.VisibleRevision)
+                if (request.SessionIds == null &&
+                    (revision != service.VisibleRevision || publication != service.PublicationVersion))
                     throw new InvalidOperationException("Guest visibility changed during export");
                 return true;
             }

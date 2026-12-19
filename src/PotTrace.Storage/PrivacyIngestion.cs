@@ -84,11 +84,13 @@ public sealed partial class PrivacyService
             // Resolve file identity only after the policy allows the new source.
             item = item with { SourcePath=path };
             if (resolve != null) item = resolve(item);
+            if (CaptureStopped) return item.Sequence;
             tracker.SetNextCaptureMode(mode);
             var rollback = tracker.PrepareRollback(id);
             try
             {
                 var update = tracker.Apply(item);
+                if (CaptureStopped) { rollback(); return item.Sequence; }
                 if (update.Sessions.Count != 0) CommitObservation(update,item,decision);
                 confirmed[id] = item.Sequence;
                 return item.Sequence;

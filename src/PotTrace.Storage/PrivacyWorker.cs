@@ -13,7 +13,7 @@ internal enum Operation : byte
     Initialize = 1, Create, Rescue, Reset, Unlock,
     Settings, Exclusions, SetExclusions, Resume, Delete, History, Preview, Share, Save,
     Backup, Restore, Pending, Confirm, Sources, Rename, Merge, Detach, Primary, Details, ReadExport,
-    Publish, Quarantine, Revoke, ReviewRules, Movies, MovieSessions, SelectExport
+    Publish, Quarantine, Revoke, ReviewRules, Movies, MovieSessions, SelectExport, Editor
 }
 
 internal sealed record WorkerStart(string Directory, string? BindingDirectory);
@@ -136,6 +136,8 @@ internal sealed class PrivacyWorker : IDisposable
 
     private static T Decode<T>(byte[] data) => JsonSerializer.Deserialize<T>(data) ?? throw new InvalidDataException();
 
+    internal void Disconnect() => pipe.Dispose();
+
     public void Dispose()
     {
         if (disposed) return;
@@ -234,6 +236,7 @@ internal sealed class PrivacyWorker : IDisposable
                 case Operation.Delete: owner.Delete(Decode<Guid>(data)); break;
                 case Operation.Revoke: owner.Revoke(Decode<Guid>(data)); break;
                 case Operation.History: return owner.ReadPage(Decode<HistoryRead>(data));
+                case Operation.Editor: return owner.ReadEditor(Decode<HistoryRead>(data));
                 case Operation.Movies: return owner.Movies(Decode<HistoryFilter>(data));
                 case Operation.MovieSessions: return owner.MovieSessions(Decode<HistoryFilter>(data));
                 case Operation.SelectExport: return owner.SelectExport(Decode<HistoryFilter>(data));
@@ -248,7 +251,7 @@ internal sealed class PrivacyWorker : IDisposable
                     var update=Decode<SettingsUpdate>(data);
                     owner.Save(update.Settings,update.Expected);
                     break;
-                case Operation.Backup: owner.Backup(Decode<string>(data)); break;
+                case Operation.Backup: owner.PrepareBackup(Decode<BackupRequest>(data)); break;
                 case Operation.Restore:
                     var restore = Decode<RestoreRequest>(data);
                     owner.Restore(restore.Password,restore.Path,restore.Credential,restore.Recovery);

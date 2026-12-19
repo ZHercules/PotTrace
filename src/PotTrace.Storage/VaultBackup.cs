@@ -19,8 +19,9 @@ public sealed partial class PrivacyVault
 
     // A backup is a length-prefixed authenticated header and one independently
     // keyed SQLCipher file. There are no unpacked paths or live key envelopes.
-    public void Backup(VaultOwner owner,string destination)
+    public void Backup(VaultOwner owner,string destination,CancellationToken stop = default)
     {
+        stop.ThrowIfCancellationRequested();
         RequireArchived(owner);
         destination=Path.GetFullPath(destination);
         var parent=Path.GetDirectoryName(destination) ?? throw new ArgumentException(nameof(destination));
@@ -34,10 +35,12 @@ public sealed partial class PrivacyVault
         var dataKey=VaultKeys.RandomKey();
         try
         {
-            using(var source=owner.Database.Open()) VaultMigration.Copy(source,copy,dataKey,id);
+            using(var source=owner.Database.Open()) VaultMigration.Copy(source,copy,dataKey,id,stop,forBackup:true);
+            stop.ThrowIfCancellationRequested();
             using(var data=File.OpenRead(copy))
             {
-                var description=new BackupDescriptor(1,id,manifest.Backup,data.Length,SHA256.HashData(data));
+                var description=new BackupDescriptor(1,id,manifest.Backup,data.Length,
+                    SHA256.HashDataAsync(data,stop).AsTask().GetAwaiter().GetResult());
                 var sealedKey=VaultKeys.Seal(dataKey,owner.BackupWrapping,JsonSerializer.SerializeToUtf8Bytes(description));
                 var header=JsonSerializer.SerializeToUtf8Bytes(new BackupHeader(description,sealedKey));
                 using var output=new FileStream(staging,FileMode.CreateNew,FileAccess.Write,FileShare.None);
@@ -46,7 +49,7 @@ public sealed partial class PrivacyVault
                 writer.Write(header.Length);
                 writer.Write(header);
                 data.Position=0;
-                data.CopyTo(output);
+                data.CopyToAsync(output,stop).GetAwaiter().GetResult();
                 output.Flush(true);
             }
             using(var stream=File.OpenRead(staging))
@@ -56,11 +59,13 @@ public sealed partial class PrivacyVault
                 try
                 {
                     if(!CryptographicOperations.FixedTimeEquals(dataKey,testKey)
-                        || !SHA256.HashData(stream).AsSpan().SequenceEqual(header.Descriptor.Digest))
+                        || !SHA256.HashDataAsync(stream,stop).AsTask().GetAwaiter().GetResult()
+                            .AsSpan().SequenceEqual(header.Descriptor.Digest))
                         throw new CryptographicException();
                 }
                 finally { CryptographicOperations.ZeroMemory(testKey); }
             }
+            stop.ThrowIfCancellationRequested();
             File.Move(staging,destination);
         }
         finally

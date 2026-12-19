@@ -65,6 +65,9 @@ public sealed class PrivacyLibraryTests : IDisposable
         Assert.Equal(1, selection.PrivateCount);
         Assert.Empty(owner.SelectExport(new(Search: "missing")).SessionIds);
         Assert.All(owner.Sources(), s => Assert.Equal((key, "Combined"), (s.MovieKey, s.DisplayName)));
+        var merged = owner.EditorSnapshot();
+        Assert.All(merged.Sources.Values, s => Assert.Equal((key, "Combined"), (s.MovieKey, s.DisplayName)));
+        Assert.Equal("Guest label", Assert.Single(merged.Rows, x => x.Grant != null).Grant!.Alias);
         owner.SetPrimary(key, a.SourceId);
         var primary = owner.Sources().Single(s => s.IsPrimary);
         Assert.Equal(a.SourceId, primary.SourceId);
@@ -158,6 +161,35 @@ public sealed class PrivacyLibraryTests : IDisposable
     }
 
     [Fact]
+    public async Task EditorPagesKeepSelectionFactsGrantsAndDenialsWithoutRepeatingPaths()
+    {
+        var service = await Create(2200);
+        using var owner = service.Unlock(Password);
+        var rows = owner.History();
+        var grant = new PrivacyGrant(rows[0].Session.SessionId, "Public", VisibleFields.Count);
+        owner.Share(false, [grant, new(rows[1].Session.SessionId, "Withdraw")]);
+        owner.Share(false, [grant]);
+        var editor = owner.EditorSnapshot();
+        Assert.Equal(2, editor.Sources.Count);
+        Assert.Equal(owner.Sources().OrderBy(x => x.SourceId), editor.Sources.Values.OrderBy(x => x.SourceId));
+        Assert.Equal(grant, editor.Rows[0].Grant);
+        Assert.True(editor.Rows[1].ExplicitPrivate);
+        Assert.Equal(rows.Count, editor.Rows.Count);
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var expected = rows[i].Session;
+            var actual = editor.Rows[i].Session;
+            Assert.Equal((expected.SessionId, expected.SourceId, expected.SourcePath, expected.Mode),
+                (actual.SessionId, actual.SourceId, actual.SourcePath, actual.Mode));
+            Assert.Equal((expected.StartedUtc, expected.EndedUtc, expected.TimeZoneId, expected.PlayedMs),
+                (actual.StartedUtc, actual.EndedUtc, actual.TimeZoneId, actual.PlayedMs));
+            Assert.Same(editor.Sources[actual.SourceId].Path, actual.SourcePath);
+        }
+        service.Lock();
+        Assert.Throws<ObjectDisposedException>(() => owner.EditorSnapshot());
+    }
+
+    [Fact]
     public async Task EditorReadsOneSnapshotAndReleasesItOnLock()
     {
         var service = await Create(512);
@@ -170,8 +202,10 @@ public sealed class PrivacyLibraryTests : IDisposable
         Assert.Equal(expected, JsonSerializer.Deserialize<PrivacyHistory[]>(encoded));
         Assert.Empty(owner.ReadPage(HistoryRead.Next));
         Assert.Equal(first, owner.ReadPage(HistoryRead.Start));
+        Assert.Equal(2, owner.ReadEditor(HistoryRead.Start).Sources!.Length);
         service.Lock();
         Assert.Throws<ObjectDisposedException>(() => owner.ReadPage(HistoryRead.Next));
+        Assert.Throws<ObjectDisposedException>(() => owner.ReadEditor(HistoryRead.Next));
         using var unlocked = service.Unlock(Password);
         using var connection = unlocked.Owner.Database.Open();
         using var checkpoint = Database.Command(connection,null,"PRAGMA wal_checkpoint(TRUNCATE)");
@@ -203,6 +237,28 @@ public sealed class PrivacyLibraryTests : IDisposable
         Assert.Throws<OperationCanceledException>(() => owner.ExportHistory(request, cancel.Token, new Callback(cancel.Cancel)));
         Assert.Throws<ObjectDisposedException>(() => owner.ExportHistory(request, default, new Callback(service.Lock)));
         Assert.Equal("original", File.ReadAllText(Output));
+        Assert.Single(folder.GetFiles());
+    }
+
+    [Fact]
+    public async Task WindowLockCancelsFinishedBackupBeforeFinalPlacement()
+    {
+        var service = await Create();
+        using var owner = service.Unlock(Password);
+        Assert.Throws<ObjectDisposedException>(() => service.Backup(owner, Output, (request, stop) =>
+        {
+            service.PrepareBackup(owner, request.Stage, stop);
+            Assert.True(File.Exists(request.Stage));
+            owner.RevokeWindow();
+            Assert.True(stop.IsCancellationRequested);
+        }));
+        Assert.Empty(folder.GetFiles());
+        using var fresh = service.Unlock(Password);
+        fresh.Backup(Output);
+        var saved = File.ReadAllBytes(Output);
+        Assert.NotEmpty(saved);
+        Assert.Throws<IOException>(() => fresh.Backup(Output));
+        Assert.Equal(saved, File.ReadAllBytes(Output));
         Assert.Single(folder.GetFiles());
     }
 

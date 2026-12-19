@@ -151,6 +151,7 @@ public sealed partial class PrivacyWindow : Window
 
     private async void ConcealAll()
     {
+        var completion = service.ConcealAsync();
         // Clear all visible copies before waiting on the worker or disk.
         var windows=app.Windows.OfType<PrivacyWindow>().ToArray();
         foreach(var window in windows)
@@ -162,7 +163,7 @@ public sealed partial class PrivacyWindow : Window
             window.shell.Visibility=Visibility.Hidden;
         }
         bool failed=false;
-        try { await Task.Run(service.Conceal); }
+        try { await completion; }
         catch { failed=true; }
         finally
         {
@@ -358,11 +359,11 @@ public sealed partial class PrivacyWindow : Window
         try
         {
             await Task.Run(() => work(current));
-            if (id == generation && access == current) success();
+            if (id == generation && access == current && !current.Revoked) success();
         }
         catch
         {
-            if (id == generation && access == current) Notify("操作未完成，记录可能已变化。请重新核对。");
+            if (id == generation && access == current && !current.Revoked) Notify("操作未完成，记录可能已变化。请重新核对。");
         }
     }
 
@@ -393,10 +394,15 @@ public sealed partial class PrivacyWindow : Window
         {
             var filter = OwnerFilter();
             var existing = summaries;
-            var snapshot = await Task.Run(() => (Settings: current.Settings,
-                Movies: full || library ? existing : current.Movies(filter),
-                History: full ? current.History() : [],
-                Sources: full || library ? current.Sources().ToDictionary(x => x.SourceId) : []));
+            var snapshot = await Task.Run(() =>
+            {
+                var options = current.Settings;
+                var movies = full || library ? existing : current.Movies(filter);
+                var data = full ? current.EditorSnapshot() :
+                    (Rows: (IReadOnlyList<PrivacyHistory>)[], Sources: library ?
+                        current.Sources().ToDictionary(x => x.SourceId) : []);
+                return (Settings: options, Movies: movies, History: data.Rows, data.Sources);
+            });
             if (access != current || generation != id || current.Revoked) return;
             settings = snapshot.Settings;
             idleMinutes = settings.IdleMinutes;
@@ -409,7 +415,7 @@ public sealed partial class PrivacyWindow : Window
         }
         catch
         {
-            if (access != current || generation != id) return;
+            if (access != current || generation != id || current.Revoked) return;
             ShowPage(Stack(SectionBar("本人视图", Lock), Command("暂时无法加载，重试", () => ReloadOwner())));
         }
     }

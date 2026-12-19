@@ -98,11 +98,129 @@ public sealed class PrivacyServiceTests : IDisposable
         Assert.True(reopened.CaptureStopped && reopened.Concealed);
         using var access=reopened.Unlock(Password);
         Assert.Empty(reopened.Guest());
+        Assert.Throws<ObjectDisposedException>(() => other.PreviewAfterResume());
+        Assert.Equal("Public", Assert.Single(access.PreviewAfterResume()).Name);
+        var row = Assert.Single(access.History(), item => item.Grant != null);
+        var grant = new PrivacyGrant(row.Session.SessionId, "Approved", VisibleFields.Count);
+        var preview = Assert.Single(access.Preview(false, [grant]));
+        Assert.Equal("Approved", preview.Name);
+        Assert.Null(preview.PlayedMs);
+        Assert.Empty(access.Preview(true, [grant]));
+        access.Share(false, [grant]);
+        Assert.True(reopened.CaptureStopped && reopened.Concealed);
+        Assert.Equal(preview, Assert.Single(access.PreviewAfterResume()));
         access.Save(access.Settings with { IdleMinutes=15 });
         Assert.Empty(reopened.Guest());
         access.Resume();
         Assert.False(reopened.CaptureStopped || reopened.Concealed);
-        Assert.Equal(1,Assert.Single(reopened.Guest()).Count);
+        Assert.Equal(preview,Assert.Single(reopened.Guest()));
+        Assert.Throws<InvalidOperationException>(() => access.PreviewAfterResume());
+    }
+
+    [Fact]
+    public async Task AutomaticPublicationThatNarrowsTheSameAliasInvalidatesGuestExport()
+    {
+        var service = await Create();
+        using var owner = service.Unlock(Password);
+        void Finish()
+        {
+            var epoch = Guid.NewGuid();
+            Observe(service, epoch, 0);
+            Observe(service, epoch, 11000);
+            Observe(service, epoch, 12000, true);
+        }
+        Finish();
+        var session = Assert.Single(owner.History()).Session;
+        owner.Share(false, [new(session.SessionId, "Group", VisibleFields.Summary)]);
+        owner.Save(owner.Settings with { Rules = [new(root, "Group", VisibleFields.Count)] });
+        Assert.NotNull(Assert.Single(service.Guest()).PlayedMs);
+        var path = root + ".json";
+        try
+        {
+            File.WriteAllText(path, "original");
+            Assert.Throws<InvalidOperationException>(() => owner.ExportHistory(new(path, false, true),
+                progress: new OnProgress(Finish)));
+            var view = Assert.Single(service.Guest());
+            Assert.Equal(2, view.Count);
+            Assert.Null(view.PlayedMs);
+            Assert.Equal("original", File.ReadAllText(path));
+        }
+        finally { File.Delete(path); }
+    }
+
+    private sealed class OnProgress(Action callback) : IProgress<int>
+    {
+        public void Report(int value) => callback();
+    }
+
+    [Fact]
+    public async Task ConcealWhileResolvingAFileDiscardsTheUnconfirmedSample()
+    {
+        var service = await Create();
+        using var access = service.Unlock(Password);
+        var epoch = Guid.NewGuid();
+        Observe(service, epoch, 0);
+        using var resolving = new ManualResetEventSlim();
+        using var proceed = new ManualResetEventSlim();
+        var ingest = Task.Run(() => service.Apply(new PlaybackEvent {
+            InstanceId=instance, Sequence=++seq, MediaEpoch=epoch, MonotonicMs=12000,
+            ObservedAtUtc=DateTimeOffset.UnixEpoch.AddSeconds(12), Kind=PlaybackEventKind.Snapshot,
+            SourcePath=Media, PositionMs=12000, Rate=1, State=PlaybackState.Playing
+        }, CaptureMode.Detailed, item =>
+        {
+            resolving.Set();
+            if (!proceed.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            return item;
+        }));
+        Assert.True(resolving.Wait(TimeSpan.FromSeconds(5)));
+        var stop = service.ConcealAsync();
+        try { Assert.True(service.Concealed && access.Revoked); }
+        finally { proceed.Set(); }
+        await Task.WhenAll(ingest, stop);
+        using var again = service.Unlock(Password);
+        Assert.Empty(again.History());
+        Assert.Empty(again.Current());
+    }
+
+    [Fact]
+    public async Task ConcealRejectsLateReadsEvenWhileTheWorkerGateIsBusy()
+    {
+        var service = await Create();
+        using var owner = service.Unlock(Password);
+        using var started = new ManualResetEventSlim();
+        using var proceed = new ManualResetEventSlim();
+        var read = Task.Run(() => service.Live(owner, () =>
+        {
+            started.Set();
+            if (!proceed.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            return "late owner response";
+        }));
+        Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+        var stop = service.ConcealAsync();
+        try
+        {
+            Assert.True(owner.Revoked && service.Concealed && service.Paused && service.CaptureStopped);
+            Assert.Same(stop, service.ConcealAsync());
+            Assert.Empty(service.Guest());
+            Assert.Throws<InvalidOperationException>(() => service.Unlock(Password));
+        }
+        finally { proceed.Set(); }
+        await stop;
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => read);
+    }
+
+    [Fact]
+    public async Task CaptureFailureStillClosesActivePlaybackAndKeepsConcealment()
+    {
+        var service = await Create();
+        using var access = service.Unlock(Password);
+        service.BindCapture((stop, _, _, _) => stop ? throw new IOException() : 1);
+        Observe(service, Guid.NewGuid(), 0, revision: 1);
+        Assert.Equal(1, service.RecordingCount);
+        Assert.Throws<IOException>(service.Conceal);
+        Assert.True(access.Revoked && service.CaptureStopped && service.Concealed);
+        Assert.Equal(0, service.RecordingCount);
+        Assert.True(PrivacyService.Open(root).Concealed);
     }
 
     [Fact]

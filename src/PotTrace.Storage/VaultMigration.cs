@@ -9,8 +9,12 @@ internal static class VaultMigration
 {
     // sqlcipher_export copies the consistent SQLite view, including WAL pages,
     // directly into a separately keyed database. Never attach the public projection.
-    internal static void Copy(SqliteConnection source,string destination,byte[] key,Guid generation)
+    internal static void Copy(SqliteConnection source,string destination,byte[] key,Guid generation,
+        CancellationToken stop = default, bool forBackup = false)
     {
+        stop.ThrowIfCancellationRequested();
+        if (stop.CanBeCanceled)
+            SQLitePCL.raw.sqlite3_progress_handler(source.Handle, 4096, _ => stop.IsCancellationRequested ? 1 : 0, null);
         int version=Database.Version(source);
         if(version is not (1 or 2)) throw new InvalidDataException("Unsupported history schema.");
         BackupService.ValidateSchemaAsync(source,version,default).GetAwaiter().GetResult();
@@ -43,6 +47,14 @@ internal static class VaultMigration
         {
             using var export=Database.Command(source,null,"SELECT sqlcipher_export('vault_copy')");
             export.ExecuteScalar();
+            // Restore treats every backup schema as untrusted. This SQLite
+            // build rejects JSON expression indexes in that mode. Only the
+            // active owner needs the acceleration index and can rebuild it.
+            if (forBackup)
+            {
+                using var drop = Database.Command(source, null, "DROP INDEX IF EXISTS vault_copy.IX_OwnerEditor");
+                drop.ExecuteNonQuery();
+            }
             using var tables=Database.Command(source,null,
                 "SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'");
             using var reader=tables.ExecuteReader();
@@ -60,10 +72,18 @@ internal static class VaultMigration
             detach.ExecuteNonQuery();
         }
 
+        stop.ThrowIfCancellationRequested();
         var target=new Database(destination,key,create:false);
         try
         {
             using var c=target.Open();
+            if (stop.CanBeCanceled)
+                SQLitePCL.raw.sqlite3_progress_handler(c.Handle, 4096, _ => stop.IsCancellationRequested ? 1 : 0, null);
+            if (forBackup)
+            {
+                using var restrict = Database.Command(c, null, "PRAGMA trusted_schema=OFF");
+                restrict.ExecuteNonQuery();
+            }
             if(version==1) Database.MigrateAsync(c,version,default).GetAwaiter().GetResult();
             using var identify=Database.Command(c,null,
                 "DELETE FROM Metadata WHERE Key='vault-archive'; INSERT OR REPLACE INTO Metadata VALUES('vault-generation',$id)",

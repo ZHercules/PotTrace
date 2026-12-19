@@ -98,7 +98,8 @@ public sealed partial class PrivacyWindow
         var all = Link("选择全部匹配项", () => { });
         var selectPage = Check("选择本页", false);
         var selectMovie = Check("选择该影片", false);
-        PrivacyHistory[] matches = [], pageRows = [];
+        IReadOnlyList<PrivacyHistory> matches = [];
+        PrivacyHistory[] pageRows = [];
         PrivacyHistory[] movieRows = [];
         int eligibleCount=0;
         bool Included(PrivacyHistory x) => selection.Get(x.Session.SessionId) != null;
@@ -147,17 +148,18 @@ public sealed partial class PrivacyWindow
 
         void Refresh()
         {
-            matches = history.Where(x =>
+            matches = draft.Query.Length == 0 && draft.Source.Length == 0 && draft.Day == null
+                ? history : history.Where(x =>
                 (MovieName(x).Contains(draft.Query, StringComparison.CurrentCultureIgnoreCase) ||
                  System.IO.Path.GetFileName(x.Session.SourcePath).Contains(draft.Query, StringComparison.CurrentCultureIgnoreCase)) &&
                 x.Session.SourcePath.Contains(draft.Source, StringComparison.OrdinalIgnoreCase) &&
                 (draft.Day == null || draft.Day == Opened(x.Session).Date)).ToArray();
             if (draft.Target != null)
             {
-                int target = Array.FindIndex(matches, x => x.Session.SessionId == draft.Target);
-                if (target >= 0) draft.Page = target / 100;
+                for (int i = 0; i < matches.Count; i++)
+                    if (matches[i].Session.SessionId == draft.Target) { draft.Page = i / 100; break; }
             }
-            int pages = Math.Max(1, (matches.Length + 99) / 100);
+            int pages = Math.Max(1, (matches.Count + 99) / 100);
             draft.Page = Math.Clamp(draft.Page, 0, pages - 1);
             pageRows = matches.Skip(draft.Page * 100).Take(100).ToArray();
             var lines = pageRows.Select(x => new DraftLine(x, selection, MovieName(x), service.Concealed)).ToArray();
@@ -262,8 +264,10 @@ public sealed partial class PrivacyWindow
     private async void Preview(Action returnTo, PrivacySelection? selection = null)
     {
         if (access is not { } current) return;
-        bool compare = selection?.Dirty == true;
-        bool pending = compare;
+        bool draft = selection?.Dirty == true;
+        bool concealed = service.Concealed;
+        bool compare = draft || concealed;
+        bool pending = draft;
         var state = new ListState();
         var id = ++generation;
         var revision = Interlocked.Read(ref guestRevision);
@@ -272,9 +276,10 @@ public sealed partial class PrivacyWindow
             var grants = selection?.Grants;
             bool hidden = selection?.Hidden ?? true;
             var saved = await Task.Run(service.Guest);
-            var result = compare ? await Task.Run(() => current.Preview(hidden, grants!)) : saved;
+            var result = draft ? await Task.Run(() => current.Preview(hidden, grants!)) :
+                concealed ? await Task.Run(current.PreviewAfterResume) : saved;
             if (id != generation || current != access || current.Revoked) return;
-            if (revision != Interlocked.Read(ref guestRevision) ||
+            if (concealed != service.Concealed || revision != Interlocked.Read(ref guestRevision) ||
                 selection != null && (hidden != selection.Hidden || !grants!.SequenceEqual(selection.Grants)))
             { Notify("记录已变化，请重新核对。"); return; }
             void Switch(bool useDraft)
@@ -297,15 +302,17 @@ public sealed partial class PrivacyWindow
             }
             void Draw()
             {
-                if (current != access) return;
-                if (revision != Interlocked.Read(ref guestRevision)) { Expired(); return; }
-                if (pending) selection!.Reviewed = true;
+                if (current != access || current.Revoked) return;
+                if (concealed != service.Concealed || revision != Interlocked.Read(ref guestRevision)) { Expired(); return; }
                 var bar = SectionBar("本人预览", returnTo,
                     compare ? Choice("当前生效", !pending, () => Switch(false)) : null,
-                    compare ? Choice("保存后", pending, () => Switch(true)) : null);
+                    compare ? Choice(concealed ? "恢复后" : "保存后", pending, () => Switch(true)) : null);
                 var footer=Text("",14,strong:true);
-                ShowPage(Layout(MovieList(pending && !service.Concealed ? result : saved, state, false, Draw, Draw), bar,
-                    Gap(Row(footer,Note(pending ? "保存后 · 尚未应用" : "当前生效")), 9)), returnTo);
+                var label = !pending ? "当前生效" : !concealed ? "保存后 · 尚未应用" :
+                    draft ? "恢复后 · 草稿尚未应用，保存不会解除遮蔽" : "恢复后 · 当前仍在遮蔽";
+                ShowPage(Layout(MovieList(pending ? result : saved, state, false, Draw, Draw), bar,
+                    Gap(Row(footer,Note(label)), 9)), returnTo);
+                if (pending && draft) selection!.Reviewed = true;
                 refreshStatus=()=>footer.Text="●   "+app.RecordingSummary(service);
                 refreshStatus();
                 invalidatePreview = Expired;
