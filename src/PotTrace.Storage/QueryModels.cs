@@ -3,7 +3,6 @@ public sealed record HistoryFilter(DateOnly? OpenedFrom=null,DateOnly? OpenedTo=
 {
     public string Sort { get;init; } = "Last";
     public bool Descending { get;init; } = true;
-    internal string? SelectionJson { get; init; }
 }
 public sealed record DailyUsageFilter(DateOnly From,DateOnly To);
 public sealed record MovieSummary(string MovieKey,string FileName,long OpenCount,long PlayedMs,DateTimeOffset LastOpened);

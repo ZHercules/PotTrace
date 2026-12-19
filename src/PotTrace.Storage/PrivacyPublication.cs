@@ -44,7 +44,7 @@ public sealed partial class PrivacyService
     private void Reconcile(PrivacyAccess lease,PrivacyArchive archive)
     {
         if (policy.Options.Hidden) return;
-        var history=archive.History();
+        var history=archive.AuthorizationHistory();
         var grants=history.Select(x=>x.Grant).OfType<PrivacyGrant>().ToArray();
         var sessions=history.ToDictionary(x=>x.Session.SessionId,x=>x.Session);
         var rows=grants.Select(g=>PublicHistory.Project(sessions[g.SessionId],g,

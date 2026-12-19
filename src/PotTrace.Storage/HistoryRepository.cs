@@ -11,18 +11,36 @@ public sealed class HistoryRepository(Database database)
     internal static string Where(HistoryFilter filter)
     {
         var predicates=new List<string>{"s.Valid=1"};
-        if(filter.SelectionJson!=null)predicates.Add("s.Id IN (SELECT value FROM json_each($selection))");
         if(filter.OpenedFrom is not null)predicates.Add("s.OpenedDate >= $from");
         if(filter.OpenedTo is not null)predicates.Add("s.OpenedDate <= $to");
         if(filter.MovieKey is not null)predicates.Add("sg.GroupId=$movie");
         if(filter.SourceId is not null)predicates.Add("s.SourceId=$source");
-        if(!string.IsNullOrEmpty(filter.Search))
-            predicates.Add("(name_contains(m.DisplayName,$search) OR EXISTS(SELECT 1 FROM SourceGroup other WHERE other.GroupId=sg.GroupId AND name_contains(other.OriginalName,$search)))");
+        if(!string.IsNullOrEmpty(filter.Search)) predicates.Add(NameMatch);
         return string.Join(" AND ",predicates);
     }
+    private const string NameMatch = "(name_contains(m.DisplayName,$search) OR EXISTS(SELECT 1 FROM SourceGroup other WHERE other.GroupId=sg.GroupId AND name_contains(other.OriginalName,$search)))";
+
+    // Apply the library join and alias search once per source. In SQLite the
+    // unaggregated day follows the row supplying the single MAX in each group.
+    private static string SourceTotals(HistoryFilter filter, bool includePath = false)
+    {
+        var facts = filter with { Search = null, MovieKey = null };
+        var group = filter.MovieKey == null ? "1" : "sg.GroupId=$movie";
+        var search = string.IsNullOrEmpty(filter.Search) ? "1" : NameMatch;
+        var source = includePath ? "JOIN MediaSource src ON src.Id=sg.SourceId" : "";
+        return $"""
+            FROM (SELECT s.SourceId,count(*) AS Opens,sum(s.PlayedMs) AS PlayedMs,
+                    max(s.StartedUtc) AS StartedUtc,s.OpenedDate
+                  FROM Session s WHERE {Where(facts)} GROUP BY s.SourceId) s
+            {Membership} {source} WHERE {group} AND {search}
+            """;
+    }
+    internal static string MovieTotals(HistoryFilter filter) => $"""
+        SELECT m.GroupId,m.DisplayName,sum(s.Opens),sum(s.PlayedMs),max(s.StartedUtc),s.OpenedDate
+        {SourceTotals(filter)} GROUP BY m.GroupId
+        """;
     internal static void Filter(SqliteCommand command,HistoryFilter filter)
     {
-        if(filter.SelectionJson!=null)command.Parameters.AddWithValue("$selection",filter.SelectionJson);
         command.Parameters.AddWithValue("$from",(object?)filter.OpenedFrom?.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)??DBNull.Value);
         command.Parameters.AddWithValue("$to",(object?)filter.OpenedTo?.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)??DBNull.Value);
         command.Parameters.AddWithValue("$search",(object?)filter.Search??DBNull.Value);
@@ -36,15 +54,13 @@ public sealed class HistoryRepository(Database database)
         var order=filter.Sort switch
         {
             "Name"=>"m.DisplayName COLLATE NOCASE",
-            "Count"=>"count(*)",
+            "Count"=>"sum(s.Opens)",
             "PlayedMs"=>"sum(s.PlayedMs)",
             _=>"max(s.StartedUtc)"
         };
         var direction=filter.Descending?"DESC":"ASC";
         using var cmd=Database.Command(c,null,$"""
-            SELECT m.GroupId,m.DisplayName,count(*),sum(s.PlayedMs),max(s.StartedUtc)
-            FROM Session s {Membership} WHERE {Where(filter)}
-            GROUP BY m.GroupId ORDER BY {order} {direction},m.GroupId LIMIT $limit OFFSET $offset
+            {MovieTotals(filter)} ORDER BY {order} {direction},m.GroupId LIMIT $limit OFFSET $offset
             """);
         Filter(cmd,filter);
         using var r=await cmd.ExecuteReaderAsync(ct);var result=new List<MovieSummary>();
@@ -94,50 +110,92 @@ public sealed class HistoryRepository(Database database)
         return result;
     }
     private static string SourceQuery(HistoryFilter filter) => $"""
-            SELECT sg.SourceId,src.Path,sg.GroupId,m.DisplayName,count(*),sum(s.PlayedMs),sg.SourceId=m.PrimaryId,sg.Fingerprint
-            FROM Session s {Membership} JOIN MediaSource src ON src.Id=sg.SourceId WHERE {Where(filter)}
-            GROUP BY sg.SourceId ORDER BY sg.GroupId,sg.SourceId=m.PrimaryId DESC,src.Path,sg.SourceId
+            SELECT sg.SourceId,src.Path,sg.GroupId,m.DisplayName,s.Opens,s.PlayedMs,sg.SourceId=m.PrimaryId,sg.Fingerprint
+            {SourceTotals(filter, includePath: true)}
+            ORDER BY sg.GroupId,sg.SourceId=m.PrimaryId DESC,src.Path,sg.SourceId
             """;
     private static LibrarySource Source(SqliteDataReader r) =>
         new(Guid.Parse(r.GetString(0)),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt64(4),
             r.GetInt64(5),r.GetBoolean(6),r.IsDBNull(7)?null:r.GetString(7));
 
-    // The iterator owns a single WAL snapshot until the final batch or cancellation.
+    // The iterator owns one WAL snapshot. Index only the selected session
+    // keys in memory. Never sort a movie's entire set of segment payloads.
     internal IEnumerable<ExportBatch> ExportBatches(Guid[] selected, bool csv)
     {
-        var filter = new HistoryFilter { SelectionJson = JsonSerializer.Serialize(selected) };
         using var connection = database.Open();
         using var tx = connection.BeginTransaction(deferred: true);
-        string membership = $"{Membership} WHERE {Where(filter)}";
-        IEnumerable<T> Read<T>(string sql, Func<SqliteDataReader, T> parse)
-        {
-            using var command = Database.Command(connection, tx, sql);
-            Filter(command, filter);
-            using var reader = command.ExecuteReader();
-            while (reader.Read()) yield return parse(reader);
-        }
-        IEnumerable<T[]> Batches<T>(string query, string order) =>
-            Read($"{query} {membership} ORDER BY {order}",
-                r => JsonSerializer.Deserialize<T>(r.GetString(0)) ?? throw new InvalidDataException()).Chunk(256);
+        using (var init=Database.Command(connection,tx,"""
+            CREATE TEMP TABLE ExportOrder(Started TEXT,Id TEXT,SourceId TEXT,Played INTEGER,
+                PRIMARY KEY(Started,Id)) WITHOUT ROWID;
+            """)) init.ExecuteNonQuery();
 
-        var details = csv ? "0" : """
-            count(DISTINCT s.SourceId) +
-            coalesce(sum((SELECT count(*) FROM Segment WHERE SessionId=s.Id)
-                       + (SELECT count(*) FROM TimelineEvent WHERE SessionId=s.Id)), 0)
-            """;
-        var counts = Read($"SELECT count(*), {details} FROM Session s {membership}",
-            r => (Sessions: r.GetInt64(0), Details: r.GetInt64(1))).Single();
-        if (counts.Sessions != selected.Length) throw new InvalidOperationException("Selection changed");
-        long total = counts.Sessions + counts.Details;
-        foreach (var rows in Read(SourceQuery(filter), Source).Chunk(256))
+        long total=selected.Length;
+        foreach (var ids in selected.Chunk(1024))
+        {
+            var json=JsonSerializer.Serialize(ids);
+            using var insert=Database.Command(connection,tx,"""
+                INSERT OR IGNORE INTO ExportOrder
+                SELECT s.StartedUtc,s.Id,s.SourceId,s.PlayedMs
+                FROM json_each($ids) j CROSS JOIN Session s ON s.Id=j.value
+                JOIN SourceGroup sg ON sg.SourceId=s.SourceId JOIN LibraryMovie m ON m.GroupId=sg.GroupId
+                WHERE s.Valid=1
+                """,("$ids",json));
+            if (insert.ExecuteNonQuery()!=ids.Length) throw new InvalidOperationException("Selection changed");
+            if (!csv)
+            {
+                using var count=Database.Command(connection,tx,"""
+                    SELECT sum((SELECT count(*) FROM Segment WHERE SessionId=j.value)
+                             + (SELECT count(*) FROM TimelineEvent WHERE SessionId=j.value))
+                    FROM json_each($ids) j
+                    """,("$ids",json));
+                total+=(long)count.ExecuteScalar()!;
+            }
+            // Return control to the host even during the counting phase so
+            // cancellation and window revocation do not wait for a full scan.
+            yield return new(0,null,Preparing:true);
+        }
+        if (!csv)
+        {
+            using var count=Database.Command(connection,tx,"SELECT count(DISTINCT SourceId) FROM ExportOrder");
+            total+=(long)count.ExecuteScalar()!;
+        }
+        IEnumerable<LibrarySource> Sources()
+        {
+            using var command=Database.Command(connection,tx,$"""
+                SELECT sg.SourceId,src.Path,sg.GroupId,m.DisplayName,count(*),sum(s.Played),
+                    sg.SourceId=m.PrimaryId,sg.Fingerprint
+                FROM ExportOrder s {Membership} JOIN MediaSource src ON src.Id=sg.SourceId
+                GROUP BY sg.SourceId ORDER BY sg.GroupId,sg.SourceId=m.PrimaryId DESC,src.Path,sg.SourceId
+                """);
+            using var reader=command.ExecuteReader();
+            while (reader.Read()) yield return Source(reader);
+        }
+        // Drive each join from the time-ordered key table. SQLite can order
+        // equal-start rows together without sorting the entire payload table.
+        IEnumerable<T> Rows<T>(string sql)
+        {
+            using var command=Database.Command(connection,tx,sql);
+            using var reader=command.ExecuteReader();
+            while(reader.Read()) yield return JsonSerializer.Deserialize<T>(reader.GetString(0)) ?? throw new InvalidDataException();
+        }
+        foreach (var rows in Sources().Chunk(256))
             yield return new(total, new(rows, [], [], []));
-        foreach (var rows in Batches<SessionRecord>(Sessions, "s.StartedUtc DESC,s.Id"))
+        foreach (var rows in Rows<SessionRecord>("""
+            SELECT s.Payload FROM ExportOrder o CROSS JOIN Session s ON s.Id=o.Id
+            ORDER BY o.Started DESC,o.Id
+            """).Chunk(256))
             yield return new(total, new([], rows, [], []));
         if (!csv)
         {
-            foreach (var rows in Batches<SegmentRecord>(Segments, "s.StartedUtc,g.StartMs,g.Id"))
+            foreach (var rows in Rows<SegmentRecord>("""
+                SELECT g.Payload FROM ExportOrder o CROSS JOIN Segment g ON g.SessionId=o.Id
+                ORDER BY o.Started,g.StartMs,g.Id
+                """).Chunk(256))
                 yield return new(total, new([], [], rows, []));
-            foreach (var rows in Batches<TimelineEventRecord>(Timeline, "s.StartedUtc,e.Sequence"))
+            foreach (var rows in Rows<TimelineEventRecord>("""
+                SELECT e.Payload FROM ExportOrder o CROSS JOIN TimelineEvent e ON e.SessionId=o.Id
+                ORDER BY o.Started,e.Sequence
+                """).Chunk(256))
                 yield return new(total, new([], [], [], rows));
         }
         tx.Commit();

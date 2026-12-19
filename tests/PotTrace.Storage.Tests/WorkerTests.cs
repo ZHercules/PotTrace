@@ -24,6 +24,7 @@ public sealed class WorkerTests
     public static async Task<int> Main(string[] args)
     {
         if (args is ["--privacy-worker",var name]) return PrivacyService.RunWorker(name);
+        if (args is ["--history-scale"]) return await HistoryScaleProbe.Run();
         if (args is not ["--probe"]) return 2;
         var folder=Directory.CreateTempSubdirectory("PotTrace-Worker-");
         try
@@ -68,6 +69,9 @@ public sealed class WorkerTests
             Assert.Equal(1,Assert.Single(service.Guest()).Count);
             using var check=service.Unlock(password);
             var item=Assert.Single(check.History());
+            var summary=Assert.Single(check.Movies(new()));
+            Assert.Equal(item,Assert.Single(check.MovieSessions(new(MovieKey:summary.Key))));
+            Assert.Equal(item.Session.SessionId,Assert.Single(check.SelectExport(new()).SessionIds));
             Assert.NotEmpty(check.Details(item.Session.SessionId).Segments);
             var source=Assert.Single(check.Sources());
             check.Rename(source.MovieKey,"Private name");

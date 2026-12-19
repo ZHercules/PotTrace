@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
@@ -25,9 +26,12 @@ public sealed class PrivacyUiWindowTests
     }
 
     [Theory]
-    [InlineData(PowerModes.Suspend)]
-    [InlineData(PowerModes.Resume)]
-    public async Task ManagerIsGuestOnlyAndPowerTransitionRemovesOwnerAndVerificationContentOnSta(PowerModes transition)
+    [InlineData(PowerModes.Suspend, "Dark", "zh-CN")]
+    [InlineData(PowerModes.Resume, "Light", "zh-CN")]
+    [InlineData(PowerModes.Suspend, "Light", "en-US")]
+    [InlineData(PowerModes.Resume, "Dark", "en-US")]
+    public async Task ManagerIsGuestOnlyAndPowerTransitionRemovesOwnerAndVerificationContentOnSta(
+        PowerModes transition, string theme, string language)
     {
         const string password = "temporary test password";
         using var sandbox = new ScratchDirectory();
@@ -39,8 +43,10 @@ public sealed class PrivacyUiWindowTests
         Exception? failure = null;
         var thread = new Thread(() =>
         {
+            var previous = UiLanguage.Current.Code;
             try
             {
+                UiLanguage.SetLanguage(language);
                 // Skip Application startup, which would open the user's installation.
                 var host = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
                 typeof(App).GetProperty(nameof(App.Settings))!.SetValue(host, new CaptureSettings());
@@ -48,16 +54,30 @@ public sealed class PrivacyUiWindowTests
                 typeof(App).GetProperty(nameof(App.Privacy))!.SetValue(host, service);
                 var window = new PrivacyWindow(host);
                 var root = (FrameworkElement)window.Content;
-                foreach (string name in new[] { "Dark", "Controls" })
-                    window.Resources.MergedDictionaries.Add(new ResourceDictionary
+                window.Content = null;
+                foreach (string name in new[] { theme, "Controls" })
+                    root.Resources.MergedDictionaries.Add(new ResourceDictionary
                     { Source = new Uri($"pack://application:,,,/PotTrace;component/Themes/{name}.xaml") });
                 void Layout()
                 {
-                    foreach (var size in new[] { new Size(860, 540), new Size(1180, 740) })
+                    foreach (double scale in new[] { 1.0, 1.5, 2.0 })
                     {
+                        VisualTreeHelper.SetRootDpi(root, new DpiScale(scale, scale));
+                        var size = new Size(Math.Min(1180, 1920 / scale - 16), Math.Min(740, 1080 / scale - 80));
+                        Assert.True(window.MinHeight <= size.Height + 32 && window.MinWidth <= size.Width + 16);
                         root.Measure(size);
                         root.Arrange(new Rect(size));
                         root.UpdateLayout();
+                        Assert.Equal(scale, VisualTreeHelper.GetDpi(root).DpiScaleX);
+                        foreach (var control in Descendants(root).OfType<Control>())
+                        {
+                            if (control is not (Button or CheckBox or TextBox or PasswordBox or ComboBox or DatePicker)
+                                || control.Visibility != Visibility.Visible || control.ActualWidth == 0
+                                || !root.IsAncestorOf(control)) continue;
+                            var bounds = control.TransformToAncestor(root).TransformBounds(new Rect(control.RenderSize));
+                            Assert.InRange(bounds.Left, -1, size.Width);
+                            Assert.InRange(bounds.Right, 0, size.Width + 1);
+                        }
                     }
                 }
                 void Invoke(string method, params object?[] arguments) =>
@@ -111,14 +131,18 @@ public sealed class PrivacyUiWindowTests
                 Assert.Empty(entry.Password);
                 CheckGuest();
 
+                bool concealed = transition == PowerModes.Suspend;
+                if (concealed) service.Conceal();
                 using var owner = service.Unlock(password);
                 var record = new PrivacyHistory(new SessionRecord
                 {
                     SessionId = Guid.NewGuid(), SourcePath = @"D:\example\owner-only-sample.mp4",
                     IsValid = true, EndedUtc = DateTimeOffset.Now
                 }, null, false, false);
+                record = record with { Grant = new(record.Session.SessionId, "Sample") };
                 typeof(PrivacyWindow).GetField("access", Private)!.SetValue(window, owner);
                 typeof(PrivacyWindow).GetField("settings",Private)!.SetValue(window,new PrivacySettings {
+                    Hidden=false,
                     Rules=[new(record.Session.SourcePath,"Sample",FileSource:true,Day:DayOfWeek.Friday,ThroughDay:DayOfWeek.Monday)]
                 });
                 typeof(PrivacyWindow).GetField("history", Private)!.SetValue(window, new[] { record });
@@ -127,6 +151,10 @@ public sealed class PrivacyUiWindowTests
                 Assert.False(window.IsGuest);
                 Invoke("SettingsPage", 1, record);
                 Layout();
+                var draftTable = Assert.Single(Descendants(root).OfType<DataGrid>());
+                var line = Assert.Single(draftTable.Items.Cast<object>());
+                Assert.Equal(UiLanguage.T(concealed ? "已加入清单" : "访客可见"),
+                    line.GetType().GetProperty("State")!.GetValue(line));
                 var search = Assert.Single(Descendants(root).OfType<TextBox>(), x => x.Text == "owner-only-sample");
                 search.Text = "no match";
                 search.Clear();
@@ -159,6 +187,7 @@ public sealed class PrivacyUiWindowTests
                 typeof(App).GetProperty(nameof(App.Privacy))!.SetValue(host,service);
                 window=new PrivacyWindow(host);
                 root=(FrameworkElement)window.Content;
+                window.Content=null;
                 CheckGuest();
                 Invoke("GuestManager");
                 CheckGuest();
@@ -171,7 +200,11 @@ public sealed class PrivacyUiWindowTests
                 window.Close();
             }
             catch (Exception ex) { failure = ex; }
-            finally { Dispatcher.CurrentDispatcher.InvokeShutdown(); }
+            finally
+            {
+                UiLanguage.SetLanguage(previous);
+                Dispatcher.CurrentDispatcher.InvokeShutdown();
+            }
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();

@@ -40,6 +40,7 @@ public partial class MainWindow:Window
     public MainWindow(App host)
     {
         this.host=host;repository=new(host.Database);library=new(host.Database);vm=new((scope,ct)=>Task.Run(()=>repository.GetMoviesAsync(scope,ct),ct),host.Settings.Mode);InitializeComponent();
+        WindowSizing.Fit(this);
         UpdateLanguageMenu();
         ShowProduct();
         PrivacyWindow.AttachEntry(this,ProductBadge,

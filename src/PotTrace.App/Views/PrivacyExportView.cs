@@ -11,7 +11,7 @@ public sealed partial class PrivacyWindow
 
     private void Export(string? movieKey)
     {
-        if (access == null || exportCancellation != null) return;
+        if (access is not { } current || exportCancellation != null) return;
         var scope = movieKey == null
             ? Options("导出范围", 0, "访客可见记录", "当前筛选的完整历史", "全部完整历史")
             : Options("导出范围", 0, "所选影片的完整历史（当前筛选）");
@@ -19,29 +19,44 @@ public sealed partial class PrivacyWindow
         var preview = new ContentControl();
         var accept = Check("我确认将这些记录导出为不受密码保护的明文。", false);
         var choose = Command("选择保存位置", () => { }, true);
-        PrivacyHistory[]? rows = null;
+        Guid[]? ids = null;
+        int version = 0;
+        bool guest = false;
         void Validate()
         {
-            choose.IsEnabled = rows == null || (rows.Length > 0 && accept.IsChecked == true);
+            choose.IsEnabled = guest || (ids is { Length: > 0 } && accept.IsChecked == true);
         }
-        void Update()
+        async void Update()
         {
-            rows = movieKey != null ? OwnerRows(movieKey).ToArray() : scope.SelectedIndex switch
-            {
-                1 => OwnerRows().ToArray(), 2 => history.ToArray(), _ => null
-            };
+            int id = ++version;
+            var dialog = modal;
+            ids = null;
+            guest = movieKey == null && scope.SelectedIndex == 0;
             accept.IsChecked = false;
-            accept.Visibility = rows == null ? Visibility.Collapsed : Visibility.Visible;
+            accept.Visibility = Visibility.Collapsed;
             Validate();
-            if (rows == null)
+            if (guest)
             {
                 preview.Content = Hint(L.T("仅导出当前访客可见的名称与字段。CSV 仅含汇总，JSON 可含已授权的会话与热度。"));
                 return;
             }
-            int count = rows.Count(x => settings.Hidden || x.Grant == null);
-            var paths = rows.Select(x => x.Session.SourcePath).Distinct().Order().ToArray();
+            preview.Content = Note("正在加载…");
+            var filter = scope.SelectedIndex == 2 ? new HistoryFilter() : OwnerFilter() with { MovieKey = movieKey };
+            bool Active() => id == version && modal == dialog && current == access && !current.Revoked;
+            ExportSelection selection;
+            try { selection = await Task.Run(() => current.SelectExport(filter)); }
+            catch
+            {
+                if (Active()) preview.Content = Command("暂时无法加载，重试", Update);
+                return;
+            }
+            if (!Active()) return;
+            ids = selection.SessionIds;
+            accept.Visibility = Visibility.Visible;
+            int count = service.Concealed || settings.Hidden ? ids.Length : selection.PrivateCount;
+            var paths = selection.Paths;
             var list = new ListBox { MaxHeight = 158, ItemsSource = paths };
-            preview.Content = Stack(Text(L.F($"共 {rows.Length} 次观看，其中仅本人可见 {count} 次，涉及 {paths.Length} 个文件。")),
+            preview.Content = Stack(Text(L.F($"共 {ids.Length} 次观看，其中仅本人可见 {count} 次，涉及 {paths.Length} 个文件。")),
                 list, Hint(L.T("将导出包含完整路径和观看时间的明文文件。导出后的文件不受隐私密码保护。")));
         }
         scope.SelectionChanged += (_, _) => Update();
@@ -57,12 +72,12 @@ public sealed partial class PrivacyWindow
             };
             if (!Pick(save)) return;
             Dismiss(false);
-            RunExport(new(save.FileName, csv, L.Current.Code == "en-US", rows?.Select(x => x.Session.SessionId).ToArray()));
+            RunExport(new(save.FileName, csv, L.Current.Code == "en-US", ids));
         };
-        Update();
         Dialog(Stack(Heading("导出观看记录…"), Gap(Row(Stack(Note("导出范围"), scope),
             Stack(Note("导出格式"), format)), 8, 10), preview, accept,
             Gap(Bar(new Border(), Command("取消", () => Dismiss()), choose), 12)), 650, focus: scope);
+        Update();
     }
 
     private async void RunExport(PrivacyExport request)

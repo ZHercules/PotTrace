@@ -161,7 +161,11 @@ public sealed partial class PrivacyService
         {
             lease.Revoked = true;
             if (lease.Worker != null) lease.Worker.Dispose();
-            else lease.Owner.Dispose();
+            else
+            {
+                try { lease.CloseCursors(); }
+                finally { lease.Owner.Dispose(); }
+            }
         }
     }
 
@@ -183,11 +187,14 @@ public sealed partial class PrivacyService
         }
     }
 
+    // Read only under Live's gate, including the final export rename.
+    internal Guid? VisibleRevision => Concealed || policy.Options.Hidden || unavailable ? null : policy.Revision;
+
     public IReadOnlyList<PrivacyMovie> Guest()
     {
         lock(gate)
         {
-            if (Concealed || policy.Options.Hidden || unavailable) return [];
+            if (VisibleRevision == null) return [];
             try { return PublicationLedger.Read(root,vault,policy.Revision); }
             catch (Exception e) when (Recoverable(e))
             {
@@ -286,7 +293,7 @@ public sealed partial class PrivacyService
 
     internal void Revoke(PrivacyAccess lease,Guid sessionId) => Use(lease,archive=>
     {
-        var rows=archive.History();
+        var rows=archive.AuthorizationHistory([sessionId]);
         if (rows.Single(x=>x.Session.SessionId==sessionId).Grant!=null)
             Share(lease,policy.Options.Hidden,rows.Where(x=>x.Session.SessionId!=sessionId)
                 .Select(x=>x.Grant).OfType<PrivacyGrant>().ToArray(),true);
@@ -304,7 +311,7 @@ public sealed partial class PrivacyService
         SharingSnapshot? expected=null) =>
         Use(lease, archive =>
         {
-            var history = archive.History();
+            var history = archive.AuthorizationHistory(grants.Select(g => g.SessionId));
             CheckSnapshot(history,expected);
             var state = Changes(history,grants.Select(g=>Limit(g,policy.Options)).ToArray());
             var visible = Preview(archive,hidden,history,state);
@@ -334,7 +341,7 @@ public sealed partial class PrivacyService
     private bool DeleteArchived(PrivacyAccess lease,Guid sessionId) =>
         Use(lease,archive=>
         {
-            var history=archive.History();
+            var history=archive.AuthorizationHistory([sessionId]);
             var record=history.Single(x=>x.Session.SessionId==sessionId);
             if(record.Session.EndedUtc==null) throw new InvalidOperationException("Playback has not ended");
             if (blocked.TryGetValue(record.Session.InstanceId,out var epoch) && epoch==record.Session.MediaEpoch)
@@ -361,10 +368,10 @@ public sealed partial class PrivacyService
             bool pause = !resume && (policy.Paused || (previous.Settings.Active && !previous.Settings.Record && !settings.Active));
             var preferences = new ProtectedPreferences(settings, exclusions ?? previous.Excluded);
             var compiled = PrivacyPolicy.Compile(settings,pause,preferences.Excluded,vault.MatchingKey);
-            var history = archive.History();
+            var directoriesChanged=!previous.Settings.Directories.SequenceEqual(settings.Directories);
+            var history = directoriesChanged ? archive.History() : archive.AuthorizationHistory();
             CheckSnapshot(history,expected);
             var changes = new Dictionary<Guid,Authorization>();
-            var directoriesChanged=!previous.Settings.Directories.SequenceEqual(settings.Directories);
             var rulesChanged=directoriesChanged || !previous.Settings.Rules.SequenceEqual(settings.Rules);
             foreach (var row in history)
             {
@@ -464,8 +471,52 @@ public sealed partial class PrivacyAccess : IDisposable
         else Remote<bool>(Operation.Resume);
     }
     public void Delete(Guid sessionId) => service.Delete(this,sessionId);
-    public IReadOnlyList<PrivacyHistory> History() => Worker == null ? service.Use(this,a=>a.History(),true)
-        : Remote<PrivacyHistory[]>(Operation.History);
+    private readonly object historyGate = new();
+    private IEnumerator<ArchiveRow[]>? historyReader;
+
+    internal void CloseCursors()
+    {
+        try { historyReader?.Dispose(); }
+        finally { historyReader = null; CloseReader(); }
+    }
+
+    // The worker keeps one read snapshot. Release the service gate between
+    // IPC pages so a lock can interrupt even a very large editor load.
+    internal ArchiveRow[] ReadPage(HistoryRead request) => service.Use(this, archive =>
+    {
+        if (request == HistoryRead.Start)
+        {
+            if (historyReader != null) throw new InvalidOperationException();
+            historyReader = archive.ReadHistory().Chunk(256).GetEnumerator();
+        }
+        if (request != HistoryRead.Close && historyReader?.MoveNext() == true) return historyReader.Current;
+        historyReader?.Dispose();
+        historyReader = null;
+        return Array.Empty<ArchiveRow>();
+    }, request == HistoryRead.Start);
+
+    public IReadOnlyList<PrivacyHistory> History()
+    {
+        if (Worker == null) return service.Use(this,a=>a.History(),true);
+        lock (historyGate)
+        {
+            var rows = new List<PrivacyHistory>();
+            try
+            {
+                for (var op = HistoryRead.Start; ; op = HistoryRead.Next)
+                {
+                    var page = Remote<PrivacyHistory[]>(Operation.History, op);
+                    if (page.Length == 0) return rows;
+                    rows.AddRange(page);
+                }
+            }
+            catch
+            {
+                if (!Revoked) Remote<PrivacyHistory[]>(Operation.History, HistoryRead.Close);
+                throw;
+            }
+        }
+    }
     public IReadOnlyList<PrivacyNow> Current() => service.Live(this,service.Snapshot);
     public void KeepPrivate(Guid instance, Guid sessionId) => service.Live(this,()=>service.Override(instance,sessionId,false));
     public void StopRecording(Guid instance, Guid sessionId) => service.Live(this,()=>service.Override(instance,sessionId,true));

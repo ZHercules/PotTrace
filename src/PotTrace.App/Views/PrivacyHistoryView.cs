@@ -53,19 +53,6 @@ public sealed partial class PrivacyWindow
         try { return TimeZoneInfo.ConvertTime(session.StartedUtc, TimeZoneInfo.FindSystemTimeZoneById(session.TimeZoneId)).DateTime; }
         catch (Exception e) when (e is TimeZoneNotFoundException or InvalidTimeZoneException) { return session.StartedUtc.UtcDateTime; }
     }
-    private IEnumerable<PrivacyHistory> OwnerRows(string? key = null)
-    {
-        var query = ownerList.Search;
-        var aliases = query.Length == 0 ? null : sources.Values.Where(x =>
-            x.DisplayName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
-            Path.GetFileName(x.Path).Contains(query, StringComparison.CurrentCultureIgnoreCase))
-            .Select(x => x.MovieKey).ToHashSet();
-        return history.Where(x => x.Session.IsValid && (key == null || MovieKey(x) == key) &&
-            (aliases == null || aliases.Contains(MovieKey(x)) || MovieName(x).Contains(query, StringComparison.CurrentCultureIgnoreCase)) &&
-            (ownerList.From == null || Opened(x.Session).Date >= ownerList.From) &&
-            (ownerList.To == null || Opened(x.Session).Date <= ownerList.To));
-    }
-
     private void GuestHome()
     {
         if (closed || access != null || editor) return;
@@ -220,10 +207,7 @@ public sealed partial class PrivacyWindow
         if (access == null) return;
         edits = null;
         var badge = Badge();
-        var rows = OwnerRows().GroupBy(MovieKey).Select(g =>
-            new PrivacyMovie(g.Key, MovieName(g.First()), g.Count(), g.Sum(x => x.Session.PlayedMs),
-                g.Max(x => Opened(x.Session)))).ToArray();
-        ShowPage(Layout(MovieList(rows, ownerList, true, OwnerHome, () => ReloadOwner()),
+        ShowPage(Layout(MovieList(summaries, ownerList, true, OwnerHome, () => ReloadOwner()),
             Gap(Bar(Row(badge, Text(L.T("播放统计"), 22, strong: true)), Accent("本人视图"),
                 Command("本次播放", Playback), Command("统计预览", () => Preview(OwnerHome)),
                 Command("隐私设置", () => SettingsPage(0)), Command("更多", More), LockButton()), bottom: 13),
@@ -245,7 +229,7 @@ public sealed partial class PrivacyWindow
         {
             state.Page = 0; state.TopKey = null; state.Search = search.Text.Trim();
             state.From = from.SelectedDate; state.To = to.SelectedDate;
-            redraw();
+            if (!owner) redraw();
             reload();
         }
         void Clear()
@@ -385,10 +369,36 @@ public sealed partial class PrivacyWindow
         Column(sessions, "实际播放", "Played", 99);
         Column(sessions, "来源", "Source");
         Column(sessions, "可见范围", "State", 126);
-        var data = OwnerRows(movie.Key)
-            .OrderByDescending(x => x.Session.StartedUtc).Select(x => new SessionLine(x, settings.Hidden)).ToArray();
-        sessions.ItemsSource = data;
-        sessions.SelectedItem = data.FirstOrDefault(x => x.Item.Session.SessionId == ownerList.Session);
+        const int pageSize = 100;
+        int index = 0, pages = Math.Max(1, ((movie.Count ?? 0) + pageSize - 1) / pageSize);
+        var paging = new ContentControl();
+        var filter = OwnerFilter() with { MovieKey = movie.Key, Limit = pageSize };
+        async void Fetch(int pageIndex)
+        {
+            if (access is not { } current) return;
+            var id = generation;
+            paging.Content = Note("正在加载…");
+            try
+            {
+                var rows = await Task.Run(() => current.MovieSessions(filter with { Offset = pageIndex * pageSize }));
+                if (!sessions.IsLoaded || current != access || current.Revoked || id != generation) return;
+                index = pageIndex;
+                var data = rows.Select(x => new SessionLine(x, settings.Hidden || service.Concealed)).ToArray();
+                sessions.ItemsSource = data;
+                sessions.SelectedItem = data.FirstOrDefault(x => x.Item.Session.SessionId == ownerList.Session);
+                var prev = Command("上一页", () => Fetch(index - 1));
+                var next = Command("下一页", () => Fetch(index + 1));
+                prev.IsEnabled = index > 0;
+                next.IsEnabled = index + 1 < pages;
+                paging.Content = pages == 1 ? null : Row(prev, Text(L.F($"第 {index + 1} / {pages} 页")), next);
+            }
+            catch
+            {
+                if (sessions.IsLoaded && current == access && id == generation)
+                    paging.Content = Command("暂时无法加载，重试", () => Fetch(pageIndex));
+            }
+        }
+        sessions.Loaded += (_, _) => Fetch(index);
         var actions = new ContentControl();
         var context = new ContextMenu();
         sessions.ContextMenu = context;
@@ -441,7 +451,7 @@ public sealed partial class PrivacyWindow
         Update();
         var tabs = new TabControl();
         tabs.Items.Add(new TabItem { Header = L.T("观看汇总"), Content = Summary(movie, new()) });
-        tabs.Items.Add(new TabItem { Header = L.T("观看会话"), Content = Layout(sessions, bottom: actions) });
+        tabs.Items.Add(new TabItem { Header = L.T("观看会话"), Content = Layout(sessions, bottom: Stack(paging, actions)) });
         tabs.SelectedIndex = 1;
         return Layout(tabs, Gap(Stack(Text(movie.Name, 18, strong: true),
             Row(Link("重命名…", () => RenameMovie(movie.Key)), Link("管理文件来源…", () => ManageSources(movie.Key)),

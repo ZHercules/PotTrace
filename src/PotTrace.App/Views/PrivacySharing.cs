@@ -7,7 +7,7 @@ using System.Windows.Input;
 
 public sealed partial class PrivacyWindow
 {
-    private sealed class DraftLine(PrivacyHistory row, PrivacySelection selection, string title)
+    private sealed class DraftLine(PrivacyHistory row, PrivacySelection selection, string title, bool concealed)
     {
         internal PrivacyHistory Item => row;
         private PrivacyGrant? Grant => selection.Get(row.Session.SessionId);
@@ -18,7 +18,7 @@ public sealed partial class PrivacyWindow
         public string Source => System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(row.Session.SourcePath)) ?? "";
         public string State => L.T(row.Session.EndedUtc == null ? "结束后可选择" :
             Grant == null ? row.Grant != null ? "待收回" : "仅本人" :
-            Grant != row.Grant ? "待公开" : selection.Hidden ? "已加入清单" : "访客可见");
+            concealed || selection.Hidden ? "已加入清单" : Grant != row.Grant ? "待公开" : "访客可见");
         public override string ToString() => $"{Mark} {Name} {Date} {State}";
     }
 
@@ -118,9 +118,10 @@ public sealed partial class PrivacyWindow
             all.Visibility = eligibleCount>pageState.Count
                 ? Visibility.Visible : Visibility.Collapsed;
             edit.IsEnabled = table.SelectedItem is DraftLine row && Included(row.Item);
-            string hint = selection.Hidden ? L.T("全部隐藏时只更新清单，访客仍看不到记录。") :
+            bool hidden = service.Concealed || selection.Hidden;
+            string hint = hidden ? L.T("全部隐藏时只更新清单，访客仍看不到记录。") :
                 L.T("同名记录合并时，只有共同允许的字段可见。");
-            if (!selection.Hidden && table.SelectedItem is DraftLine selected)
+            if (!hidden && table.SelectedItem is DraftLine selected)
             {
                 string alias = selection.Get(selected.Item.Session.SessionId)?.Alias ?? selected.Item.Grant?.Alias ?? "";
                 if (alias.Length > 0)
@@ -159,7 +160,7 @@ public sealed partial class PrivacyWindow
             int pages = Math.Max(1, (matches.Length + 99) / 100);
             draft.Page = Math.Clamp(draft.Page, 0, pages - 1);
             pageRows = matches.Skip(draft.Page * 100).Take(100).ToArray();
-            var lines = pageRows.Select(x => new DraftLine(x, selection, MovieName(x))).ToArray();
+            var lines = pageRows.Select(x => new DraftLine(x, selection, MovieName(x), service.Concealed)).ToArray();
             var chosen = draft.Target;
             table.ItemsSource = lines;
             table.SelectedItem = lines.FirstOrDefault(x => x.Item.Session.SessionId == chosen);
@@ -223,7 +224,8 @@ public sealed partial class PrivacyWindow
         return Form(Stack(Row(Text(L.T("影片名称")), query, Text(L.T("来源或目录")), source, Text(L.T("打开日期")), day,
                 Link("清除筛选", () => { query.Clear(); source.Clear(); day.SelectedDate = null; }),
                 Link("访客字段上限", FieldLimit)), rows, more, fields,
-            Gap(change, 10), Check("全部隐藏", selection.Hidden, hidden => { selection.Hidden = hidden; Totals(); })),
+            Gap(change, 10), Check("全部隐藏", selection.Hidden, hidden =>
+                { selection.Hidden = hidden; table.Items.Refresh(); Totals(); })),
             "可见历史", "只选择允许访客看到的观看记录。",
             Bar(summary, Command("取消", () =>
                 {
@@ -254,7 +256,7 @@ public sealed partial class PrivacyWindow
             draft.Options = draft.Options with { Hidden = settings.Hidden };
             SettingsPage(0);
             Notify("可见范围已更新");
-        }));
+        }, full: true));
     }
 
     private async void Preview(Action returnTo, PrivacySelection? selection = null)

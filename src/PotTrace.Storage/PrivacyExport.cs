@@ -9,8 +9,9 @@ namespace PotTrace.Storage;
 // Null means the current public projection. An empty owner selection must
 // stay empty and never be interpreted as "export everything".
 public sealed record PrivacyExport(string Path, bool Csv, bool English, Guid[]? SessionIds = null);
+public sealed record ExportSelection(Guid[] SessionIds, string[] Paths, int PrivateCount);
 internal sealed record ExportRead(Guid[]? SessionIds = null, bool Csv = false, bool Close = false);
-internal sealed record ExportBatch(long Total, HistorySnapshot? Page);
+internal sealed record ExportBatch(long Total, HistorySnapshot? Page, bool Preparing=false);
 
 public sealed partial class PrivacyService
 {
@@ -20,6 +21,10 @@ public sealed partial class PrivacyService
 public sealed partial class PrivacyAccess
 {
     private IEnumerator<ExportBatch>? exportReader;
+
+    public ExportSelection SelectExport(HistoryFilter filter) => Worker != null
+        ? Remote<ExportSelection>(Operation.SelectExport, filter)
+        : service.Use(this, archive => archive.SelectExport(filter), true);
 
     // One cursor per authenticated connection. Keep the database transaction
     // in the owner process, returning only a bounded page at each IPC call.
@@ -58,8 +63,15 @@ public sealed partial class PrivacyAccess
                 ct.ThrowIfCancellationRequested();
                 ObjectDisposedException.ThrowIf(Revoked, this);
             }
-            service.Live(this, () => true);
-            var visible = request.SessionIds == null ? service.Guest() : [];
+            var (visible, revision) = service.Live(this, () =>
+                (request.SessionIds == null ? service.Guest() : [], service.VisibleRevision));
+            bool CheckVisibility()
+            {
+                Check();
+                if (request.SessionIds == null && revision != service.VisibleRevision)
+                    throw new InvalidOperationException("Guest visibility changed during export");
+                return true;
+            }
             Check();
             using var stage = new ExportStage(path, Check);
             try { WriteExport(stage, request, visible, Check, progress); }
@@ -71,11 +83,10 @@ public sealed partial class PrivacyAccess
                     else if (Worker == null) CloseReader();
                 }
             }
-            service.Live(this, () => true);
-            Check();
+            service.Live(this, CheckVisibility);
             stage.Finish(temp => service.Live(this, () =>
             {
-                Check();
+                CheckVisibility();
                 File.Move(temp, path, true);
                 return true;
             }));
@@ -86,7 +97,12 @@ public sealed partial class PrivacyAccess
     private void WriteExport(ExportStage stage, PrivacyExport request,
         IReadOnlyList<PrivacyMovie> visible, Action check, IProgress<int>? progress)
     {
-        var batch = request.SessionIds == null ? null : ReadExport(new(request.SessionIds, request.Csv));
+        ExportBatch? batch = request.SessionIds == null ? null : ReadExport(new(request.SessionIds, request.Csv));
+        while (batch?.Preparing==true)
+        {
+            check();
+            batch=ReadExport(new());
+        }
         var total = batch?.Total ?? visible.Count;
         long done = 0;
         int previous = -1;

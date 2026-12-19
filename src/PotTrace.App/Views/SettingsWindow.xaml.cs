@@ -8,6 +8,7 @@ public partial class SettingsWindow:Window
     {
         this.host=host;
         InitializeComponent();
+        WindowSizing.Fit(this);
         CaptureEnabled.IsChecked=host.Settings.Enabled;
         Mode.SelectedIndex=(int)host.Settings.Mode;
         Exclusions.Text=string.Join(Environment.NewLine,host.Settings.ExcludedDirectories??[]);

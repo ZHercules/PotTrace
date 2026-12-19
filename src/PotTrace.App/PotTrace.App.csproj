@@ -6,6 +6,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>PotTrace</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WPF owns startup. WinForms is used for the tray and does not run
+         ApplicationConfiguration.Initialize, so DPI is set in the manifest. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <DefineConstants Condition="'$(PotTraceMpv)' == 'true'">$(DefineConstants);POTTRACE_MPV</DefineConstants>
   </PropertyGroup>
   <ItemGroup>

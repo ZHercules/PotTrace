@@ -39,6 +39,7 @@ public sealed partial class PrivacyWindow
 
     private void RenameMovie(string key)
     {
+        if (LoadForEditing(() => RenameMovie(key), library: true)) return;
         if (access == null || sources.Values.FirstOrDefault(x => x.MovieKey == key) is not { } source) return;
         var title = Input("影片显示名称", source.DisplayName);
         title.MaxLength = 200;
@@ -67,7 +68,7 @@ public sealed partial class PrivacyWindow
 
     private void ManageSources(string? key)
     {
-        if (access == null) return;
+        if (access == null || LoadForEditing(() => ManageSources(key), library: true)) return;
         var selected = sources.Values.Where(x => x.MovieKey == key).Select(x => x.SourceId).ToHashSet();
         var lines = sources.Values.OrderByDescending(x => selected.Contains(x.SourceId))
             .ThenBy(x => x.DisplayName).ThenByDescending(x => x.IsPrimary)

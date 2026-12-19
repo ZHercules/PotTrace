@@ -2,11 +2,30 @@ using Microsoft.Data.Sqlite;
 using PotTrace.Core;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace PotTrace.Storage;
 
 internal sealed record ProtectedPreferences(PrivacySettings Settings, string[] Excluded);
 internal sealed record Authorization(PrivacyGrant? Grant, bool ExplicitPrivate, bool Automatic);
+// Session is already JSON in the archive. Forward it as a validated JSON
+// value in the normal PrivacyHistory wire format. Only the receiver needs
+// to construct the full SessionRecord for each row in a large editor draft.
+internal sealed record ArchiveRow(
+    [property: JsonConverter(typeof(SessionPayloadWriter))] string Session,
+    PrivacyGrant? Grant, bool ExplicitPrivate, bool Automatic)
+{
+    public PrivacyHistory Decode() => new(JsonSerializer.Deserialize<SessionRecord>(Session)
+        ?? throw new InvalidDataException(), Grant, ExplicitPrivate, Automatic);
+}
+
+internal sealed class SessionPayloadWriter : JsonConverter<string>
+{
+    public override string Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        => throw new NotSupportedException();
+    public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options)
+        => writer.WriteRawValue(value, skipInputValidation: false);
+}
 internal sealed record SealedUpdate(Guid Id, Guid Revision, EngineUpdate Update, Dictionary<Guid,Authorization> Endings,
     DateTimeOffset? LastObservation);
 
@@ -26,6 +45,8 @@ internal sealed class PrivacyArchive(Database db, Guid revision)
             CREATE TABLE IF NOT EXISTS Imported(Batch TEXT PRIMARY KEY,Digest BLOB);
             CREATE TABLE IF NOT EXISTS PendingSession(Id TEXT PRIMARY KEY REFERENCES Session(Id) ON DELETE CASCADE,
                 Observed TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS IX_OwnerSummary ON Session(SourceId,StartedUtc,OpenedDate,PlayedMs) WHERE Valid=1;
+            CREATE INDEX IF NOT EXISTS IX_OwnerHistory ON Session(StartedUtc DESC,Id) WHERE Valid=1;
             DELETE FROM Metadata WHERE Key='tracker';
             """);
         cmd.ExecuteNonQuery();
@@ -114,23 +135,86 @@ internal sealed class PrivacyArchive(Database db, Guid revision)
         tx.Commit();
     }
 
-    internal PrivacyHistory[] History()
+    internal PrivacyMovie[] Movies(HistoryFilter filter)
     {
         using var c = db.Open();
-        using var cmd = Database.Command(c,null,"""
-            SELECT s.Payload, a.Payload FROM Session s
-            LEFT JOIN Authorization a ON a.Revision=$r AND a.Id=s.Id
-            WHERE s.Valid=1 ORDER BY s.StartedUtc DESC,s.Id
-            """,("$r",revision.ToString()));
+        using var cmd = Database.Command(c, null, HistoryRepository.MovieTotals(filter));
+        HistoryRepository.Filter(cmd, filter);
         using var reader = cmd.ExecuteReader();
-        var rows = new List<PrivacyHistory>();
+        var movies = new List<PrivacyMovie>();
+        while (reader.Read())
+            movies.Add(new(reader.GetString(0), reader.GetString(1), reader.GetInt32(2),
+                reader.GetInt64(3), reader.GetDateTime(5)));
+        return movies.ToArray();
+    }
+
+    internal ExportSelection SelectExport(HistoryFilter filter)
+    {
+        using var c = db.Open();
+        using var cmd = Database.Command(c, null, $"""
+            SELECT src.Path,json_group_array(s.Id),count(json_extract(a.Payload,'$.Grant'))
+            FROM Session s {HistoryRepository.Membership} JOIN MediaSource src ON src.Id=s.SourceId
+            LEFT JOIN Authorization a ON a.Revision=$r AND a.Id=s.Id
+            WHERE {HistoryRepository.Where(filter)} GROUP BY sg.SourceId
+            """, ("$r",revision.ToString()));
+        HistoryRepository.Filter(cmd, filter);
+        using var reader = cmd.ExecuteReader();
+        var ids = new List<Guid>();
+        var paths = new HashSet<string>();
+        int granted = 0;
+        while (reader.Read())
+        {
+            paths.Add(reader.GetString(0));
+            ids.AddRange(Parse<Guid[]>(reader.GetString(1)));
+            granted += reader.GetInt32(2);
+        }
+        return new(ids.ToArray(), paths.Order().ToArray(), ids.Count - granted);
+    }
+
+    // Keep existing explicit denials as well as grants. Only a directory
+    // change can affect a session outside this set and the caller's selection.
+    internal PrivacyHistory[] AuthorizationHistory(IEnumerable<Guid>? selected = null)
+    {
+        using var c = db.Open();
+        using var cmd = Database.Command(c, null, """
+            WITH affected(Id) AS (
+                SELECT Id FROM Authorization WHERE Revision=$r
+                UNION SELECT value FROM json_each($ids)
+            )
+            SELECT s.Payload,a.Payload FROM affected x CROSS JOIN Session s ON s.Id=x.Id
+            LEFT JOIN Authorization a ON a.Revision=$r AND a.Id=s.Id
+            WHERE s.Valid=1
+            """, ("$r", revision.ToString()), ("$ids", JsonSerializer.Serialize(selected ?? [])));
+        return ReadRows(cmd).Select(row => row.Decode()).ToArray();
+    }
+
+    internal PrivacyHistory[] History(HistoryFilter? movie = null) => ReadHistory(movie).Select(row => row.Decode()).ToArray();
+
+    internal IEnumerable<ArchiveRow> ReadHistory(HistoryFilter? movie = null)
+    {
+        using var c = db.Open();
+        var membership = movie == null ? "" : HistoryRepository.Membership;
+        var where = movie == null ? "s.Valid=1" : HistoryRepository.Where(movie);
+        var page = movie == null ? "" : "LIMIT $limit OFFSET $offset";
+        using var cmd = Database.Command(c,null,$"""
+            SELECT s.Payload, a.Payload FROM Session s
+            {membership}
+            LEFT JOIN Authorization a ON a.Revision=$r AND a.Id=s.Id
+            WHERE {where} ORDER BY s.StartedUtc DESC,s.Id {page}
+            """,("$r",revision.ToString()));
+        if (movie != null) HistoryRepository.Filter(cmd, movie);
+        foreach (var item in ReadRows(cmd)) yield return item;
+    }
+
+    private static IEnumerable<ArchiveRow> ReadRows(SqliteCommand cmd)
+    {
+        using var reader = cmd.ExecuteReader();
         while(reader.Read())
         {
-            var record = Parse<SessionRecord>(reader.GetString(0));
+            var record = reader.GetString(0);
             var state = reader.IsDBNull(1) ? null : Parse<Authorization>(reader.GetString(1));
-            rows.Add(new(record,state?.Grant,state?.ExplicitPrivate ?? false,state?.Automatic ?? false));
+            yield return new(record,state?.Grant,state?.ExplicitPrivate ?? false,state?.Automatic ?? false);
         }
-        return rows.ToArray();
     }
 
     internal IReadOnlyList<SegmentRecord> Segments(Guid sessionId)

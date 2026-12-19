@@ -1,0 +1,167 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using PotTrace.Core;
+
+namespace PotTrace.Storage.Tests;
+
+// Opt in via PotTrace.Storage.Tests.exe --history-scale. No installation path,
+// existing database, or real credential is accepted by this entry point.
+internal static class HistoryScaleProbe
+{
+    private const string Password = "synthetic volume benchmark";
+    private const int Sessions = 100_000, Movies = 5_000;
+    private static Guid Key(int id) => new(id, 0, 0, new byte[8]);
+
+    public static async Task<int> Run()
+    {
+        var folder = Directory.CreateTempSubdirectory("PotTrace-scale-");
+        try
+        {
+            var root = Path.Combine(folder.FullName, "synthetic");
+            PrivacyVault.BindingDirectory.Value = Path.Combine(folder.FullName, "bindings");
+            await Seed(root);
+            var service = PrivacyService.OpenHost(root);
+            using var owner = service.Unlock(Password);
+            var movies = owner.Movies(new());
+            Assert.Equal(Movies, movies.Length);
+            Assert.Equal(Sessions, movies.Sum(x => x.Count));
+            Assert.Equal(Sessions * 100_000L, movies.Sum(x => x.PlayedMs));
+            var detail = new HistoryFilter(MovieKey: movies[0].Key, Limit: 100);
+            Measure("summary + sessions", () =>
+            {
+                Assert.Equal(Movies, owner.Movies(new()).Length);
+                Assert.Equal(Sessions / Movies, owner.MovieSessions(detail).Length);
+            });
+            Measure("date + search", () => Assert.Equal(Movies,
+                owner.Movies(new(OpenedFrom: new(2024,2,1), Search: ".mp4")).Length));
+            Measure("save", () => owner.Save(owner.Settings with { MouseEntry = !owner.Settings.MouseEntry }));
+            var selection = owner.SelectExport(new());
+            Assert.Equal(Sessions, selection.SessionIds.Length);
+            Assert.Equal(Sessions, selection.PrivateCount);
+            Assert.Equal(Movies, selection.Paths.Length);
+            var path = Path.Combine(folder.FullName, "test.json");
+            var request = new PrivacyExport(path, false, true, selection.SessionIds);
+            using var cancel = new CancellationTokenSource();
+            var task = Task.Run(() => owner.ExportHistory(request, cancel.Token));
+            await Task.Delay(100);
+            var watch = Stopwatch.StartNew();
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+            Console.WriteLine($"cancel {watch.Elapsed.TotalMilliseconds:F1} ms");
+            Assert.False(File.Exists(path));
+            using (var connection = PrivacyService.Open(root).Unlock(Password))
+            using (var db = connection.Owner.Database.Open())
+            using (var checkpoint = Database.Command(db, null, "PRAGMA wal_checkpoint(TRUNCATE)"))
+                Assert.Equal(0L, checkpoint.ExecuteScalar());
+
+            using var host = Process.GetCurrentProcess();
+            using var worker = Process.GetProcessById(owner.Worker!.Id);
+            long Used()
+            {
+                host.Refresh();
+                worker.Refresh();
+                return host.PrivateMemorySize64 + worker.PrivateMemorySize64;
+            }
+            long initial = Used(), peak = initial;
+            watch.Restart();
+            var export = Task.Run(() => owner.ExportHistory(request));
+            while (!export.IsCompleted)
+            {
+                peak = Math.Max(peak, Used());
+                await Task.Delay(30);
+            }
+            await export;
+            Console.WriteLine($"JSON {watch.Elapsed.TotalSeconds:F2} s, extra {(peak-initial)/1048576.0:F1} MiB");
+            VerifyJson(path);
+            return 0;
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            folder.Delete(true);
+        }
+    }
+
+    private static void Measure(string label, Action run)
+    {
+        double[] times = new double[30];
+        for (int i = 0; i < times.Length; i++)
+        {
+            var clock = Stopwatch.StartNew();
+            run();
+            times[i] = clock.Elapsed.TotalMilliseconds;
+        }
+        Array.Sort(times);
+        Console.WriteLine($"{label} n={times.Length} p95={times[28]:F1} ms max={times[^1]:F1} ms");
+    }
+
+    private static void VerifyJson(string path)
+    {
+        using var input = File.OpenRead(path);
+        var buffer = new byte[1024 * 1024];
+        var state = new JsonReaderState();
+        var counts = new Dictionary<string, int>();
+        string section = "";
+        int remaining = 0;
+        while (true)
+        {
+            int read = input.Read(buffer.AsSpan(remaining));
+            var reader = new Utf8JsonReader(buffer.AsSpan(0, remaining + read), read == 0, state);
+            while (reader.Read())
+            {
+                if (reader.CurrentDepth == 1 && reader.TokenType == JsonTokenType.PropertyName)
+                    section = reader.GetString()!;
+                if (reader.CurrentDepth == 1 && reader.TokenType == JsonTokenType.StartArray) counts.Add(section, 0);
+                if (reader.CurrentDepth == 2 && reader.TokenType == JsonTokenType.StartObject) counts[section]++;
+            }
+            if (read == 0) break;
+            state = reader.CurrentState;
+            int consumed = (int)reader.BytesConsumed;
+            remaining += read - consumed;
+            buffer.AsSpan(consumed, remaining).CopyTo(buffer);
+        }
+        Assert.Equal(Movies, counts["Sources"]);
+        Assert.Equal(Sessions, counts["Sessions"]);
+        Assert.Equal(Sessions * 10, counts["Segments"]);
+        Assert.Equal(0, counts["Timeline"]);
+        Console.WriteLine("Verified all four JSON sections.");
+    }
+
+    private static async Task Seed(string root)
+    {
+        var legacy = await Database.CreateAsync(Path.Combine(root, "pottrace.db"));
+        var service = PrivacyService.Create(root, Password, PrivacyVault.NewRecoveryCode(), legacy, []);
+        using var owner = service.Unlock(Password);
+        owner.Save(owner.Settings with { Hidden = false });
+        using var c = owner.Owner.Database.Open();
+        var instance = Guid.NewGuid();
+        for (int batch = 0; batch < Sessions; batch += 10_000)
+        {
+            using var tx = c.BeginTransaction();
+            for (int i = batch; i < batch + 10_000; i++)
+            {
+                int movie = i % Movies;
+                var id = Key(i + 1);
+                var source = Key(movie + 1);
+                var start = DateTimeOffset.UnixEpoch.AddYears(54).AddMinutes(i * 2);
+                var name = $"sample-{movie}.mp4";
+                var record = new SessionRecord
+                {
+                    SessionId = id, SourceId = source, InstanceId = instance, MediaEpoch = Guid.NewGuid(),
+                    SourcePath = @"D:\synthetic\private-marker-9a38\合成影片\包含中文和空格的示例文件夹\" + name,
+                    MovieKey = name, StartedUtc = start, EndedUtc = start.AddSeconds(100), TimeZoneId = "UTC",
+                    StayMs = 100000, PlayedMs = 100000, IsValid = true, Mode = CaptureMode.Detailed,
+                    EndReason = "MediaClosed", Interruptions = 0
+                };
+                var segments = Enumerable.Range(0, 10).Select(j => new SegmentRecord(
+                    Key(i * 10 + j + 1), id, source, j, start.AddSeconds(j * 10), start.AddSeconds((j + 1) * 10),
+                    j * 10000, (j + 1) * 10000, 10000, 1, "Seeked")).ToArray();
+                IngestionWriter.Persist(c, tx, new([record],
+                    [new(id, DateOnly.FromDateTime(start.Date), 100000, 100000, 0)], segments, []));
+            }
+            tx.Commit();
+            Console.WriteLine($"Seeded {batch + 10_000} sessions");
+        }
+    }
+}

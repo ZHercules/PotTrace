@@ -34,7 +34,7 @@ public sealed partial class PrivacyWindow
 
     private void SettingsPage(int tab, PrivacyHistory? select = null)
     {
-        if (access == null) return;
+        if (access == null || LoadForEditing(() => SettingsPage(tab, select))) return;
         var draft = edits ??= new(settings, history);
         if (select != null)
         {
@@ -66,8 +66,8 @@ public sealed partial class PrivacyWindow
         var body = Layout(Card(main, 20), top: narrow, left: side);
         void Adapt()
         {
-            side.Visibility = ActualWidth >= 1050 ? Visibility.Visible : Visibility.Collapsed;
-            narrow.Visibility = ActualWidth < 1050 ? Visibility.Visible : Visibility.Collapsed;
+            side.Visibility = body.ActualWidth >= 1016 ? Visibility.Visible : Visibility.Collapsed;
+            narrow.Visibility = body.ActualWidth < 1016 ? Visibility.Visible : Visibility.Collapsed;
         }
         body.SizeChanged += (_, _) => Adapt();
         Adapt();
@@ -104,7 +104,7 @@ public sealed partial class PrivacyWindow
                 };
                 SettingsPage(tab);
                 Notify("设置已保存");
-            });
+            }, full: true);
         });
     }
 

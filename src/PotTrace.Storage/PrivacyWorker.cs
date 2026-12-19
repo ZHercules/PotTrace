@@ -13,7 +13,7 @@ internal enum Operation : byte
     Initialize = 1, Create, Rescue, Reset, Unlock,
     Settings, Exclusions, SetExclusions, Resume, Delete, History, Preview, Share, Save,
     Backup, Restore, Pending, Confirm, Sources, Rename, Merge, Detach, Primary, Details, ReadExport,
-    Publish, Quarantine, Revoke, ReviewRules
+    Publish, Quarantine, Revoke, ReviewRules, Movies, MovieSessions, SelectExport
 }
 
 internal sealed record WorkerStart(string Directory, string? BindingDirectory);
@@ -26,6 +26,7 @@ internal sealed record SettingsUpdate(PrivacySettings Settings, SharingSnapshot?
 internal sealed record RenameRequest(string Key, string? Name);
 internal sealed record MergeRequest(Guid[] Sources, Guid Primary, string Name);
 internal sealed record PrimaryRequest(string Key, Guid Source);
+internal enum HistoryRead { Start, Next, Close }
 
 // One private, single-client connection for each owner window or publication.
 // The command line contains only a fresh rendezvous name. Both ends check the
@@ -232,7 +233,10 @@ internal sealed class PrivacyWorker : IDisposable
                 case Operation.Resume: owner.Resume(); break;
                 case Operation.Delete: owner.Delete(Decode<Guid>(data)); break;
                 case Operation.Revoke: owner.Revoke(Decode<Guid>(data)); break;
-                case Operation.History: return owner.History();
+                case Operation.History: return owner.ReadPage(Decode<HistoryRead>(data));
+                case Operation.Movies: return owner.Movies(Decode<HistoryFilter>(data));
+                case Operation.MovieSessions: return owner.MovieSessions(Decode<HistoryFilter>(data));
+                case Operation.SelectExport: return owner.SelectExport(Decode<HistoryFilter>(data));
                 case Operation.Preview:
                 case Operation.Share:
                     var share = Decode<Sharing>(data);

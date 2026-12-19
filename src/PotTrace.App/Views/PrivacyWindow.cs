@@ -21,6 +21,8 @@ public sealed partial class PrivacyWindow : Window
     private PrivacyAccess? access;
     private PrivacySettings settings = new();
     private IReadOnlyList<PrivacyHistory> history = [];
+    private PrivacyMovie[] summaries = [];
+    private bool historyPending, sourcesPending;
     private Dictionary<Guid, LibrarySource> sources = [];
     private IReadOnlyList<PrivacyMovie> guest = [];
     private bool guestFailed;
@@ -53,7 +55,8 @@ public sealed partial class PrivacyWindow : Window
         this.app = app;
         service = app.Privacy ?? throw new InvalidOperationException();
         StyleWindow(this);
-        Width = 1180; Height = 780; MinWidth = 860; MinHeight = 580;
+        Width = 1180; Height = 780; MinWidth = 860; MinHeight = 460;
+        WindowSizing.Fit(this);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         page.Margin = new Thickness(17, 10, 17, 12);
         page.HorizontalContentAlignment = HorizontalAlignment.Stretch;
@@ -225,6 +228,8 @@ public sealed partial class PrivacyWindow : Window
         FocusManager.SetFocusedElement(this, null);
         settings = new();
         history = [];
+        summaries = [];
+        historyPending = sourcesPending = false;
         sources.Clear();
         ownerList = new() { Details = true };
         edits = null;
@@ -361,18 +366,43 @@ public sealed partial class PrivacyWindow : Window
         }
     }
 
-    private async void ReloadOwner(Action? after = null)
+    private HistoryFilter OwnerFilter() => new(
+        ownerList.From is { } from ? DateOnly.FromDateTime(from) : null,
+        ownerList.To is { } to ? DateOnly.FromDateTime(to) : null, ownerList.Search);
+
+    // Library edits only need source membership. The visibility and rules
+    // editor additionally needs every existing grant and explicit denial.
+    private bool LoadForEditing(Action next, bool library = false)
+    {
+        if (!(library ? sourcesPending : historyPending)) return false;
+        ShowPage(Stack(SectionBar("本人视图", Lock), Note("正在加载…")));
+        ReloadOwner(() =>
+        {
+            if (library) OwnerHome();
+            next();
+        }, full: !library, library: library);
+        return true;
+    }
+
+    private async void ReloadOwner(Action? after = null, bool full = false, bool library = false)
     {
         EndTemporaryTiming();
         if (access is not { } current) return;
         var id = ++generation;
         try
         {
-            var snapshot = await Task.Run(() => (Settings: current.Settings, History: current.History(),
-                Sources: current.Sources().ToDictionary(x => x.SourceId)));
+            var filter = OwnerFilter();
+            var existing = summaries;
+            var snapshot = await Task.Run(() => (Settings: current.Settings,
+                Movies: full || library ? existing : current.Movies(filter),
+                History: full ? current.History() : [],
+                Sources: full || library ? current.Sources().ToDictionary(x => x.SourceId) : []));
             if (access != current || generation != id || current.Revoked) return;
             settings = snapshot.Settings;
             idleMinutes = settings.IdleMinutes;
+            summaries = snapshot.Movies;
+            historyPending = !full;
+            sourcesPending = !(full || library);
             history = snapshot.History;
             sources = snapshot.Sources;
             (after ?? OwnerHome)();

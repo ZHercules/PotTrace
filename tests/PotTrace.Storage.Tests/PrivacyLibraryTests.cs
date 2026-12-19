@@ -53,6 +53,17 @@ public sealed class PrivacyLibraryTests : IDisposable
         var projection = Assert.Single(service.Guest());
         owner.Rename(a.MovieKey, "Private title");
         var key = owner.Merge([a.SourceId, b.SourceId], b.SourceId, "Combined");
+        var summary = Assert.Single(owner.Movies(new(Search: "owner-ONLY.mp4")));
+        Assert.Equal((key, "Combined", 2, 30000L), (summary.Key, summary.Name, summary.Count, summary.PlayedMs));
+        Assert.Empty(owner.Movies(new(OpenedFrom: new(1971, 1, 1))));
+        var older = Assert.Single(owner.MovieSessions(new(MovieKey: key, Offset: 1, Limit: 1)));
+        Assert.Equal(original, older.Session);
+        Assert.Equal("Guest label", older.Grant?.Alias);
+        var selection = owner.SelectExport(new(Search: "OTHER", MovieKey: key));
+        Assert.Equal(2, selection.SessionIds.Length);
+        Assert.Equal(2, selection.Paths.Length);
+        Assert.Equal(1, selection.PrivateCount);
+        Assert.Empty(owner.SelectExport(new(Search: "missing")).SessionIds);
         Assert.All(owner.Sources(), s => Assert.Equal((key, "Combined"), (s.MovieKey, s.DisplayName)));
         owner.SetPrimary(key, a.SourceId);
         var primary = owner.Sources().Single(s => s.IsPrimary);
@@ -69,6 +80,9 @@ public sealed class PrivacyLibraryTests : IDisposable
         Assert.Throws<ObjectDisposedException>(() => owner.Rename(key, "After lock"));
         Assert.Throws<ObjectDisposedException>(() => owner.Details(original.SessionId));
         Assert.Throws<ObjectDisposedException>(() => owner.Sources());
+        Assert.Throws<ObjectDisposedException>(() => owner.Movies(new()));
+        Assert.Throws<ObjectDisposedException>(() => owner.MovieSessions(new(MovieKey: key)));
+        Assert.Throws<ObjectDisposedException>(() => owner.SelectExport(new()));
     }
 
     [Fact]
@@ -107,6 +121,75 @@ public sealed class PrivacyLibraryTests : IDisposable
         using var empty = JsonDocument.Parse(File.ReadAllBytes(Output));
         Assert.Empty(empty.RootElement.GetProperty("Sessions").EnumerateArray());
         Assert.Throws<InvalidOperationException>(() => owner.ExportHistory(new(Output, false, true, [Guid.NewGuid()])));
+    }
+
+    [Fact]
+    public async Task SimultaneousSessionsKeepGlobalSegmentOrdering()
+    {
+        var service = await Create();
+        using var owner = service.Unlock(Password);
+        var ids = owner.History().Select(x => x.Session.SessionId).OrderBy(x => x.ToString()).ToArray();
+        using (var c = owner.Owner.Database.Open())
+        using (var cmd = Database.Command(c, null, """
+            UPDATE Session SET StartedUtc=(SELECT min(StartedUtc) FROM Session);
+            UPDATE Segment SET StartMs=4000 WHERE SessionId=$first;
+            """, ("$first", ids[0].ToString())))
+            cmd.ExecuteNonQuery();
+        owner.ExportHistory(new(Output, false, true, ids));
+        using var doc = JsonDocument.Parse(File.ReadAllBytes(Output));
+        Assert.Equal(ids.Reverse(), doc.RootElement.GetProperty("Segments").EnumerateArray()
+            .Select(x => x.GetProperty("SessionId").GetGuid()));
+    }
+
+    [Fact]
+    public async Task PreparingAnExportYieldsAndReleasesItsSnapshotBeforeWriting()
+    {
+        var service=await Create(1100);
+        using var owner=service.Unlock(Password);
+        var ids=owner.History().Select(x=>x.Session.SessionId).ToArray();
+        var first=owner.ReadExport(new(ids));
+        Assert.True(first.Preparing);
+        owner.ReadExport(new(Close:true));
+        using var connection=owner.Owner.Database.Open();
+        using var checkpoint=Database.Command(connection,null,"PRAGMA wal_checkpoint(TRUNCATE)");
+        Assert.Equal(0L,checkpoint.ExecuteScalar());
+        Assert.Throws<InvalidOperationException>(()=>owner.ExportHistory(new(Output,false,true,[..ids,ids[0]])));
+        Assert.False(File.Exists(Output));
+    }
+
+    [Fact]
+    public async Task EditorReadsOneSnapshotAndReleasesItOnLock()
+    {
+        var service = await Create(512);
+        using var owner = service.Unlock(Password);
+        var expected = owner.History();
+        var first = owner.ReadPage(HistoryRead.Start);
+        Assert.Equal(256, first.Length);
+        var remaining = owner.ReadPage(HistoryRead.Next).Concat(owner.ReadPage(HistoryRead.Next));
+        var encoded = JsonSerializer.SerializeToUtf8Bytes(first.Concat(remaining));
+        Assert.Equal(expected, JsonSerializer.Deserialize<PrivacyHistory[]>(encoded));
+        Assert.Empty(owner.ReadPage(HistoryRead.Next));
+        Assert.Equal(first, owner.ReadPage(HistoryRead.Start));
+        service.Lock();
+        Assert.Throws<ObjectDisposedException>(() => owner.ReadPage(HistoryRead.Next));
+        using var unlocked = service.Unlock(Password);
+        using var connection = unlocked.Owner.Database.Open();
+        using var checkpoint = Database.Command(connection,null,"PRAGMA wal_checkpoint(TRUNCATE)");
+        Assert.Equal(0L,checkpoint.ExecuteScalar());
+    }
+
+    [Fact]
+    public async Task WithdrawingGuestVisibilityDuringExportPreservesOriginalFile()
+    {
+        var service = await Create();
+        using var owner = service.Unlock(Password);
+        owner.Share(false, [new(owner.History()[0].Session.SessionId, "Public", VisibleFields.Count)]);
+        File.WriteAllText(Output, "original");
+        Assert.Throws<InvalidOperationException>(() => owner.ExportHistory(new(Output, false, true), default,
+            new Callback(() => owner.Share(true, []))));
+        Assert.Empty(service.Guest());
+        Assert.Equal("original", File.ReadAllText(Output));
+        Assert.Single(folder.GetFiles());
     }
 
     [Fact]

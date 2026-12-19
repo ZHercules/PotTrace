@@ -10,6 +10,16 @@ public sealed partial class PrivacyAccess
     // database, repository or library reference that it could retain on lock.
     private MovieLibrary Library => new(Owner.Database);
 
+    public PrivacyMovie[] Movies(HistoryFilter filter) => Worker != null ? Remote<PrivacyMovie[]>(Operation.Movies, filter)
+        : service.Use(this, archive => archive.Movies(filter), true);
+
+    public PrivacyHistory[] MovieSessions(HistoryFilter filter)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(filter.MovieKey);
+        return Worker != null ? Remote<PrivacyHistory[]>(Operation.MovieSessions, filter)
+            : service.Use(this, archive => archive.History(movie: filter with { Limit = Math.Min(200, filter.Limit) }), true);
+    }
+
     public LibrarySource[] Sources() => Worker != null ? Remote<LibrarySource[]>(Operation.Sources) : service.Use(this, _ =>
         Library.GetSourcesAsync(new(), default).GetAwaiter().GetResult().ToArray(), true);
 
