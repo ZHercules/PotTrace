@@ -83,6 +83,7 @@ if($edition -ne 'Legacy'){
   if(($files.Path -contains $runtimeFile) -ne ($edition -eq 'Full')){throw (Get-SetupText '运行时文件与安装包类型不一致。')}
  }
 }
+Assert-HistoryCompatibility $DataRoot "$PackagePath\app"
 if($edition -eq 'Lite'){
  Assert-DesktopRuntime "$PackagePath\app" $edition
 }

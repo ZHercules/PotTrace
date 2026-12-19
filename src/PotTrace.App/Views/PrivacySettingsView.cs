@@ -10,7 +10,7 @@ public sealed partial class PrivacyWindow
     private sealed class Edits(PrivacySettings settings, IReadOnlyList<PrivacyHistory> rows)
     {
         internal PrivacySettings Options = settings;
-        internal PrivacySelection Selection = new(rows, settings.Hidden);
+        internal PrivacySelection Selection = new(rows, settings.Hidden, settings.FieldLimit);
         internal string Query = "", Source = "";
         internal DateTime? Day;
         internal int Page;
@@ -89,13 +89,14 @@ public sealed partial class PrivacyWindow
             draft.Options = tab switch
             {
                 0 => draft.Options with { Active = update.Active, Record = update.Record, Original = update.Original },
+                1 => draft.Options with { FieldLimit = update.FieldLimit },
                 2 => draft.Options with { Directories = update.Directories },
                 3 => draft.Options with { Rules = update.Rules },
                 _ => draft.Options with { MouseEntry = update.MouseEntry, IdleMinutes = update.IdleMinutes }
             };
             ReloadOwner(() =>
             {
-                if (!draft.Selection.Dirty) draft.Selection = new(history, settings.Hidden);
+                if (!draft.Selection.Dirty) draft.Selection = new(history, settings.Hidden, settings.FieldLimit);
                 draft.Options = draft.Options with
                 {
                     Directories = draft.Options.Directories.SequenceEqual(settings.Directories) ? settings.Directories : draft.Options.Directories,
@@ -105,6 +106,32 @@ public sealed partial class PrivacyWindow
                 Notify("设置已保存");
             });
         });
+    }
+
+    private void FieldLimit()
+    {
+        if (access == null || edits == null) return;
+        if (edits.Selection.Dirty)
+        {
+            Notify("请先保存或取消可见范围的修改。");
+            return;
+        }
+        var limit = settings.FieldLimit;
+        var summary = Note("");
+        void Change(VisibleFields value)
+        {
+            limit = value;
+            int affected = history.Count(x => x.Grant is { } grant && (grant.Fields & limit) != grant.Fields);
+            summary.Text = L.F($"将收窄 {affected} 次观看的可见字段。");
+        }
+        Change(limit);
+        void Save()
+        {
+            Dismiss(false);
+            SaveOptions(settings with { FieldLimit = limit }, 1);
+        }
+        Dialog(Stack(Heading("访客字段上限"), Note("作用于本安装的全部手动和自动公开记录。放宽上限不会补发旧记录的字段。"),
+            Fields(limit, Change), summary, Bar(new Border(), Command("取消", () => Dismiss()), Command("保存设置", Save, true))), 560);
     }
 
     private UIElement PlaybackOptions(Edits draft)
@@ -214,7 +241,8 @@ public sealed partial class PrivacyWindow
             app.Settings.RecordingPaused || !app.Settings.Enabled || service.Paused
                 ? Option("恢复统计", () => _ = OwnerAction(a => a.Resume(), () => ReloadOwner())) : null,
             Option("播放采集", CaptureOptions),
-            Option("导出全部观看记录…", Export),
+            Option("管理文件来源…", () => ManageSources(ownerList.Key)),
+            Option("导出观看记录…", () => Export(null)),
             Option("备份数据库…", Backup), Option("恢复备份…", Restore),
             GuestMenu()), 625);
     }
@@ -252,15 +280,4 @@ public sealed partial class PrivacyWindow
         catch { if (id == generation) Notify("暂时无法加载，重试"); }
     }
 
-    private void Export()
-    {
-        Confirm("导出全部观看记录…", L.T("将导出包含完整路径和观看时间的明文文件。导出后的文件不受隐私密码保护。"),
-            "选择保存位置", () =>
-            {
-                var save = new Microsoft.Win32.SaveFileDialog { Filter = "JSON|*.json", DefaultExt = ".json", AddToRecent = false };
-                if (!Pick(save)) return;
-                var path = save.FileName;
-                _ = OwnerAction(a => a.Export(path), () => Notify("导出完成"));
-            });
-    }
 }

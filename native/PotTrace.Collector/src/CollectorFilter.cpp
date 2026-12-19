@@ -124,6 +124,7 @@ struct Watch final : CollectorWork {
  void Observe(bool metadata) override {
   auto& s=service();
   auto& known=approved[metadata?1:0];
+  if(s.gate.allowed()&&s.sink.OpeningWithdrawn(opening))blocked=true;
   if(!s.gate.allowed()||blocked){
    known={};
    if(!metadata){auto change=control->fence.changing();control->Close(GetTickCount64());}

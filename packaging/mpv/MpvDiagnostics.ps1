@@ -218,7 +218,10 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
             $studio=$Bundle.Studio
             Add-Check Record Core Pass (Get-MpvText '便携副本、独立通道和数据目录已确认。' 'Portable copy, private channel and data folder verified.')
             $busy=@(Get-Process -Name mpv,PotTrace,PotTrace.BeautyPreview,PotTrace.FaceHost -ErrorAction SilentlyContinue|
-                Where-Object {$_.Path -and $_.Path.StartsWith($Player+'\',[StringComparison]::OrdinalIgnoreCase)})
+                Where-Object {
+                    $processPath=$_.Path
+                    $processPath -and $processPath.StartsWith($Player+'\',[StringComparison]::OrdinalIgnoreCase)
+                })
             if($busy){Add-Check Closed Core Warn (Get-MpvText '修复前请退出此副本、托盘与面板。' 'Exit this player, tray and panel before repair.')}
             $step='Files'
             $advice=Get-MpvText '检查权限、链接及只读属性。' 'Check permissions, redirected paths and read-only attributes.'

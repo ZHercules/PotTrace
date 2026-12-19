@@ -65,7 +65,8 @@ internal static class VaultMigration
         {
             using var c=target.Open();
             if(version==1) Database.MigrateAsync(c,version,default).GetAwaiter().GetResult();
-            using var identify=Database.Command(c,null,"INSERT OR REPLACE INTO Metadata VALUES('vault-generation',$id)",
+            using var identify=Database.Command(c,null,
+                "DELETE FROM Metadata WHERE Key='vault-archive'; INSERT OR REPLACE INTO Metadata VALUES('vault-generation',$id)",
                 ("$id",generation.ToString("N")));
             identify.ExecuteNonQuery();
             using var wal=Database.Command(c,null,"PRAGMA journal_mode=WAL");
@@ -89,7 +90,7 @@ internal static class VaultMigration
 
     // Never copy backup-supplied SQL, triggers, policy, authorizations, live
     // tracker metadata or writer watermarks into the active installation.
-    internal static void Restore(Database backup,string path,byte[] key,Guid id)
+    internal static void Restore(Database backup,string path,byte[] key,Guid id,VaultPosition position)
     {
         using var source=backup.Open();
         using(var restrict=Database.Command(source,null,"PRAGMA trusted_schema=OFF; PRAGMA query_only=ON"))
@@ -124,10 +125,9 @@ internal static class VaultMigration
                             || session.PlayedMs!=rows.GetInt64(6) || session.StayMs<0 || session.PlayedMs<0)
                             throw new InvalidDataException();
                         if(session.EndedUtc==null)
-                            insert.Parameters[7].Value=JsonSerializer.Serialize(session with {
+                            insert.Parameters[7].Value=JsonSerializer.Serialize(session.Interrupted("restore") with {
                                 EndedUtc=session.StartedUtc.AddMilliseconds(session.StayMs),
-                                EndReason="interrupted",LastInterruption="restore",
-                                Interruptions=checked((session.Interruptions??0)+1)
+                                EndReason="interrupted"
                             });
                     }
                     insert.ExecuteNonQuery();
@@ -135,6 +135,7 @@ internal static class VaultMigration
             }
             using var identify=Database.Command(target,tx,"INSERT INTO Metadata VALUES('vault-generation',$id)",("$id",id.ToString("N")));
             identify.ExecuteNonQuery();
+            VaultInbox.MarkArchive(target,tx,position);
             tx.Commit();
             using var wal=Database.Command(target,null,"PRAGMA journal_mode=WAL");
             if(wal.ExecuteScalar() is not "wal") throw new InvalidDataException();

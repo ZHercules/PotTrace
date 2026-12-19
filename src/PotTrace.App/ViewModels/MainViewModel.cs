@@ -11,14 +11,32 @@ public sealed class MainViewModel
     public IReadOnlyList<MovieSummary> Movies {get;private set;}=[];
     public async Task RefreshAsync(HistoryFilter filter,CancellationToken ct)
     {long request=Interlocked.Increment(ref generation);var result=await query(filter,ct);ct.ThrowIfCancellationRequested();if(request==generation)Movies=result;}
-    public static string DetailNotice(SessionRecord session)
+    public static string QualityNotice(SessionRecord session)
     {
-        var quality=session.Interruptions switch
+        if (session.Interruptions is >0 and var count)
+        {
+            string reason=session.LastInterruption switch
+            {
+                "Suspended"=>L.T("系统挂起"),
+                "ObservationTimeout"=>L.T("采样超时"),
+                "Rescue"=>L.T("离线救援"),
+                "restore"=>L.T("从备份恢复"),
+                "Interrupted"=>L.T("意外退出"),
+                _=>L.T("采样缺口")
+            };
+            return L.F($"中断 {count} 次，最近原因为{reason}")+
+                (session.Quality?.Truncated==true ? L.T("，仅标出最近 32 处") : "");
+        }
+        return session.Interruptions switch
         {
             null=>L.T("旧记录，未评估"),
             0=>L.T("未检测到中断"),
             _=>L.T("检测到中断")
         };
+    }
+    public static string DetailNotice(SessionRecord session)
+    {
+        var quality=QualityNotice(session);
         var detail=session.Mode==CaptureMode.Simple?L.T("当时未采集明细"):L.T("仅显示实际播放超过 5 秒的连续片段；重复观看独立列出。连续变速不分段，变速事件及采样观测窗口保存在导出明细中。");
         return quality+" · "+detail;
     }

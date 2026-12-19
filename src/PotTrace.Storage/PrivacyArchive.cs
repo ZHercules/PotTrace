@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using PotTrace.Core;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace PotTrace.Storage;
@@ -22,12 +23,18 @@ internal sealed class PrivacyArchive(Database db, Guid revision)
             CREATE TABLE IF NOT EXISTS OwnerPreferences(Revision TEXT PRIMARY KEY,Payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS Authorization(Revision TEXT,Id TEXT,Payload TEXT NOT NULL,
                 PRIMARY KEY(Revision,Id));
-            CREATE TABLE IF NOT EXISTS Imported(Batch TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS Imported(Batch TEXT PRIMARY KEY,Digest BLOB);
             CREATE TABLE IF NOT EXISTS PendingSession(Id TEXT PRIMARY KEY REFERENCES Session(Id) ON DELETE CASCADE,
                 Observed TEXT NOT NULL);
             DELETE FROM Metadata WHERE Key='tracker';
             """);
         cmd.ExecuteNonQuery();
+        using var digest=Database.Command(c,null,"SELECT 1 FROM pragma_table_info('Imported') WHERE name='Digest'");
+        if(digest.ExecuteScalar()==null)
+        {
+            using var upgrade=Database.Command(c,null,"ALTER TABLE Imported ADD COLUMN Digest BLOB");
+            upgrade.ExecuteNonQuery();
+        }
     }
 
     internal ProtectedPreferences Preferences()
@@ -55,13 +62,16 @@ internal sealed class PrivacyArchive(Database db, Guid revision)
         cmd.ExecuteNonQuery();
     }
 
-    internal void Import(byte[] plaintext)
+    internal void Import(byte[] plaintext,VaultPosition position)
     {
         var batch = JsonSerializer.Deserialize<SealedUpdate>(plaintext) ?? throw new InvalidDataException();
         using var c = db.Open();
         using var tx = c.BeginTransaction();
-        using var check = Database.Command(c,tx,"INSERT OR IGNORE INTO Imported VALUES($id)",("$id",batch.Id.ToString()));
-        if (check.ExecuteNonQuery() == 0) return;
+        using var check = Database.Command(c,tx,"INSERT OR IGNORE INTO Imported VALUES($id,$digest)",
+            ("$id",batch.Id.ToString()),("$digest",SHA256.HashData(plaintext)));
+        int added=check.ExecuteNonQuery();
+        VaultInbox.MarkArchive(c,tx,position);
+        if (added == 0) { tx.Commit(); return; }
         IngestionWriter.Persist(c,tx,batch.Update);
         foreach(var row in batch.Update.Sessions)
         {
@@ -92,9 +102,8 @@ internal sealed class PrivacyArchive(Database db, Guid revision)
             while(rows.Read())
             {
                 var s=Parse<SessionRecord>(rows.GetString(0));
-                if(!live.Contains(s.SessionId)) pending.Add(s with {
-                    EndedUtc=rows.GetDateTimeOffset(1),EndReason="Interrupted",LastInterruption="Interrupted",
-                    Interruptions=(s.Interruptions??0)+1
+                if(!live.Contains(s.SessionId)) pending.Add(s.Interrupted("Interrupted",rows.GetDateTimeOffset(1)) with {
+                    EndedUtc=rows.GetDateTimeOffset(1),EndReason="Interrupted"
                 });
             }
         foreach(var s in pending)

@@ -2,16 +2,17 @@ using PotTrace.Contracts;
 using PotTrace.Core;
 using System.Security.Cryptography;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 
 namespace PotTrace.Storage;
 
 public sealed partial class PrivacyService
 {
-    private sealed record Live(PrivacyNow Now, PrivacyGrant? Permit, bool Private);
+    private sealed record LiveSession(PrivacyNow Now, PrivacyGrant? Permit, bool Private);
     private readonly SessionTracker tracker = new();
-    private readonly Dictionary<Guid,Live> current = [];
+    private readonly Dictionary<Guid,LiveSession> current = [];
     private readonly Dictionary<Guid,Guid> blocked = [];
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid,Guid> deleted = new();
+    public bool AnyTimingBlock(Guid instance) => deleted.ContainsKey(instance);
     private readonly Dictionary<Guid,Guid> privateOpens = [];
     private readonly Dictionary<Guid,long> confirmed = [];
     public event Action<Guid,Guid>? StopRequested;
@@ -28,6 +29,9 @@ public sealed partial class PrivacyService
             var id = item.InstanceId;
             if (captureRevision < 0 || item.CaptureRevision != captureRevision) return item.Sequence;
             if (confirmed.TryGetValue(id,out long seq) && seq >= item.Sequence) return seq;
+            if (NeedsRescue) return item.Sequence;
+            if (item.Kind==PlaybackEventKind.InstanceExited && vault.Restrictions.ContainsKey(id))
+                vault.Restrict(id,null);
             if (item.PrivacyLock) Lock();
             if (CaptureStopped || item.PrivacyLock && item.MediaEpoch == null)
             {
@@ -44,9 +48,13 @@ public sealed partial class PrivacyService
                 return item.Sequence;
             }
             if (blocked.TryGetValue(id,out var suppressed) && suppressed == epoch) return item.Sequence;
+            if (deleted.TryGetValue(id,out var removed) && removed == epoch) return item.Sequence;
             var same = previous?.Now.Session.MediaEpoch == epoch;
             if (!same && (closing || item.State is not (PlaybackState.Playing or PlaybackState.Paused))) return item.Sequence;
+            if (vault.Restrictions.TryGetValue(id,out var oldRestriction) && oldRestriction.Epoch!=epoch)
+                vault.Restrict(id,null);
             blocked.Remove(id);
+            deleted.TryRemove(id,out _);
             if(privateOpens.GetValueOrDefault(id)!=epoch)privateOpens.Remove(id);
             var path = item.SourcePath ?? (same ? previous!.Now.Session.SourcePath : null);
             if (path == null || same && !string.Equals(path,previous!.Now.Session.SourcePath,StringComparison.OrdinalIgnoreCase))
@@ -71,7 +79,7 @@ public sealed partial class PrivacyService
             item = item with { SourcePath=path };
             if (resolve != null) item = resolve(item);
             tracker.SetNextCaptureMode(mode);
-            var before = tracker.ExportCheckpoint();
+            var rollback = tracker.PrepareRollback(id);
             try
             {
                 var update = tracker.Apply(item);
@@ -79,15 +87,15 @@ public sealed partial class PrivacyService
                 confirmed[id] = item.Sequence;
                 return item.Sequence;
             }
-            catch { tracker.ImportCheckpoint(before); throw; }
+            catch { rollback(); throw; }
         }
     }
 
     private void CommitObservation(EngineUpdate update, PlaybackEvent? sample, PrivacyPolicy.Decision? decision)
     {
         var endings = new Dictionary<Guid,Authorization>();
-        var publications = new List<PrivacyMovie>();
-        Live? open = null;
+        var publications = new List<(PrivacyMovie Row,VisibleFields Fields)>();
+        LiveSession? open = null;
         foreach (var s in update.Sessions)
         {
             current.TryGetValue(s.InstanceId,out var old);
@@ -102,7 +110,7 @@ public sealed partial class PrivacyService
                 if (s.IsValid && same && normal && grant != null && !explicitlyPrivate)
                 {
                     endings[s.SessionId] = new(grant,false,true);
-                    if (!policy.Options.Hidden) publications.Add(PublicHistory.Project(s,grant,update.Segments));
+                    if (!policy.Options.Hidden) publications.Add((PublicHistory.Project(s,grant,update.Segments),grant.Fields));
                 }
                 else if (s.IsValid && explicitlyPrivate) endings[s.SessionId] = new(null,true,false);
             }
@@ -119,8 +127,12 @@ public sealed partial class PrivacyService
             Segments = update.Segments.Where(segment =>
             {
                 var session = update.Sessions.First(x=>x.SessionId==segment.SessionId);
-                return !current.TryGetValue(session.InstanceId,out var old) ||
-                    !old.Now.Segments.Contains(segment);
+                if (!current.TryGetValue(session.InstanceId,out var old) ||
+                    old.Now.Session.SessionId!=segment.SessionId || old.Now.Segments.Length==0) return true;
+                // Finished segments never change. Only the last visible one
+                // may have been extended or closed since the preceding sample.
+                var last=old.Now.Segments[^1];
+                return segment.Order>last.Order || segment.Order==last.Order && segment!=last;
             }).ToArray(),
             Timeline = update.Timeline.Where(t =>
             {
@@ -138,21 +150,16 @@ public sealed partial class PrivacyService
 
         // A failed public write must not cause the sealed transaction to be
         // re-sent. The next owner rebuild uses the sealed grant exactly once.
-        foreach (var row in publications)
-        {
-            try { PublicHistory.Publish(root,vault,policy.Revision,row); }
-            catch (Exception e) when (e is IOException or SqliteException or UnauthorizedAccessException or CryptographicException)
-            { continue; }
-            GuestChanged?.Invoke();
-        }
+        foreach (var (row,fields) in publications)
+            Publish(row,fields);
     }
 
     private void Close(Guid id)
     {
         if (!current.ContainsKey(id)) return;
-        var before = tracker.ExportCheckpoint();
+        var rollback = tracker.PrepareRollback(id);
         try { CommitObservation(tracker.Disconnect(id),null,null); }
-        catch { tracker.ImportCheckpoint(before); throw; }
+        catch { rollback(); throw; }
     }
 
     public bool WaitForReconnect(Guid id)
@@ -196,14 +203,7 @@ public sealed partial class PrivacyService
     {
         if (!current.TryGetValue(id,out var live) || live.Now.Session.SessionId != sessionId || live.Now.Waiting)
             throw new InvalidOperationException("Playback changed");
-        privateOpens[id]=live.Now.Session.MediaEpoch;
-        current[id] = live with { Private=true, Permit=null, Now=live.Now with { MayPublish=false } };
-        if (stop)
-        {
-            blocked[id] = live.Now.Session.MediaEpoch;
-            StopRequested?.Invoke(id,live.Now.Session.MediaEpoch);
-            Close(id);
-        }
+        Restrict(live,stop ? Restriction.Stopped : Restriction.Private);
         return true;
     }
 }

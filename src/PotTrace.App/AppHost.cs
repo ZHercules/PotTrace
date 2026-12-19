@@ -43,8 +43,10 @@ public partial class App
     public string Status {get=>L.T(statusKey);private set=>statusKey=value;}
     private string statusKey="等待 PotPlayer 连接";
     public int PlayerCount=>lifetime.PlayerCount;
+    public IReadOnlyList<Guid> ConnectedPlayers => lifetime?.ConnectedPlayers ?? [];
     protected override async void OnStartup(StartupEventArgs e)
     {
+        if (e.Args is ["--privacy-worker", var nonce]) { Shutdown(PrivacyService.RunWorker(nonce)); return; }
         // The installer only needs to prove that the x64 apphost can load WPF.
         // Never open the database or contact an existing statistics process here.
         if (e.Args is ["--check-runtime"]) { Shutdown(0); return; }
@@ -112,7 +114,7 @@ public partial class App
             ApplyTheme();
             if(protectedHistory)
             {
-                Privacy=PrivacyService.Open(dataDirectory);
+                Privacy=PrivacyService.OpenHost(dataDirectory);
                 BindPrivacy(Settings.RecordingPaused || !Settings.Enabled);
             }
             else
@@ -167,7 +169,7 @@ public partial class App
                 finally{ingestionGate.Release();}
             },command=>
             {Dispatcher.BeginInvoke(new Action(async ()=>{if(command=="Show")ShowHistory();else if(command=="Exit")await StopAsync(true);}));return Task.CompletedTask;});
-            server.Error+=ex=>{Status="采集连接异常，请查看诊断日志";Log(ex);};server.Start();
+            server.Error+=ex=>{Status=Privacy==null ? "采集连接异常，请查看诊断日志" : "采集连接异常";Log(ex);};server.Start();
             hotkey=new(ShowHistory);hotkey.Register(Settings.HotKeyModifiers,Settings.HotKey);
             tray=new(){Icon=System.Drawing.SystemIcons.Application,Text=TrayText,Visible=true};
             var menu=new System.Windows.Forms.ContextMenuStrip();menu.Items.Add(L.T("播放统计"),null,(_,_)=>ShowHistory());
@@ -300,6 +302,8 @@ public partial class App
         }
         foreach(var id in reconnect.Instances)
             try{await EndCaptureAsync(id,default);}catch(Exception e){Log(e);}
+        try { Privacy?.PrepareNextCapture(); }
+        catch(Exception e) { Log(e); } // Next start issues a fresh revision.
         tray?.Dispose();Shutdown();
     }
     public void ApplyTheme()
@@ -308,7 +312,10 @@ public partial class App
         Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri($"Themes/{(Settings.Theme=="Light"?"Light":"Dark")}.xaml",UriKind.Relative)});
         Resources.MergedDictionaries.Add(new ResourceDictionary{Source=new Uri("Themes/Controls.xaml",UriKind.Relative)});
     }
+    private readonly RuntimeDiagnostics diagnostics=new();
     private void Log(Exception ex)
-    {try{File.AppendAllText(Path.Combine(dataDirectory,"diagnostics.log"),$"{DateTimeOffset.UtcNow:O} {ex.GetType().Name}\n");}catch(Exception failure) when(failure is IOException or UnauthorizedAccessException){ }}
+    {
+        if (!migrating && Privacy==null) diagnostics.Report(dataDirectory,ex);
+    }
     protected override void OnExit(ExitEventArgs e){hotkey?.Dispose();tray?.Dispose();directoryLease?.Dispose();instance?.Dispose();base.OnExit(e);}
 }

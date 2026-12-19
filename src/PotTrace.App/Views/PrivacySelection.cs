@@ -1,7 +1,6 @@
 namespace PotTrace.App.Views;
 
 using PotTrace.Storage;
-using System.IO;
 
 // A draft belongs to a single unlocked window. It never mutates a grant in
 // the saved snapshot, including when a page is filtered or a preview is open.
@@ -10,6 +9,7 @@ public sealed class PrivacySelection
     private readonly Dictionary<Guid, PrivacyGrant> original;
     private readonly Dictionary<Guid, PrivacyGrant> selected;
     private readonly bool initiallyHidden;
+    private readonly VisibleFields limit;
     private bool hidden;
     public bool Hidden
     {
@@ -28,8 +28,11 @@ public sealed class PrivacySelection
     public PrivacyGrant[] Grants => selected.Values.ToArray();
     public PrivacyGrant? Get(Guid id) => selected.GetValueOrDefault(id);
 
-    public PrivacySelection(IEnumerable<PrivacyHistory> rows, bool hidden)
+    public PrivacySelection(IEnumerable<PrivacyHistory> rows, bool hidden,
+        VisibleFields limit = VisibleFields.Summary | VisibleFields.Details)
     {
+        this.limit = AllowedFields(limit);
+        Fields &= this.limit;
         original = rows.Select(x => x.Grant).OfType<PrivacyGrant>().ToDictionary(g => g.SessionId);
         selected = new(original);
         initiallyHidden = this.hidden = hidden;
@@ -44,7 +47,7 @@ public sealed class PrivacySelection
         Reviewed = false;
         if (!include) selected.Remove(id);
         else selected[id] = original.GetValueOrDefault(id) ??
-            new(id, Path.GetFileNameWithoutExtension(session.SourcePath), Fields);
+            new(id, "", Fields);
     }
 
     public static VisibleFields AllowedFields(VisibleFields fields)
@@ -53,7 +56,7 @@ public sealed class PrivacySelection
     public void SetFields(VisibleFields fields)
     {
         Reviewed = false;
-        fields = AllowedFields(fields);
+        fields = AllowedFields(fields & limit);
         Fields = fields;
         foreach (var id in selected.Keys.Where(id => !original.ContainsKey(id)).ToArray())
             selected[id] = selected[id] with { Fields = fields };
@@ -62,7 +65,7 @@ public sealed class PrivacySelection
     public void Edit(Guid id, string alias, VisibleFields fields)
     {
         if (!selected.TryGetValue(id, out var row)) return;
-        selected[id] = row with { Alias = alias.Trim(), Fields = AllowedFields(fields) };
+        selected[id] = row with { Alias = alias.Trim(), Fields = AllowedFields(fields & limit) };
         Reviewed = false;
     }
 

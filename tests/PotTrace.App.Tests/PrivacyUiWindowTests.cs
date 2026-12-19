@@ -64,7 +64,8 @@ public sealed class PrivacyUiWindowTests
                     Layout();
                     Assert.True(window.IsGuest);
                     Assert.Empty(Descendants(root).OfType<PasswordBox>());
-                    string[] blocked = ["隐私设置", "本人验证", "使用离线恢复码", "立即上锁", "本次播放", "统计预览"];
+                    string[] blocked = ["隐私设置", "本人验证", "使用离线恢复码", "立即上锁", "本次播放", "统计预览",
+                        "恢复本机绑定", "核对恢复数据", "仅导入到本人历史", "隔离保留"];
                     foreach (var node in Descendants(root))
                     {
                         string? name = node switch
@@ -121,6 +122,24 @@ public sealed class PrivacyUiWindowTests
                 CheckGuest();
                 Assert.Null(typeof(PrivacyWindow).GetField("edits", Private)!.GetValue(window));
                 Assert.DoesNotContain(Descendants(root).OfType<TextBox>(), x => x.Text.Contains("owner-only-sample"));
+                window.Close();
+
+                // Simulate a copied data folder without the originating binding.
+                binding.Value=Path.Combine(sandbox.Path,"different-binding");
+                service=PrivacyService.OpenHost(sandbox.Path);
+                Assert.True(service.NeedsRescue && service.CaptureStopped);
+                typeof(App).GetProperty(nameof(App.Privacy))!.SetValue(host,service);
+                window=new PrivacyWindow(host);
+                root=(FrameworkElement)window.Content;
+                CheckGuest();
+                Invoke("GuestManager");
+                CheckGuest();
+                Invoke("Dismiss",false);
+                Invoke("Authenticate");
+                Layout();
+                Assert.Contains(Descendants(root).OfType<TextBlock>(),x=>x.Text==UiLanguage.T("恢复本机绑定"));
+                window.Lock();
+                CheckGuest();
                 window.Close();
             }
             catch (Exception ex) { failure = ex; }

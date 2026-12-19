@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using Sodium;
 
 namespace PotTrace.Storage;
@@ -9,6 +11,8 @@ internal sealed record VaultPosition(long Sequence,long Volume,long Offset,byte[
     internal static VaultPosition First() => new(0,0,0,new byte[32]);
     internal VaultPosition NextVolume() => this with { Volume=checked(Volume+1),Offset=0,LastSize=0 };
 }
+
+internal sealed record VaultReceipt(Guid Library,Guid Generation,long Volume,VaultPosition Tail);
 
 // Each frame contains an Ed25519 signature and a sealed box. The fixed-width
 // routing header is also inside the box. A locally committed digest ties the
@@ -21,6 +25,22 @@ internal sealed class VaultInbox(string folder,VaultIdentity id)
     private const int SignatureSize=64;
     private const int BoxOverhead=48;
     private string PathFor(long volume) => Path.Combine(folder,$"{volume:x16}.sealed");
+    private string ReceiptFor(long volume) => Path.Combine(folder,$"{volume:x16}.receipt");
+
+    internal static void MarkArchive(SqliteConnection c,SqliteTransaction tx,VaultPosition position)
+    {
+        using var mark=Database.Command(c,tx,"INSERT OR REPLACE INTO Metadata VALUES('vault-archive',$position)",
+            ("$position",JsonSerializer.Serialize(position)));
+        mark.ExecuteNonQuery();
+    }
+
+    internal static VaultPosition ArchiveHead(SqliteConnection c)
+    {
+        using var query=Database.Command(c,null,"SELECT Value FROM Metadata WHERE Key='vault-archive'");
+        return query.ExecuteScalar() is string json
+            ? JsonSerializer.Deserialize<VaultPosition>(json) ?? throw new InvalidDataException()
+            : VaultPosition.First();
+    }
 
     private byte[] Header(VaultPosition before,Guid request,int size)
     {
@@ -71,22 +91,30 @@ internal sealed class VaultInbox(string folder,VaultIdentity id)
         stream.Position=tail.Offset;
         stream.Write(frame);
         stream.Flush(true);
-        return Advance(tail,frame);
+        var next=Advance(tail,frame);
+        // A receipt identifies a signed range for offline recovery. Only the
+        // independent binding can establish that it was actually acknowledged.
+        VaultFiles.Write(ReceiptFor(tail.Volume),
+            VaultFiles.Signed(new VaultReceipt(id.Library,id.Generation,tail.Volume,next),writer),replace:true);
+        return next;
     }
 
-    internal void Read(VaultBinding state,VaultOwner? owner=null,Action<byte[]>? consume=null,
-        Action<VaultPosition>? committed=null)
+    internal void Read(VaultBinding state,VaultOwner? owner=null,Action<byte[],VaultPosition>? consume=null,
+        Action<VaultPosition>? committed=null) =>
+        Read(state.Head,state.Tail,owner?.Recipient,consume,committed);
+
+    private void Read(VaultPosition cursor,VaultPosition tail,KeyPair? recipient,
+        Action<byte[],VaultPosition>? consume,Action<VaultPosition>? committed)
     {
         VaultFiles.Regular(folder);
-        var cursor=state.Head;
-        while(cursor.Sequence < state.Tail.Sequence)
+        while(cursor.Sequence < tail.Sequence)
         {
             var path=PathFor(cursor.Volume);
             VaultFiles.Regular(path);
             var volume=cursor.Volume;
             using var stream=File.OpenRead(path);
             stream.Position=cursor.Offset;
-            while(cursor.Volume==volume && cursor.Sequence < state.Tail.Sequence)
+            while(cursor.Volume==volume && cursor.Sequence < tail.Sequence)
             {
                 var start=new byte[SignatureSize+HeaderSize];
                 stream.ReadExactly(start);
@@ -99,17 +127,17 @@ internal sealed class VaultInbox(string folder,VaultIdentity id)
                 stream.ReadExactly(frame.AsSpan(start.Length));
                 var message=PublicKeyAuth.Verify(frame,id.Writer);
                 cursor=Advance(cursor,frame);
-                if(cursor.Sequence==state.Tail.Sequence &&
-                    (cursor.Volume!=state.Tail.Volume || cursor.Offset!=state.Tail.Offset
-                    || !cursor.Digest.AsSpan().SequenceEqual(state.Tail.Digest)))
+                if(cursor.Sequence==tail.Sequence &&
+                    (cursor.Volume!=tail.Volume || cursor.Offset!=tail.Offset
+                    || !cursor.Digest.AsSpan().SequenceEqual(tail.Digest)))
                     throw new CryptographicException();
-                if(owner is null) continue;
-                var inner=SealedPublicKeyBox.Open(message[HeaderSize..],owner.Recipient);
+                if(recipient is null) continue;
+                var inner=SealedPublicKeyBox.Open(message[HeaderSize..],recipient);
                 try
                 {
                     if(!inner.AsSpan(0,HeaderSize).SequenceEqual(header)) throw new CryptographicException();
                     var payload=inner[HeaderSize..];
-                    try { consume!(payload); }
+                    try { consume!(payload,cursor); }
                     finally { CryptographicOperations.ZeroMemory(payload); }
                 }
                 finally { CryptographicOperations.ZeroMemory(inner); }
@@ -118,5 +146,44 @@ internal sealed class VaultInbox(string folder,VaultIdentity id)
         }
     }
 
-    internal void Remove(long volume) => File.Delete(PathFor(volume));
+    // The first signed frame links each volume to the preceding archive
+    // digest. Stop at the first gap, unverified receipt or conflicting tail.
+    internal void Recover(VaultPosition cursor,KeyPair recipient,Action<byte[]> consume,Action verifiedVolume)
+    {
+        VaultFiles.Regular(folder);
+        // After a crash the private transaction can be ahead of the local
+        // binding and retired files can still exist. Never replay that prefix.
+        long remaining=Directory.EnumerateFiles(folder).LongCount(path=>
+            !long.TryParse(Path.GetFileNameWithoutExtension(path),System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture,out var volume) || volume<0 || volume>=cursor.Volume);
+        if(cursor.Offset>0 && remaining==0) throw new InvalidDataException("Missing sealed volume.");
+        while(remaining>0)
+        {
+            var path=PathFor(cursor.Volume);
+            VaultFiles.Regular(path);
+            var signed=VaultFiles.Read(ReceiptFor(cursor.Volume),4096);
+            if(signed.Length<=SignatureSize) throw new InvalidDataException("Truncated recovery receipt.");
+            var receipt=VaultFiles.Verify<VaultReceipt>(signed,id.Writer);
+            var tail=receipt.Tail;
+            if(receipt.Library!=id.Library || receipt.Generation!=id.Generation || receipt.Volume!=cursor.Volume ||
+                tail.Sequence<=cursor.Sequence || tail.Volume<cursor.Volume || tail.Volume>cursor.Volume+1)
+                throw new InvalidDataException("Invalid recovery receipt.");
+            var length=new FileInfo(path).Length;
+            if(length>VolumeBytes+MaxBatch+SignatureSize+HeaderSize*2+BoxOverhead ||
+                (tail.Volume==cursor.Volume ? tail.Offset!=length : length<VolumeBytes || tail.Offset!=0))
+                throw new InvalidDataException("Incomplete sealed volume.");
+            Read(cursor,tail,recipient,(bytes,_)=>consume(bytes),null);
+            verifiedVolume();
+            remaining-=2;
+            if(remaining<0 || remaining>0 && tail.Volume==cursor.Volume)
+                throw new InvalidDataException("Unexpected sealed volume.");
+            cursor=tail;
+        }
+    }
+
+    internal void Remove(long volume)
+    {
+        File.Delete(PathFor(volume));
+        File.Delete(ReceiptFor(volume));
+    }
 }

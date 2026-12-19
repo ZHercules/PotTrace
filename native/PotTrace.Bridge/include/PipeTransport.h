@@ -24,6 +24,9 @@ bool stopped(const OpenStop& signal){return signal && WaitForSingleObject(signal
 struct Out {long long seq;std::string json;RuleSnapshot rules;OpenStop stopSignal;};
 struct Transport {
  std::atomic<bool> stop=false,suppressed=false;
+ // Odd while a verified host is attached. A rapid reconnect must still
+ // invalidate an in-memory preview of the previous connection.
+ std::atomic<uint64_t> connection=0;
  std::mutex outGate;
  DWORD pollMs=200;
  long long seq=0,pos=0,duration=0;
@@ -94,8 +97,12 @@ void emit(Transport& s,std::string kind,ULONGLONG now,const std::string& stamp,b
  long long seq=++s.seq;
  std::string j="{\"protocolVersion\":1,\"captureRevision\":"+std::to_string(s.rules->revision())+
   ",\"privacyLock\":"+(privacyLock?"true":"false")+",\"instanceId\":"+quote(s.instance)+
-  ",\"sequence\":"+std::to_string(seq)+",\"kind\":"+quote(kind)+",\"observedAtUtc\":"+quote(stamp)+
-  ",\"monotonicMs\":"+std::to_string(now)+",\"quality\":"+quote(gap?"Gap":s.graphMode?"Observed":"Estimated");
+  ",\"sequence\":"+std::to_string(seq)+",\"kind\":"+quote(kind)+
+  ",\"quality\":"+quote(gap?"Gap":s.graphMode?"Observed":"Estimated");
+ // Protected startup and anonymous locking are control decisions. They
+ // carry no observation clock, even when a lock was triggered by playback.
+ if(!control || (s.rules->capture()&&!s.rules->protectedInstall()))
+  j+=",\"observedAtUtc\":"+quote(stamp)+",\"monotonicMs\":"+std::to_string(now);
  if(control)j+=",\"mediaEpoch\":null,\"sourcePath\":null,\"positionMs\":null,\"durationMs\":null,\"state\":\"Unknown\",\"rate\":null}";
  else j+=",\"mediaEpoch\":"+(s.epoch.empty()?"null":quote(s.epoch))+",\"sourcePath\":"+(s.path.empty()?"null":quote(s.path))+
   ",\"positionMs\":"+(s.positionKnown?std::to_string(std::max(0LL,s.pos)):"null")+
@@ -148,6 +155,7 @@ void transport(Transport* p){auto& s=*p;if(s.channel.empty()){auto file=s.folder
   const bool sameHost=expectedHost(pipe,s.exe,session);
   std::string response;bool ok=send(pipe,"{\"version\":1,\"type\":\"Hello\",\"instanceId\":"+quote(s.instance)+",\"processId\":"+std::to_string(GetCurrentProcessId())+"}")&&receive(pipe,response);
   if(ok&&!s.graphMode)s.suppressed=false;
+  if(ok&&sameHost)++s.connection;
   while(ok&&!s.stop){
    DWORD available=0;if(!PeekNamedPipe(pipe,nullptr,0,nullptr,&available,nullptr))break;
    if(available){if(!receive(pipe,response))break;if(response.find("UserExit")!=std::string::npos){s.suppressed=true;break;}}
@@ -174,6 +182,7 @@ void transport(Transport* p){auto& s=*p;if(s.channel.empty()){auto file=s.folder
    {std::lock_guard lock(s.outGate);while(!s.outgoing.empty()&&s.outgoing.front().seq<=ack){s.outBytes-=s.outgoing.front().json.size();s.outgoing.pop_front();}}
    Sleep(s.pollMs);
   }
+  if(s.connection.load()&1)++s.connection;
   CancelIoEx(pipe,nullptr);CloseHandle(pipe);Sleep(250);
  }
 }

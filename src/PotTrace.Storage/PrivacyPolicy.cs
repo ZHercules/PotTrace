@@ -22,6 +22,7 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
 
     internal static PrivacyPolicy Compile(PrivacySettings options, bool paused, string[] excluded, byte[] key)
     {
+        CheckFields("", options.FieldLimit);
         if (options.IdleMinutes is not (1 or 5 or 15 or 30) ||
             options.Directories.Length + excluded.Length > 4095 || options.Rules.Length > 4096)
             throw new ArgumentException("Invalid privacy preferences");
@@ -121,7 +122,9 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
                 (item.Rule.Day is null || item.Rule.Day == day) &&
                 (!decision.Protect || item.Rule.IncludePrivacy)).Select(x=>x.Rule).ToArray();
         if (matches.Length == 0 || matches.Any(x=>x.Alias != matches[0].Alias)) return null;
-        return new(session.SessionId, matches[0].Alias, matches.Aggregate(VisibleFields.Summary | VisibleFields.Details, (f, r) => f & r.Fields));
+        var fields = matches.Aggregate(Options.FieldLimit, (f, r) => f & r.Fields);
+        if (matches[0].Alias.Length == 0 && !fields.HasFlag(VisibleFields.Count)) return null;
+        return new(session.SessionId, matches[0].Alias, fields);
     }
 
     internal byte[] NativePolicy(long revision, byte[] key,bool paused=false)
@@ -133,6 +136,8 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
         writer.Write(key);
         var original = Options.Active && Options.Original;
         int global=(original ? 32 : 0) | (Stopped || paused ? 128 : 0);
+        // The anonymous timer may run only during deliberate non-recording.
+        if (Options.Active && !Options.Record && !Paused && !paused) global |= 1;
         writer.Write(Folders.Length + Excluded.Length + (global!=0 ? 1 : 0));
         foreach (var item in Folders)
         {

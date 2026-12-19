@@ -7,13 +7,13 @@ using System.Windows.Input;
 
 public sealed partial class PrivacyWindow
 {
-    private sealed class DraftLine(PrivacyHistory row, PrivacySelection selection)
+    private sealed class DraftLine(PrivacyHistory row, PrivacySelection selection, string title)
     {
         internal PrivacyHistory Item => row;
         private PrivacyGrant? Grant => selection.Get(row.Session.SessionId);
         public string Mark => Grant == null ? "☐" : "☑";
-        public string Name => MovieName(row);
-        public string Date => row.Session.StartedUtc.LocalDateTime.ToString("yyyy-MM-dd");
+        public string Name => title;
+        public string Date => Opened(row.Session).ToString("yyyy-MM-dd");
         public string Played => TimeText(row.Session.PlayedMs);
         public string Source => System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(row.Session.SourcePath)) ?? "";
         public string State => L.T(row.Session.EndedUtc == null ? "结束后可选择" :
@@ -22,21 +22,29 @@ public sealed partial class PrivacyWindow
         public override string ToString() => $"{Mark} {Name} {Date} {State}";
     }
 
-    private static UIElement Fields(VisibleFields fields, Action<VisibleFields> change)
+    private static UIElement Fields(VisibleFields fields, Action<VisibleFields> change,
+        VisibleFields limit = VisibleFields.Summary | VisibleFields.Details)
     {
+        fields &= limit;
+        bool DetailsAllowed() => limit.HasFlag(VisibleFields.Details) && fields.HasFlag(VisibleFields.Count | VisibleFields.Played);
         var details = Check("会话和热度", fields.HasFlag(VisibleFields.Details));
-        details.IsEnabled = fields.HasFlag(VisibleFields.Count | VisibleFields.Played);
+        details.IsEnabled = DetailsAllowed();
         details.Click += (_, _) => Toggle(VisibleFields.Details, details.IsChecked == true);
         void Toggle(VisibleFields mask, bool value)
         {
             fields = PrivacySelection.AllowedFields(value ? fields | mask : fields & ~mask);
-            details.IsEnabled = fields.HasFlag(VisibleFields.Count | VisibleFields.Played);
+            details.IsEnabled = DetailsAllowed();
             details.IsChecked = fields.HasFlag(VisibleFields.Details);
             change(fields);
         }
-        return Row(Check("次数", fields.HasFlag(VisibleFields.Count), b => Toggle(VisibleFields.Count, b)),
-            Check("累计播放", fields.HasFlag(VisibleFields.Played), b => Toggle(VisibleFields.Played, b)),
-            Check("最近日期", fields.HasFlag(VisibleFields.Date), b => Toggle(VisibleFields.Date, b)), details);
+        CheckBox Field(string label, VisibleFields field)
+        {
+            var option = Check(label, fields.HasFlag(field), b => Toggle(field, b));
+            option.IsEnabled = limit.HasFlag(field);
+            return option;
+        }
+        return Row(Field("次数", VisibleFields.Count), Field("累计播放", VisibleFields.Played),
+            Field("最近日期", VisibleFields.Date), details);
     }
 
     private void EditGrant(Edits draft, PrivacyHistory item)
@@ -54,7 +62,7 @@ public sealed partial class PrivacyWindow
         }
         Dialog(Stack(Heading("编辑展示字段"), Note("公开别名"), alias,
             Note("留空则匿名。相同别名将合并展示，仅保留所有记录都允许的字段。"),
-            Fields(fields, value => fields = value), Bar(new Border(), Command("取消", () => Dismiss()), Command("应用", Apply, true))),
+            Fields(fields, value => fields = value, settings.FieldLimit), Bar(new Border(), Command("取消", () => Dismiss()), Command("应用", Apply, true))),
             540, focus: alias);
     }
 
@@ -85,7 +93,7 @@ public sealed partial class PrivacyWindow
         {
             selection.SetFields(value);
             table.Items.Refresh();
-        }));
+        }, settings.FieldLimit));
         var preview = Command("预览访客窗口", () => Preview(() => SettingsPage(1), selection));
         var all = Link("选择全部匹配项", () => { });
         var selectPage = Check("选择本页", false);
@@ -113,7 +121,7 @@ public sealed partial class PrivacyWindow
                     var after = history.Where(x => selection.Get(x.Session.SessionId)?.Alias == alias).ToArray();
                     string Stats(PrivacyHistory[] group, bool saved)
                     {
-                        var mask = group.Aggregate(VisibleFields.Summary, (m, x) =>
+                        var mask = group.Aggregate(VisibleFields.Summary & settings.FieldLimit, (m, x) =>
                             m & (saved ? x.Grant! : selection.Get(x.Session.SessionId)!).Fields);
                         var values = new List<string>();
                         if (mask.HasFlag(VisibleFields.Count)) values.Add(L.F($"{group.Length} 次"));
@@ -131,9 +139,10 @@ public sealed partial class PrivacyWindow
         void Refresh()
         {
             matches = history.Where(x =>
-                MovieName(x).Contains(draft.Query, StringComparison.CurrentCultureIgnoreCase) &&
+                (MovieName(x).Contains(draft.Query, StringComparison.CurrentCultureIgnoreCase) ||
+                 System.IO.Path.GetFileName(x.Session.SourcePath).Contains(draft.Query, StringComparison.CurrentCultureIgnoreCase)) &&
                 x.Session.SourcePath.Contains(draft.Source, StringComparison.OrdinalIgnoreCase) &&
-                (draft.Day == null || draft.Day == x.Session.StartedUtc.LocalDateTime.Date)).ToArray();
+                (draft.Day == null || draft.Day == Opened(x.Session).Date)).ToArray();
             if (draft.Target != null)
             {
                 int target = Array.FindIndex(matches, x => x.Session.SessionId == draft.Target);
@@ -142,7 +151,7 @@ public sealed partial class PrivacyWindow
             int pages = Math.Max(1, (matches.Length + 99) / 100);
             draft.Page = Math.Clamp(draft.Page, 0, pages - 1);
             pageRows = matches.Skip(draft.Page * 100).Take(100).ToArray();
-            var lines = pageRows.Select(x => new DraftLine(x, selection)).ToArray();
+            var lines = pageRows.Select(x => new DraftLine(x, selection, MovieName(x))).ToArray();
             var chosen = draft.Target;
             table.ItemsSource = lines;
             table.SelectedItem = lines.FirstOrDefault(x => x.Item.Session.SessionId == chosen);
@@ -202,12 +211,13 @@ public sealed partial class PrivacyWindow
         day.SelectedDateChanged += (_, _) => Filter();
         Refresh();
         return Form(Stack(Row(Text(L.T("影片名称")), query, Text(L.T("来源或目录")), source, Text(L.T("打开日期")), day,
-            Link("清除筛选", () => { query.Clear(); source.Clear(); day.SelectedDate = null; })), rows, more, fields,
+                Link("清除筛选", () => { query.Clear(); source.Clear(); day.SelectedDate = null; }),
+                Link("访客字段上限", FieldLimit)), rows, more, fields,
             Gap(change, 10), Check("全部隐藏", selection.Hidden, hidden => { selection.Hidden = hidden; Totals(); })),
             "可见历史", "只选择允许访客看到的观看记录。",
             Bar(summary, Command("取消", () =>
                 {
-                    draft.Selection = new(history, settings.Hidden);
+                    draft.Selection = new(history, settings.Hidden, settings.FieldLimit);
                     draft.Existing = false;
                     draft.AddedByScope.Clear();
                     SettingsPage(0);
@@ -233,7 +243,7 @@ public sealed partial class PrivacyWindow
             a.Share(hidden, grants);
         }, () => ReloadOwner(() =>
         {
-            draft.Selection = new(history, settings.Hidden);
+            draft.Selection = new(history, settings.Hidden, settings.FieldLimit);
             draft.Existing = false;
             draft.AddedByScope.Clear();
             draft.Options = draft.Options with { Hidden = settings.Hidden };
@@ -249,6 +259,7 @@ public sealed partial class PrivacyWindow
         bool pending = compare;
         var state = new ListState();
         var id = ++generation;
+        var revision = Interlocked.Read(ref guestRevision);
         try
         {
             var grants = selection?.Grants;
@@ -256,18 +267,38 @@ public sealed partial class PrivacyWindow
             var saved = await Task.Run(service.Guest);
             var result = compare ? await Task.Run(() => current.Preview(hidden, grants!)) : saved;
             if (id != generation || current != access || current.Revoked) return;
-            if (selection != null && (hidden != selection.Hidden || !grants!.SequenceEqual(selection.Grants)))
+            if (revision != Interlocked.Read(ref guestRevision) ||
+                selection != null && (hidden != selection.Hidden || !grants!.SequenceEqual(selection.Grants)))
             { Notify("记录已变化，请重新核对。"); return; }
-            void Switch(bool useDraft) { pending = useDraft; state = new(); Draw(); }
+            void Switch(bool useDraft)
+            {
+                if (pending == useDraft) return;
+                pending = useDraft;
+                var target = pending ? result : saved;
+                state = new()
+                {
+                    From = state.From, To = state.To, Details = state.Details,
+                    Layout = state.Layout.Available(target)
+                };
+                Draw();
+            }
+            void Expired()
+            {
+                if (current != access) return;
+                if (selection != null) selection.Reviewed = false;
+                ShowPage(Stack(SectionBar("本人预览", returnTo), Note("记录已变化，请重新核对。")), returnTo);
+            }
             void Draw()
             {
                 if (current != access) return;
+                if (revision != Interlocked.Read(ref guestRevision)) { Expired(); return; }
                 if (pending) selection!.Reviewed = true;
                 var bar = SectionBar("本人预览", returnTo,
                     compare ? Choice("当前生效", !pending, () => Switch(false)) : null,
                     compare ? Choice("保存后", pending, () => Switch(true)) : null);
                 ShowPage(Layout(MovieList(pending ? result : saved, state, false, Draw, Draw), bar,
                     Gap(Note(pending ? "保存后 · 尚未应用" : "当前生效"), 9)), returnTo);
+                invalidatePreview = Expired;
             }
             Draw();
         }

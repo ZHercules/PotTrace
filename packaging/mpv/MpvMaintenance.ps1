@@ -16,7 +16,10 @@ function Get-MpvOwner([string]$Player,[switch]$RequireClosed){
     $state=Read-MpvState $Player
     if($RequireClosed){
         $busy=Get-Process -Name mpv,PotTrace,PotTrace.BeautyPreview,PotTrace.FaceHost -ErrorAction SilentlyContinue |
-            Where-Object {$_.Path -and $_.Path.StartsWith($Player+'\',[StringComparison]::OrdinalIgnoreCase)}
+            Where-Object {
+                $processPath=$_.Path
+                $processPath -and $processPath.StartsWith($Player+'\',[StringComparison]::OrdinalIgnoreCase)
+            }
         if($busy){throw (Get-MpvText '请先退出此副本、托盘和面板。' 'Close this player, tray and panel first.')}
     }
     [pscustomobject]@{Id=$id;State=$state;Marker=$marker}
@@ -130,6 +133,7 @@ function Invoke-MpvMaintenance {
         $stage="$work\candidate"
         if($Action -eq 'Apply'){
             $bundle=Read-MpvBundle
+            Assert-HistoryCompatibility "$Player\Data" "$PSScriptRoot\payload\app"
             $plan=Get-InstallVersionPlan $bundle.Manifest.Version $owner.State
             if($plan.Action -in 'Invalid','Unknown' -or ($plan.Action -eq 'Downgrade' -and !$AllowDowngrade)){throw $plan.Message}
             if(!$Components -and $owner.State.Product -eq $bundle.Manifest.Product){$Components=$owner.State.Components}
@@ -151,13 +155,17 @@ function Invoke-MpvMaintenance {
             [IO.File]::WriteAllText("$stage\app\mpv-managed.json",($marker|ConvertTo-Json))
         }elseif($Action -eq 'Rollback'){
             if(!$snapshot){throw (Get-MpvText '没有上一版。' 'No previous version.')}
+            Assert-HistoryCompatibility "$Player\Data" "$previous\app"
             if($snapshot.Config){
                 if($before -ne $snapshot.Config){throw (Get-MpvText '配置已变化，回退会覆盖个人修改。' 'Profile changed since setup. Rollback would overwrite your edits.')}
                 $units+=$conf
             }
             $stage="$work\prior"
         }else{
-            if($DeleteData){$null=Get-MpvTree "$Player\Data";$units+='Data'}
+            if($DeleteData){
+                Assert-HistoryCompatibility "$Player\Data" $null
+                $null=Get-MpvTree "$Player\Data";$units+='Data'
+            }
         }
         $current=Get-MpvOwner $Player -RequireClosed
         if($current.Id -cne $owner.Id -or (Get-MpvFileHash "$Player\$conf") -ne $before){throw 'Target changed'}

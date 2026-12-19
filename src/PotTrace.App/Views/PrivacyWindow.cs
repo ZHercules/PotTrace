@@ -21,12 +21,15 @@ public sealed partial class PrivacyWindow : Window
     private PrivacyAccess? access;
     private PrivacySettings settings = new();
     private IReadOnlyList<PrivacyHistory> history = [];
+    private Dictionary<Guid, LibrarySource> sources = [];
     private IReadOnlyList<PrivacyMovie> guest = [];
     private bool guestFailed;
     private bool authenticating;
     private bool editor;
     private long generation;
     private long guestLoad;
+    private long guestRevision;
+    private Action? invalidatePreview;
     private long lastInput = Environment.TickCount64;
     private Action? back;
     private Action? cancelModal;
@@ -132,7 +135,7 @@ public sealed partial class PrivacyWindow : Window
     private void LockAll()
     {
         foreach (var window in app.Windows.OfType<PrivacyWindow>().ToArray()) window.Lock();
-        service.Lock();
+        _=Task.Run(service.Lock);
     }
 
     // Turn off taskbar and switcher previews while private content is on screen.
@@ -161,6 +164,8 @@ public sealed partial class PrivacyWindow : Window
 
     public void Lock()
     {
+        EndTemporaryTiming();
+        exportCancellation?.Cancel();
         entry?.Reset();
         if (IsGuest && modal == null && !closed) return;
         generation++;
@@ -185,11 +190,12 @@ public sealed partial class PrivacyWindow : Window
         FocusManager.SetFocusedElement(this, null);
         settings = new();
         history = [];
+        sources.Clear();
         ownerList = new() { Details = true };
         edits = null;
-        refreshNow = refreshStatus = back = null;
+        invalidatePreview = refreshNow = refreshStatus = back = null;
         feedback = null;
-        session?.Dispose();
+        session?.RevokeWindow();
         if (closed) return;
         guest = [];
         if (!IsVisible) GuestHome();
@@ -200,10 +206,12 @@ public sealed partial class PrivacyWindow : Window
 
     private void GuestChanged()
     {
+        Interlocked.Increment(ref guestRevision);
         Dispatcher.InvokeAsync(() =>
         {
             if (closed) return;
             if (access?.Revoked == true) { Lock(); return; }
+            invalidatePreview?.Invoke();
             if (access == null)
             {
                 guest = [];
@@ -235,13 +243,14 @@ public sealed partial class PrivacyWindow : Window
 
     private void ShowPage(UIElement body, Action? goBack = null, FrameworkElement? badge = null)
     {
+        EndTemporaryTiming();
         generation++;
         entry?.Dispose();
         entry = null;
         titleLanguage = L.Current.Code;
         Title = L.T("PotTrace · 播放统计");
         back = goBack;
-        refreshNow = refreshStatus = null;
+        invalidatePreview = refreshNow = refreshStatus = null;
         feedback = Text("", 13, "AccentBrush", true);
         feedback.Visibility = Visibility.Collapsed;
         page.Content = Layout(body, bottom: feedback);
@@ -319,15 +328,18 @@ public sealed partial class PrivacyWindow : Window
 
     private async void ReloadOwner(Action? after = null)
     {
+        EndTemporaryTiming();
         if (access is not { } current) return;
         var id = ++generation;
         try
         {
-            var snapshot = await Task.Run(() => (Settings: current.Settings, History: current.History()));
-            if (access != current || generation != id) return;
+            var snapshot = await Task.Run(() => (Settings: current.Settings, History: current.History(),
+                Sources: current.Sources().ToDictionary(x => x.SourceId)));
+            if (access != current || generation != id || current.Revoked) return;
             settings = snapshot.Settings;
             idleMinutes = settings.IdleMinutes;
             history = snapshot.History;
+            sources = snapshot.Sources;
             (after ?? OwnerHome)();
         }
         catch

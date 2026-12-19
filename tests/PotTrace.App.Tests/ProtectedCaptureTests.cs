@@ -25,6 +25,31 @@ public sealed class ProtectedCaptureTests
         => Assert.Throws<ArgumentException>(()=>HotkeyManager.Parse(text));
 
     [Fact]
+    public void OnlyAPreparedMatchingPairSurvivesColdStart()
+    {
+        var root=Directory.CreateTempSubdirectory();
+        try
+        {
+            byte[] key=RandomNumberGenerator.GetBytes(32);
+            byte[] Encode(long id) => [.."PTC1"u8,..BitConverter.GetBytes(id),..key,0,0,0,0];
+            string path=Path.Combine(root.FullName,"privacy.capture");
+            long ready=ProtectedCapture.Install(root.FullName,false,Encode);
+            byte[] original=File.ReadAllBytes(path);
+            Assert.Equal(ready,ProtectedCapture.Install(root.FullName,false,Encode,ready));
+            Assert.Equal(original,File.ReadAllBytes(path));
+            key[0]^=1;
+            long changed=ProtectedCapture.Install(root.FullName,false,Encode,ready);
+            Assert.True(changed>ready);
+            File.WriteAllBytes(path,original);
+            long replaced=ProtectedCapture.Install(root.FullName,false,Encode,changed);
+            Assert.True(replaced>changed);
+            File.WriteAllBytes(path,[1,2,3]);
+            Assert.True(ProtectedCapture.Install(root.FullName,false,Encode,replaced)>replaced);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task ProtectedCaptureReplacesBothRevisionsAndScrubsTemporaryMaterial()
     {
         var root = Directory.CreateTempSubdirectory();

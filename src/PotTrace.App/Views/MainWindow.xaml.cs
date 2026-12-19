@@ -236,7 +236,7 @@ public partial class MainWindow:Window
         if(details is null || Sessions.SelectedItem is not SessionRow row){ClearSession();return;}
         var segments=details.Segments.Where(x=>x.SessionId==row.Record.SessionId).OrderBy(x=>x.Order).ToArray();
         Notice.Text=MainViewModel.DetailNotice(row.Record)+L.F($"  短片段合计：{Duration(row.Record.ShortPlayedMs)}");
-        Segments.ItemsSource=segments.Select(x=>new SegmentRow(x)).ToArray();Timeline.SetSegments(segments);
+        Segments.ItemsSource=segments.Select(x=>new SegmentRow(x)).ToArray();Timeline.SetSegments(segments,row.Record.Quality);
         var heat=HeatmapBuilder.Build(details.Segments.Where(x=>x.SourceId==row.Record.SourceId));
         Heat.SetHeat(heat);
         Hotspots.ItemsSource=heat.Where(x=>x.Count>=2).OrderByDescending(x=>x.Count).ThenByDescending(x=>x.EndMs-x.StartMs).Select(x=>new HotspotRow(x)).ToArray();

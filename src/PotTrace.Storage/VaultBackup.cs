@@ -9,8 +9,10 @@ internal sealed record BackupHeader(BackupDescriptor Descriptor,byte[] Encrypted
 
 public sealed partial class PrivacyVault
 {
-    private void RequireArchived()
+    private void RequireArchived(VaultOwner owner)
     {
+        if(PendingRescue(owner).PendingBatches!=0)
+            throw new InvalidOperationException("Confirm or isolate pending recovery candidates first.");
         if(state.Head.Sequence!=state.Tail.Sequence)
             throw new InvalidOperationException("Archive pending history first.");
     }
@@ -19,8 +21,7 @@ public sealed partial class PrivacyVault
     // keyed SQLCipher file. There are no unpacked paths or live key envelopes.
     public void Backup(VaultOwner owner,string destination)
     {
-        RequireOwner(owner);
-        RequireArchived();
+        RequireArchived(owner);
         destination=Path.GetFullPath(destination);
         var parent=Path.GetDirectoryName(destination) ?? throw new ArgumentException(nameof(destination));
         if(Present(destination) || destination.StartsWith(Path.Combine(directory,"vault")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
@@ -113,7 +114,7 @@ public sealed partial class PrivacyVault
     public void Restore(string targetPassword,string path,string backupCredential,bool recovery,byte[] newPolicy)
     {
         using var owner=Authenticate(targetPassword,false);
-        RequireArchived();
+        RequireArchived(owner);
         var old=DatabasePath;
         var id=Guid.NewGuid();
         var copy=Path.Combine(Folder,$"{id:N}.backup.db");
@@ -122,14 +123,13 @@ public sealed partial class PrivacyVault
         try
         {
             var backup=OpenBackup(path,copy,backupCredential,recovery);
-            try { VaultMigration.Restore(backup,replacement,newKey,id); }
+            try { VaultMigration.Restore(backup,replacement,newKey,id,state.Head); }
             finally { backup.Revoke(); }
             var backups=Path.Combine(directory,"backups");
             Directory.CreateDirectory(backups);
             Regular(backups);
             Backup(owner,Path.Combine(backups,$"before-restore-{id:N}.ptbackup"));
-            RequireOwner(owner);
-            RequireArchived();
+            RequireArchived(owner);
             // Select the new policy and database in the same protected commit.
             // Owner credentials and writer/recipient materials belong to the target.
             SwitchPolicy(owner,newPolicy,state with { DatabaseId=id,DatabaseSalt=DatabaseSalt(replacement) });

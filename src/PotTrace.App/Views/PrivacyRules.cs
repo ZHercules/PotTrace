@@ -108,7 +108,7 @@ public sealed partial class PrivacyWindow
             var mode = Options("采集模式", rule?.Mode == null ? 0 : 1 + (int)rule.Mode, "全部模式", "精简", "详细");
             var date = Options("打开日期", rule?.Day == null ? 0 : 1 + (int)rule.Day,
                 "全部日期", "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六");
-            var fields = rule?.Fields ?? (VisibleFields.Count | VisibleFields.Played);
+            var fields = (rule?.Fields ?? (VisibleFields.Count | VisibleFields.Played)) & settings.FieldLimit;
             var sample = Note("预览不会公开旧历史。");
             PublishRule Value() => new(directory, alias.Text.Trim(), fields, recursive.IsChecked == true, privacy.IsChecked == true,
                 mode.SelectedIndex == 0 ? null : (CaptureMode)(mode.SelectedIndex - 1),
@@ -118,7 +118,7 @@ public sealed partial class PrivacyWindow
                 var value = Value();
                 int count = history.Count(x => MatchesFolder(x.Session.SourcePath, directory, value.Recursive) &&
                     (value.Mode == null || value.Mode == x.Session.Mode) &&
-                    (value.Day == null || value.Day == x.Session.StartedUtc.LocalDateTime.DayOfWeek));
+                    (value.Day == null || value.Day == Opened(x.Session).DayOfWeek));
                 sample.Text = L.F($"目录、日期和采集模式匹配 {count} 次观看。仅作样例，禁记和私密规则仍生效。");
             }
             void Save()
@@ -135,7 +135,7 @@ public sealed partial class PrivacyWindow
             }
             Dialog(Stack(Heading("自动公开"), Text(directory), Row(recursive, mode, date),
                 Note("公开别名"), alias, Note("留空则匿名。相同别名将合并展示，仅保留所有记录都允许的字段。"),
-                Fields(fields, value => fields = value), merge, privacy,
+                Fields(fields, value => fields = value, settings.FieldLimit), merge, privacy,
                 Hint(L.T("上锁时也会在正常结束后立即公开。全部隐藏时只加入授权清单。")),
                 sample, Bar(Command("预览匹配样例", Sample), Command("取消", () => Dismiss()), Command("加入草稿", Save, true))), 660, focus: alias);
         }

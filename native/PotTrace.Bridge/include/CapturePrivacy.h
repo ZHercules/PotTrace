@@ -61,7 +61,7 @@ class CaptureRules {
     CaptureInputs inputs;
     Tag key{};
     std::map<Tag,std::vector<BYTE>> directories;
-    bool valid=false, stopped=false, directoryLock=false, directoryOriginal=false;
+    bool valid=false, stopped=false, manualStop=false, directoryLock=false, directoryOriginal=false;
     bool load(){
         if(!inputs.policy.valid)return false;
         if(inputs.envelope.empty())return !inputs.protectedInstall;
@@ -82,10 +82,13 @@ class CaptureRules {
             const auto row=plain.pbData+48+33*i;
             Tag tag{};
             std::memcpy(tag.data(),row+1,tag.size());
-            if(tag==Tag{} && (*row==AlwaysOriginal || *row==Stop || *row==(Stop|AlwaysOriginal))){
+            // Bit 0 on a global stop (zero tag) is an explicit owner choice.
+            // Old hosts, guest pause and disabled capture never grant timing.
+            if(tag==Tag{} && (*row==AlwaysOriginal || (*row&~(AlwaysOriginal|1))==Stop)){
                 if(original||stopped)return false;
                 original=(*row&AlwaysOriginal)!=0;
                 stopped=(*row&Stop)!=0;
+                manualStop=(*row&1)!=0;
                 continue;
             }
             if((*row>=AlwaysOriginal && *row!=(Excluded|Recursive|Block)) || tag==Tag{})return false;
@@ -136,9 +139,14 @@ public:
     CaptureRules(const CaptureRules&)=delete;
     ~CaptureRules(){SecureZeroMemory(key.data(),key.size());}
     bool capture() const{return valid && !stopped && inputs.policy.allowed();}
+    bool permitsTiming(bool ownerStoppedOpen) const {
+        return valid && inputs.protectedInstall && inputs.policy.enabled &&
+            ((manualStop && inputs.policy.paused) || (ownerStoppedOpen && capture()));
+    }
     bool hasDirectories() const{return valid && !directories.empty();}
+    bool needsEffectDecision() const{return directoryLock || (!original && directoryOriginal);}
     bool needsLocalDecision() const{
-        return hasDirectories() && (capture() || directoryLock || (!original && directoryOriginal));
+        return hasDirectories() && (capture() || needsEffectDecision());
     }
     bool trusted() const{return valid;}
     bool protectedInstall() const{return inputs.protectedInstall || !inputs.envelope.empty();}

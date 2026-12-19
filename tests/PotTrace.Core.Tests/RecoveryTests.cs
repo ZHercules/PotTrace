@@ -3,6 +3,44 @@ using PotTrace.Core;
 namespace PotTrace.Core.Tests;
 public class RecoveryTests
 {
+    [Fact] public void InterruptionHistoryIsBoundedAndSimpleModeKeepsNoTimestamps()
+    {
+        foreach (var mode in new[]{CaptureMode.Simple,CaptureMode.Detailed})
+        {
+            var scenario=new Scenario(mode);
+            scenario.Open();
+            scenario.Send(11000,11000);
+            for (int n=0;n<35;n++)
+            {
+                scenario.Send(12000+2000*n,11000,kind:PlaybackEventKind.Suspended);
+                scenario.Send(13000+2000*n,11000);
+            }
+            var item=Assert.Single(scenario.Tracker.CurrentSessions);
+            Assert.Equal(11000,item.PlayedMs);
+            Assert.Equal(11000,item.StayMs);
+            Assert.Equal(35,item.Quality!.Reasons["Suspended"]);
+            if (mode==CaptureMode.Simple) Assert.Null(item.Quality.Breaks);
+            else
+            {
+                Assert.True(item.Quality.Truncated);
+                Assert.Equal(32,item.Quality.Breaks!.Length);
+                Assert.Equal(scenario.Start.AddMilliseconds(81000),item.Quality.Breaks[^1].EndUtc);
+            }
+        }
+    }
+
+    [Fact] public void FailedMediaSwitchCanRollBackWithoutLosingTheOldSegment()
+    {
+        var s=new Scenario();
+        s.Open();
+        s.Send(12000,12000);
+        var before=s.Tracker.ExportCheckpoint();
+        var undo=s.Tracker.PrepareRollback(s.Instance);
+        s.Epoch=Guid.NewGuid();
+        s.Send(14000,0);
+        undo();
+        Assert.Equal(before,s.Tracker.ExportCheckpoint());
+    }
     [Fact] public void SuspendAndFirstPostWakeObservationCannotBridgePlayback()
     {
         var s=new Scenario();

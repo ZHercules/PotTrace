@@ -20,7 +20,7 @@ public partial class App
             capturePolicy ??= new(Path.Combine(dataDirectory,"capture-policy.json"));
             await capturePolicy.UpdateAsync(false,true,default);
             await Writer.SetCaptureEnabledAsync(false,default);
-            var protectedService = await Task.Run(() => PrivacyService.Create(dataDirectory,password,recoveryCode,
+            var protectedService = await Task.Run(() => PrivacyService.CreateHost(dataDirectory,password,recoveryCode,
                 Database,old.ExcludedDirectories ?? [],!old.Enabled || old.RecordingPaused));
             Privacy = protectedService;
             Latest = null;
@@ -69,9 +69,10 @@ public partial class App
         var marker = Path.Combine(dataDirectory,"privacy.enabled");
         if (!File.Exists(marker)) File.WriteAllBytes(marker, "PTC1"u8.ToArray());
         Settings = Settings with { ExcludedDirectories=null };
-        service.BindCapture((stop, paused, encode) =>
+        service.BindCapture((stop, paused, encode, prepared) =>
         {
-            var revision = ProtectedCapture.Install(dataDirectory,stop,encode);
+            var revision = ProtectedCapture.Install(dataDirectory,stop,encode,prepared);
+            if(stopping) return revision;
             void Sync()
             {
                 Settings = Settings with { Enabled=true, RecordingPaused=paused, ExcludedDirectories=null };
@@ -106,7 +107,30 @@ public static class ProtectedCapture
             // The service always blocks this epoch, even after the player exits.
         }
     }
-    public static long Install(string directory, bool stopped, Func<long,byte[]> encode)
+    private static bool Matches(string directory, long prepared, Func<long,byte[]> encode)
+    {
+        var path=Path.Combine(directory,"privacy.capture");
+        try
+        {
+            if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0) return false;
+            using var stream=File.OpenRead(path);
+            if(stream.Length is <=0 or >256*1024) return false;
+            var bytes=new byte[stream.Length];
+            stream.ReadExactly(bytes);
+            var actual=ProtectedData.Unprotect(bytes,null,DataProtectionScope.CurrentUser);
+            try
+            {
+                var expected=encode(prepared);
+                try { return CryptographicOperations.FixedTimeEquals(actual,expected); }
+                finally { CryptographicOperations.ZeroMemory(expected); }
+            }
+            finally { CryptographicOperations.ZeroMemory(actual); }
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or CryptographicException)
+        { return false; }
+    }
+
+    public static long Install(string directory, bool stopped, Func<long,byte[]> encode, long prepared=0)
     {
         string filename = Path.Combine(directory,"capture-policy.json");
         long previous = 0;
@@ -115,11 +139,20 @@ public static class ProtectedCapture
             try
             {
                 using var file = File.OpenRead(filename);
-                if (file.Length <= 4096) previous = JsonSerializer.Deserialize<CapturePolicy>(file)?.Revision ?? 0;
+                if (file.Length <= 4096)
+                {
+                    var bytes=new byte[file.Length];
+                    file.ReadExactly(bytes);
+                    previous=JsonSerializer.Deserialize<CapturePolicy>(bytes)?.Revision ?? 0;
+                    // Require the exact unmodified pair written on clean exit.
+                    if(prepared>0 && previous==prepared &&
+                        bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(new CapturePolicy(true,stopped,prepared))) &&
+                        Matches(directory,prepared,encode)) return prepared;
+                }
             }
             catch (JsonException) { /* A malformed old grant never supplies the new state. */ }
         }
-        long revision = Math.Max(DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond,checked(previous + 1));
+        long revision = Math.Max(DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond,checked(Math.Max(previous,prepared) + 1));
         var rules = encode(revision);
         try
         {

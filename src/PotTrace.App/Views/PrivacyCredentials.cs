@@ -24,6 +24,7 @@ public sealed partial class PrivacyWindow
     private void Authenticate()
     {
         if (!IsGuest || modal != null) return;
+        if (service.NeedsRescue) { RescueEntry(); return; }
         authenticating = true;
         Activity();
         Shield(this, true);
@@ -89,7 +90,12 @@ public sealed partial class PrivacyWindow
                 Dismiss(false);
                 Activity();
                 ShowPage(Stack(SectionBar("本人视图", Lock), Note("正在加载…")));
-                ReloadOwner();
+                ReloadOwner(() =>
+                {
+                    OwnerHome();
+                    if (unlocked.PendingRescue() is { } rescue && (rescue.PendingBatches > 0 || rescue.Quarantined))
+                        ReviewRescue(unlocked, rescue);
+                });
             }
             catch
             {

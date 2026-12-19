@@ -52,9 +52,11 @@ public sealed class SessionTracker
             if(gap && !restarting)
             {
                 string reason=e.Kind==PlaybackEventKind.Suspended ? "Suspended" : interrupted ? "Gap" : "ObservationTimeout";
-                current.Record=current.Record with {Interruptions=(current.Record.Interruptions??0)+1,LastInterruption=reason};
+                current.Record=current.Record.Interrupted(reason,previous.ObservedAtUtc,interrupted ? null : e.ObservedAtUtc);
                 current.Segments.End(reason);
             }
+            else if (restarting && !interrupted)
+                current.Record=current.Record.EndInterruption(e.ObservedAtUtc);
             long stay=!gap && previous.State is PlaybackState.Playing or PlaybackState.Paused ? dt : 0;
             long played=0;
             if(!gap && previous.State==PlaybackState.Playing && e.Kind is not (PlaybackEventKind.Seeked or PlaybackEventKind.PositionDiscontinuity) && previous.PositionMs is {} from && e.PositionMs is {} to)
@@ -70,7 +72,7 @@ public sealed class SessionTracker
             }
             current.Record=current.Record with {StayMs=current.Record.StayMs+stay,PlayedMs=current.Record.PlayedMs+played};
             current.Record=current.Record with {IsValid=current.Record.StayMs>10000};
-            AddDays(current,previous.ObservedAtUtc,dt,stay,played);
+            if (!gap) AddDays(current,previous.ObservedAtUtc,dt,stay,played);
             current.Segments.Observe(current.Record,previous,e,played);
             RefreshShortDays(current);
             if(current.Record.Mode==CaptureMode.Detailed && (e.Kind!=PlaybackEventKind.Snapshot || (gap && !restarting)))
@@ -95,6 +97,31 @@ public sealed class SessionTracker
         return Snapshot(closed);
     }
     public void SetNextCaptureMode(CaptureMode nextMode)=>mode=nextMode;
+    // Apply appends to the segment and event lists. Keep their cursors, plus
+    // the few mutable fields of this player, until its sealed write commits.
+    public Action PrepareRollback(Guid instance)
+    {
+        bool known=sequences.TryGetValue(instance,out var sequence);
+        active.TryGetValue(instance,out var prior);
+        int segments=prior?.Segments.Finished.Count??0, events=prior?.Timeline.Count??0;
+        var last=prior?.Last;
+        var record=prior?.Record;
+        var current=prior?.Segments.Current;
+        var days=prior?.Days.ToDictionary();
+        return () =>
+        {
+            if (known) sequences[instance]=sequence;
+            else sequences.Remove(instance);
+            if (prior==null) { active.Remove(instance); return; }
+            prior.Segments.Finished.RemoveRange(segments,prior.Segments.Finished.Count-segments);
+            prior.Timeline.RemoveRange(events,prior.Timeline.Count-events);
+            prior.Last=last!;
+            prior.Record=record!;
+            prior.Segments.Current=current;
+            prior.Days=days!;
+            active[instance]=prior;
+        };
+    }
     public string ExportCheckpoint()=>JsonSerializer.Serialize(new TrackerCheckpoint(enabled,mode,active,sequences));
     public void ImportCheckpoint(string json)
     {

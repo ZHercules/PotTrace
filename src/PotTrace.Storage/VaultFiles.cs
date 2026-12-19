@@ -10,7 +10,9 @@ namespace PotTrace.Storage;
 internal sealed record VaultBinding(Guid Generation, Guid DatabaseId, byte[] DatabaseSalt,
     byte[] Signer, byte[] ManifestHash, long Revision, byte[] PolicyHash,
     byte[] WriterSeed, byte[] Matching, byte[] Public, VaultPosition Head, VaultPosition Tail,
-    int Failures=0, long RetryUtc=0, bool UserPaused=false);
+    int Failures=0, long RetryUtc=0, bool UserPaused=false,
+    Dictionary<Guid,OpenRestriction>? Restrictions=null, PublicationHead? Published=null,
+    long NextCapture=0);
 
 internal static class VaultFiles
 {

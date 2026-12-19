@@ -45,6 +45,7 @@ if($record.MenuShortcut){
  }
 }
 if($RemoveHistory){
+ Assert-HistoryCompatibility $record.DataRoot $null
  $data=[IO.Path]::GetFullPath($record.DataRoot).TrimEnd('\')
  if($data -eq [IO.Path]::GetPathRoot($data).TrimEnd('\') -or $data -eq $PotPlayerPath -or $data -eq $root){throw (Get-SetupText '拒绝清理不安全的数据目录。')}
  # Delete only known data files; never recurse into a user-supplied directory.

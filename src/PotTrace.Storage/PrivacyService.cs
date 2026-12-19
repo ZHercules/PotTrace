@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text.Json;
 using PotTrace.Core;
 
 namespace PotTrace.Storage;
@@ -10,24 +9,30 @@ public sealed partial class PrivacyService
 {
     private readonly object gate = new();
     private readonly string root;
-    private readonly PrivacyVault vault;
+    private PrivacyVault vault;
     private PrivacyPolicy policy;
     private readonly HashSet<PrivacyAccess> access = [];
-    private Func<bool, bool, Func<long,byte[]>, long>? capture;
+    private Func<bool, bool, Func<long,byte[]>, long, long>? capture;
     private long captureRevision;
     private bool guestPaused;
     public event Action? Locked;
     public event Action? GuestChanged;
 
-    private PrivacyService(string directory, PrivacyVault vault)
+    private PrivacyService(string directory, PrivacyVault? vault)
     {
         root = directory;
-        this.vault = vault;
-        guestPaused = vault.UserPaused;
-        policy = PrivacyPolicy.Decode(vault.Policy);
+        this.vault = vault!;
+        guestPaused = vault?.UserPaused ?? true;
+        policy = vault == null ? PrivacyPolicy.Default(true) : PrivacyPolicy.Decode(vault.Policy);
+        if (vault!=null) LoadRestrictions();
     }
 
-    public static PrivacyService Open(string directory) => new(directory, PrivacyVault.Open(directory));
+    public static PrivacyService Open(string directory)
+    {
+        var service = new PrivacyService(directory, PrivacyVault.Open(directory));
+        service.RecoverPublication();
+        return service;
+    }
     public static PrivacyService Create(string directory, string password, string recoveryCode,
         Database legacy, string[] excluded, bool paused = false)
     {
@@ -41,25 +46,44 @@ public sealed partial class PrivacyService
     }
 
     public bool MouseEntry => policy.Options.MouseEntry;
-    public TimeSpan RetryAfter => vault.RetryAfter;
+    public TimeSpan RetryAfter => vault?.RetryAfter ?? TimeSpan.Zero;
     public bool Paused => policy.Paused || guestPaused;
     public bool CaptureStopped => policy.Stopped || guestPaused || captureRevision < 0;
-    public void BindCapture(Func<bool,bool,Func<long,byte[]>,long> commit, bool keepPaused = false)
+    public void BindCapture(Func<bool,bool,Func<long,byte[]>,long,long> commit, bool keepPaused = false)
     {
         lock(gate)
         {
             capture = commit;
-            guestPaused = keepPaused || vault.UserPaused;
-            RefreshCapture();
+            guestPaused = keepPaused || NeedsRescue || vault.UserPaused;
+            RefreshCapture(NeedsRescue ? 0 : vault.TakeCapture());
         }
     }
 
-    private void RefreshCapture()
+    // Only after the server has drained and stopped. Reserve a fresh revision
+    // that this host will never accept. The next host consumes it before
+    // listening, preserving observations queued while the player starts it.
+    public void PrepareNextCapture()
+    {
+        lock(gate)
+        {
+            if (capture==null || NeedsRescue || current.Count!=0 || captureRevision<=0) return;
+            long previous=captureRevision;
+            captureRevision=-1;
+            long ready=InstallCapture(0);
+            if(ready>previous) vault.ReserveCapture(ready);
+        }
+    }
+
+    private long InstallCapture(long prepared) => capture!(policy.Stopped || guestPaused, Paused,
+        r=>policy.NativePolicy(r,NeedsRescue ? VaultKeys.RandomKey() : vault.MatchingKey,guestPaused),prepared);
+
+    private void RefreshCapture(long prepared=0)
     {
         if (capture == null) return;
         captureRevision = -1;
-        captureRevision = capture(policy.Stopped || guestPaused, Paused, r=>policy.NativePolicy(r,vault.MatchingKey,guestPaused));
-        if (captureRevision <= 0) throw new InvalidOperationException("No capture permission");
+        long next=InstallCapture(prepared);
+        if (next <= 0) throw new InvalidOperationException("No capture permission");
+        captureRevision=next;
     }
 
     public void Pause()
@@ -67,7 +91,7 @@ public sealed partial class PrivacyService
         lock(gate)
         {
             guestPaused = true;
-            vault.Pause();
+            if (!NeedsRescue) vault.Pause();
             RefreshCapture();
             StopAll();
         }
@@ -77,39 +101,59 @@ public sealed partial class PrivacyService
     {
         lock(gate)
         {
-            var owner = vault.Unlock(password);
-            try
-            {
-                var archive = new PrivacyArchive(owner.Database, policy.Revision);
-                archive.Initialize();
-                vault.Drain(owner,archive.Import);
-                archive.FinishInterrupted(current.Values.Select(x=>x.Now.Session.SessionId).ToHashSet());
-                var lease = new PrivacyAccess(this, owner);
-                access.Add(lease);
-                return lease;
-            }
-            catch { owner.Dispose(); throw; }
+            if (NeedsRescue) throw new CryptographicException();
+            var live = current.Values.Select(x=>x.Now.Session.SessionId).ToHashSet();
+            return isolated ? UnlockWorker(password, live) : UnlockLocal(password, live);
         }
+    }
+
+    internal PrivacyAccess UnlockLocal(string password, HashSet<Guid> live)
+    {
+        var owner = vault.Unlock(password);
+        var lease = new PrivacyAccess(this, owner);
+        access.Add(lease);
+        try
+        {
+            var archive = new PrivacyArchive(owner.Database, policy.Revision);
+            archive.Initialize();
+            vault.Drain(owner,archive.Import);
+            archive.FinishInterrupted(live);
+            Reconcile(lease,archive);
+            return lease;
+        }
+        catch { Release(lease); throw; }
     }
 
     public void Lock()
     {
         lock(gate)
         {
-            foreach (var lease in access.ToArray()) Release(lease);
-            Locked?.Invoke();
+            var active=access.ToArray();
+            foreach (var lease in active) lease.Revoked=true;
+            try { Locked?.Invoke(); }
+            finally { foreach (var lease in active) Release(lease); }
         }
     }
 
     internal void Release(PrivacyAccess lease)
     {
-        lock(gate) if (access.Remove(lease)) { lease.Revoked = true; lease.Owner.Dispose(); }
+        lock(gate) if (access.Remove(lease))
+        {
+            lease.Revoked = true;
+            if (lease.Worker != null) lease.Worker.Dispose();
+            else lease.Owner.Dispose();
+        }
     }
 
     public void Reset(string credential, bool recovery, string newPassword, string newRecovery)
     {
         lock(gate)
         {
+            if (isolated || NeedsRescue)
+            {
+                ResetWorker(new(credential,recovery,newPassword,newRecovery));
+                return;
+            }
             vault.Reset(credential,recovery,newPassword,newRecovery);
             Lock();
             StopAll();
@@ -121,7 +165,17 @@ public sealed partial class PrivacyService
 
     public IReadOnlyList<PrivacyMovie> Guest()
     {
-        lock(gate) return policy.Options.Hidden ? [] : PublicHistory.Read(root,vault,policy.Revision);
+        lock(gate)
+        {
+            if (policy.Options.Hidden || unavailable) return [];
+            try { return PublicationLedger.Read(root,vault,policy.Revision); }
+            catch (Exception e) when (Recoverable(e))
+            {
+                unavailable=true;
+                GuestChanged?.Invoke();
+                return [];
+            }
+        }
     }
 
     internal void Restore(PrivacyAccess lease,string targetPassword,string path,string backupCredential,bool recovery)
@@ -171,7 +225,7 @@ public sealed partial class PrivacyService
     {
         lock(gate)
         {
-            if (!access.Contains(lease)) throw new ObjectDisposedException(nameof(PrivacyAccess));
+            if (lease.Revoked || !access.Contains(lease)) throw new ObjectDisposedException(nameof(PrivacyAccess));
             var archive = new PrivacyArchive(lease.Owner.Database,policy.Revision);
             if (drain) vault.Drain(lease.Owner,archive.Import);
             return action(archive);
@@ -187,6 +241,12 @@ public sealed partial class PrivacyService
                 rows.Add(PublicHistory.Project(sessions[grant.SessionId],grant,
                     !hidden && grant.Fields.HasFlag(VisibleFields.Details) ? archive.Segments(grant.SessionId) : []));
         return hidden ? [] : PublicHistory.Summarize(rows);
+    }
+
+    private static PrivacyGrant Limit(PrivacyGrant grant, PrivacySettings settings)
+    {
+        PrivacyPolicy.CheckFields(grant.Alias,grant.Fields);
+        return grant with { Fields=grant.Fields & settings.FieldLimit };
     }
 
     private static Dictionary<Guid,Authorization> Changes(PrivacyHistory[] rows, IReadOnlyList<PrivacyGrant> grants)
@@ -208,7 +268,7 @@ public sealed partial class PrivacyService
         Use(lease, archive =>
         {
             var history = archive.History();
-            var state = Changes(history,grants);
+            var state = Changes(history,grants.Select(g=>Limit(g,policy.Options)).ToArray());
             var visible = Preview(archive,hidden,history,state);
             if (save)
             {
@@ -220,11 +280,30 @@ public sealed partial class PrivacyService
 
     internal void Delete(PrivacyAccess lease,Guid sessionId)
     {
+        Live(lease,()=>
+        {
+            var active=current.Values.FirstOrDefault(x=>x.Now.Session.SessionId==sessionId);
+            if (active!=null)
+            {
+                if (!active.Now.Session.IsValid) throw new InvalidOperationException("Incomplete session");
+                Restrict(active,Restriction.Deleted);
+            }
+            if (lease.Worker!=null) return Call<bool>(lease,Operation.Delete,sessionId);
+            return DeleteArchived(lease,sessionId);
+        });
+    }
+
+    private bool DeleteArchived(PrivacyAccess lease,Guid sessionId) =>
         Use(lease,archive=>
         {
             var history=archive.History();
             var record=history.Single(x=>x.Session.SessionId==sessionId);
             if(record.Session.EndedUtc==null) throw new InvalidOperationException("Playback has not ended");
+            if (blocked.TryGetValue(record.Session.InstanceId,out var epoch) && epoch==record.Session.MediaEpoch)
+            {
+                vault.Restrict(record.Session.InstanceId,new(epoch,Restriction.Deleted));
+                deleted[record.Session.InstanceId]=epoch;
+            }
             // Withdraw first. A failed delete leaves the entry private.
             if(record.Grant!=null)
                 Share(lease,policy.Options.Hidden,history.Where(x=>x.Session.SessionId!=sessionId)
@@ -232,7 +311,6 @@ public sealed partial class PrivacyService
             archive.Delete(record.Session);
             return true;
         },true);
-    }
 
     internal void Save(PrivacyAccess lease, PrivacySettings? options=null, string[]? exclusions=null, bool resume=false)
     {
@@ -269,7 +347,7 @@ public sealed partial class PrivacyService
                     }
                     grant = grant with { Fields=grant.Fields & permit.Fields };
                 }
-                changes[id] = new(grant,false,row.Automatic);
+                changes[id] = new(Limit(grant,settings),false,row.Automatic);
             }
             Commit(lease,preferences,pause,changes,Preview(archive,settings.Hidden,history,changes),resume);
             if (activating) Lock();
@@ -289,6 +367,7 @@ public sealed partial class PrivacyService
         var previous = policy;
         vault.SetPolicy(lease.Owner,next.Encode());
         policy = next;
+        unavailable = false;
         if(resume){vault.Resume(lease.Owner);guestPaused=false;}
         foreach (var other in access.Where(x=>x!=lease).ToArray()) Release(other);
         try
@@ -296,11 +375,7 @@ public sealed partial class PrivacyService
             Reevaluate();
             // Editing a display grant or an idle timeout must not cause a
             // fresh media epoch, a timing gap or reprocessing of queued data.
-            if (resume || captureRevision < 0 || previous.Stopped != next.Stopped ||
-                previous.Paused != next.Paused || previous.Options.Active != next.Options.Active ||
-                previous.Options.Original != next.Options.Original ||
-                !previous.Folders.SequenceEqual(next.Folders) ||
-                !previous.Excluded.SequenceEqual(next.Excluded))
+            if (resume || CaptureChanged(previous,next))
                 RefreshCapture();
         }
         finally
@@ -312,50 +387,83 @@ public sealed partial class PrivacyService
     }
 }
 
-public sealed class PrivacyAccess : IDisposable
+public sealed partial class PrivacyAccess : IDisposable
 {
     private readonly PrivacyService service;
-    internal VaultOwner Owner { get; }
-    public bool Revoked { get; internal set; }
+    internal VaultOwner Owner { get; } = null!;
+    internal PrivacyWorker? Worker { get; }
+    private volatile bool revoked;
+    public bool Revoked { get => revoked || Worker is { Alive:false }; internal set => revoked=value; }
     internal PrivacyAccess(PrivacyService service, VaultOwner owner) { this.service=service; Owner=owner; }
-    public PrivacySettings Settings => service.Use(this,a=>a.Preferences().Settings);
-    public string[] ExcludedDirectories => service.Use(this,a=>a.Preferences().Excluded);
-    public void SetExcludedDirectories(string[] paths) => service.Save(this, exclusions:paths);
-    public void Resume() => service.Save(this,resume:true);
-    public void Delete(Guid sessionId) => service.Delete(this,sessionId);
-    public IReadOnlyList<PrivacyHistory> History() => service.Use(this,a=>a.History(),true);
-    public IReadOnlyList<PrivacyNow> Current() => service.Use(this,_=>service.Snapshot());
-    public void KeepPrivate(Guid instance, Guid sessionId) => service.Use(this,_=>service.Override(instance,sessionId,false));
-    public void StopRecording(Guid instance, Guid sessionId) => service.Use(this,_=>service.Override(instance,sessionId,true));
-    public IReadOnlyList<PrivacyMovie> Preview(bool hidden, IReadOnlyList<PrivacyGrant> grants) => service.Share(this,hidden,grants,false);
-    public void Share(bool hidden, IReadOnlyList<PrivacyGrant> grants) => service.Share(this,hidden,grants,true);
-    public void Save(PrivacySettings settings) => service.Save(this,settings);
-    public void Backup(string destination) => service.Backup(this,destination);
-    public void Restore(string targetPassword,string path,string backupCredential,bool recovery)
-        => service.Restore(this,targetPassword,path,backupCredential,recovery);
+    internal PrivacyAccess(PrivacyService service, PrivacyWorker worker) { this.service=service; Worker=worker; }
 
-    public void Export(string path)
+    private T Remote<T>(Operation op, object? value = null) => service.Call<T>(this,op,value);
+    public PrivacySettings Settings => Worker == null ? service.Use(this,a=>a.Preferences().Settings)
+        : Remote<PrivacySettings>(Operation.Settings);
+    public string[] ExcludedDirectories => Worker == null ? service.Use(this,a=>a.Preferences().Excluded)
+        : Remote<string[]>(Operation.Exclusions);
+    public void SetExcludedDirectories(string[] paths)
     {
-        var full = Path.GetFullPath(path);
-        service.CheckDestination(full);
-        var temp = full + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        if (Worker == null) service.Save(this,exclusions:paths);
+        else Remote<bool>(Operation.SetExclusions,paths);
+    }
+    public void Resume()
+    {
+        if (Worker == null) service.Save(this,resume:true);
+        else Remote<bool>(Operation.Resume);
+    }
+    public void Delete(Guid sessionId) => service.Delete(this,sessionId);
+    public IReadOnlyList<PrivacyHistory> History() => Worker == null ? service.Use(this,a=>a.History(),true)
+        : Remote<PrivacyHistory[]>(Operation.History);
+    public IReadOnlyList<PrivacyNow> Current() => service.Live(this,service.Snapshot);
+    public void KeepPrivate(Guid instance, Guid sessionId) => service.Live(this,()=>service.Override(instance,sessionId,false));
+    public void StopRecording(Guid instance, Guid sessionId) => service.Live(this,()=>service.Override(instance,sessionId,true));
+    public IReadOnlyList<PrivacyMovie> Preview(bool hidden, IReadOnlyList<PrivacyGrant> grants) => Worker == null
+        ? service.Share(this,hidden,grants,false) : Remote<PrivacyMovie[]>(Operation.Preview,new Sharing(hidden,grants.ToArray()));
+    public void Share(bool hidden, IReadOnlyList<PrivacyGrant> grants)
+    {
+        if (Worker == null) service.Share(this,hidden,grants,true);
+        else Remote<bool>(Operation.Share,new Sharing(hidden,grants.ToArray()));
+    }
+    public void Save(PrivacySettings settings)
+    {
+        if (Worker == null) service.Save(this,settings);
+        else Remote<bool>(Operation.Save,settings);
+    }
+    public void Backup(string destination)
+    {
+        if (!service.BulkOperation.Wait(0)) throw new InvalidOperationException("Another operation is running");
         try
         {
-            var rows = History();
-            using (var output = new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            using (var json = new Utf8JsonWriter(output))
-            {
-                json.WriteStartArray();
-                foreach (var row in rows)
-                {
-                    service.Use(this,_=>true);
-                    JsonSerializer.Serialize(json,row.Session);
-                }
-                json.WriteEndArray();
-            }
-            service.Use(this,_=>{File.Move(temp, full, true);return true;});
+            if (Worker == null) service.Backup(this,destination);
+            else Remote<bool>(Operation.Backup,destination);
         }
-        finally { if(File.Exists(temp)) File.Delete(temp); }
+        finally { service.BulkOperation.Release(); }
+    }
+    public void Restore(string targetPassword,string path,string backupCredential,bool recovery)
+    {
+        if (Worker == null) service.Restore(this,targetPassword,path,backupCredential,recovery);
+        else Remote<bool>(Operation.Restore,new RestoreRequest(targetPassword,path,backupCredential,recovery));
+    }
+    public VaultRescue PendingRescue() => Worker == null ? service.PendingRescue(this) : Remote<VaultRescue>(Operation.Pending);
+    public void QuarantineRescue()
+    {
+        if (Worker == null) service.QuarantineRescue(this);
+        else Remote<bool>(Operation.Quarantine);
+    }
+    public void ConfirmRescue()
+    {
+        if (Worker == null) service.ConfirmRescue(this);
+        else Remote<bool>(Operation.Confirm);
+    }
+    public void Export(string path) => ExportHistory(new(path,false,false,History().Select(h=>h.Session.SessionId).ToArray()));
+    public void RevokeWindow()
+    {
+        // The visual tree must be cleared without blocking the dispatcher
+        // on a connection that may still be completing its last transaction.
+        Revoked=true;
+        if (Worker==null) Dispose();
+        else _=Task.Run(Dispose);
     }
     public void Dispose() => service.Release(this);
 }

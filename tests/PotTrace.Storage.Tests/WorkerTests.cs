@@ -1,0 +1,123 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using PotTrace.Contracts;
+using PotTrace.Core;
+
+namespace PotTrace.Storage.Tests;
+
+// Exercise the real executable-to-itself handshake with synthetic history.
+// dotnet test runs in testhost, so it cannot impersonate the worker's parent.
+public sealed class WorkerTests
+{
+    [Fact]
+    public async Task OwnerWorkerAndPublisherAreSeparateAndFollowTheInstallLock()
+    {
+        using var child = Process.Start(new ProcessStartInfo(
+            Path.Combine(AppContext.BaseDirectory,"PotTrace.Storage.Tests.exe"),"--probe")
+            { UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true })!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var error = child.StandardError.ReadToEndAsync(timeout.Token);
+        await child.WaitForExitAsync(timeout.Token);
+        Assert.True(child.ExitCode==0,await error);
+    }
+
+    public static async Task<int> Main(string[] args)
+    {
+        if (args is ["--privacy-worker",var name]) return PrivacyService.RunWorker(name);
+        if (args is not ["--probe"]) return 2;
+        var folder=Directory.CreateTempSubdirectory("PotTrace-Worker-");
+        try
+        {
+            var root=folder.FullName;
+            PrivacyVault.BindingDirectory.Value=Path.Combine(root,"bindings");
+            const string password="synthetic setup password";
+            const string replacement="synthetic replacement password";
+            var legacy=await Database.CreateAsync(Path.Combine(root,"pottrace.db"));
+            var service=PrivacyService.CreateHost(root,password,PrivacyVault.NewRecoveryCode(),legacy,[],false);
+            Assert.False(File.Exists(legacy.Path));
+            Assert.Throws<CryptographicException>(()=>service.Unlock("wrong password"));
+            using var owner=service.Unlock(password);
+            using var other=service.Unlock(password);
+            Assert.NotEqual(Environment.ProcessId,owner.Worker!.Id);
+            Assert.NotEqual(other.Worker!.Id,owner.Worker.Id);
+            Assert.Null(owner.Owner);
+            owner.Save(owner.Settings with { Hidden=false, Rules=[new(root,"Shared")] });
+            Assert.True(other.Revoked);
+            Assert.Throws<ObjectDisposedException>(()=>other.History());
+            var path=Path.Combine(root,"synthetic.mp4");
+            File.WriteAllBytes(path,[]);
+            Guid instance=Guid.NewGuid(),epoch=Guid.NewGuid();
+            long sequence=0;
+            void Observe(long ms,bool end=false) => service.Apply(new PlaybackEvent {
+                InstanceId=instance,MediaEpoch=epoch,SourcePath=path,MonotonicMs=ms,Sequence=++sequence,
+                ObservedAtUtc=DateTimeOffset.UnixEpoch.AddMilliseconds(ms),State=PlaybackState.Playing,
+                Rate=1,PositionMs=ms,Kind=end ? PlaybackEventKind.Stopped : PlaybackEventKind.Snapshot
+            },CaptureMode.Detailed);
+            Observe(0);
+            Observe(12500);
+            using (var viewer=service.Unlock(password))
+                Assert.Null(Assert.Single(viewer.History()).Session.EndedUtc);
+            Assert.Empty(service.Guest());
+            using var process=Process.GetProcessById(owner.Worker.Id);
+            service.Lock();
+            Assert.True(process.HasExited);
+            Assert.Throws<ObjectDisposedException>(()=>owner.Current());
+            Observe(15000,true);
+            Assert.Equal(1,Assert.Single(service.Guest()).Count);
+            using var check=service.Unlock(password);
+            var item=Assert.Single(check.History());
+            Assert.NotEmpty(check.Details(item.Session.SessionId).Segments);
+            var source=Assert.Single(check.Sources());
+            check.Rename(source.MovieKey,"Private name");
+            Assert.Equal("Private name",Assert.Single(check.Sources()).DisplayName);
+            string export = folder.FullName + ".json";
+            try
+            {
+                check.ExportHistory(new(export, false, true, [item.Session.SessionId]));
+                using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(export));
+                var row = Assert.Single(json.RootElement.GetProperty("Sessions").EnumerateArray());
+                Assert.Equal(item.Session.SessionId, row.GetProperty("SessionId").GetGuid());
+            }
+            finally { File.Delete(export); }
+            epoch=Guid.NewGuid();
+            Observe(15500);
+            Observe(27500);
+            check.Delete(Assert.Single(check.Current()).Session.SessionId);
+            Assert.Empty(check.Current());
+            Assert.Single(check.History());
+            Assert.True(service.AnyTimingBlock(instance));
+            check.Share(true,[]);
+            Assert.Empty(service.Guest());
+            service.Pause();
+            check.Resume();
+            Assert.False(service.Paused);
+            service.Reset(password,false,replacement,PrivacyVault.NewRecoveryCode());
+            Assert.True(check.Revoked);
+            Assert.Throws<CryptographicException>(()=>service.Unlock(password));
+            using (var again=service.Unlock(replacement)) Assert.Single(again.History());
+            epoch=Guid.NewGuid();
+            Observe(30000);
+            Observe(46000,true);
+            File.Delete(VaultFiles.BindingPath(root));
+            service=PrivacyService.OpenHost(root);
+            Assert.True(service.NeedsRescue && service.CaptureStopped);
+            Assert.Empty(service.Guest());
+            Assert.Throws<CryptographicException>(()=>service.Unlock(replacement));
+            service.Reset(replacement,false,password,PrivacyVault.NewRecoveryCode());
+            Assert.True(service.Paused && !service.NeedsRescue);
+            using var recovered=service.Unlock(password);
+            Assert.Single(recovered.History());
+            Assert.True(recovered.PendingRescue().PendingBatches>0);
+            recovered.ConfirmRescue();
+            Assert.Equal(2,recovered.History().Count);
+            Assert.Empty(service.Guest());
+            return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 1; }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            folder.Delete(true);
+        }
+    }
+}

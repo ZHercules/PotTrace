@@ -6,15 +6,21 @@ import subprocess
 from pathlib import Path
 
 
+STAGING_FILE = re.compile(r"(?:^|\.)[0-9a-f]{32}\.(?:new|part|tmp(?:\.stage)?)$")
+
+
 def private_file(file):
+    name = file.name.lower()
     return (file.suffix.lower() in {".pdb", ".db", ".sqlite", ".sqlite3", ".log", ".dmp",
                                    ".key", ".pem", ".pfx", ".p12", ".bak", ".lnk",
-                                   ".ptbackup", ".binding", ".sealed", ".wrap", ".policy"}
-            or ".db-" in file.name.lower()
-            or file.name.lower().startswith(("pottrace.db.", "pottrace.db-", ".env."))
-            or file.name.lower() in {".env", "settings.json", "capture-policy.json",
-                                     "privacy.capture", "privacy.enabled", ".pottrace.writer",
-                                     "pottrace-install.json", "pottrace-collector.ini", "pottrace-bridge.ini"})
+                                   ".ptbackup", ".binding", ".sealed", ".wrap", ".policy",
+                                   ".receipt", ".receipts"}
+            or ".db-" in name or STAGING_FILE.search(name) is not None
+            or name == "manifest" and any(part.lower() == "vault" for part in file.parts[:-1])
+            or name.startswith(("pottrace.db.", "pottrace.db-", ".env.", "diagnostics.log."))
+            or name in {".env", "settings.json", "capture-policy.json",
+                        "privacy.capture", "privacy.enabled", ".pottrace.writer",
+                        "pottrace-install.json", "pottrace-collector.ini", "pottrace-bridge.ini"})
 
 
 def path_patterns(roots):

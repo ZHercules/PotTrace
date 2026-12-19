@@ -22,6 +22,7 @@ public sealed record PublishRule(string Directory, string Alias, VisibleFields F
     bool Recursive = true, bool IncludePrivacy = false, CaptureMode? Mode = null, DayOfWeek? Day = null);
 public sealed record PrivacySettings
 {
+    public VisibleFields FieldLimit { get; init; } = VisibleFields.Summary | VisibleFields.Details;
     public bool Active { get; init; }
     public bool Record { get; init; }
     public bool Hidden { get; init; } = true;

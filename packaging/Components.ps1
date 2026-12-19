@@ -21,7 +21,12 @@ function Get-Selection([string]$Product,[string[]]$Requested){
 }
 function Assert-Closed([string]$Player,[string]$Root){
  $running=Get-Process PotPlayerMini64,PotTrace,PotTrace.BeautyPreview,PotTrace.FaceHost -ErrorAction SilentlyContinue |
-  Where-Object {$_.Path -and ($_.Path.StartsWith($Player+'\',[StringComparison]::OrdinalIgnoreCase) -or $_.Path.StartsWith($Root+'\',[StringComparison]::OrdinalIgnoreCase))}
+  Where-Object {
+   # Process.Path can disappear between reads when a worker exits.
+   $processPath=$_.Path
+   $processPath -and ($processPath.StartsWith($Player+'\',[StringComparison]::OrdinalIgnoreCase) -or
+                      $processPath.StartsWith($Root+'\',[StringComparison]::OrdinalIgnoreCase))
+  }
  if($running){throw (Get-SetupText '请先退出此目录的 PotPlayer、PotTrace（含托盘）和美颜面板。')}
 }
 function Get-StudioPaths([string]$Player){

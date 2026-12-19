@@ -1,4 +1,5 @@
 {
+  "无法确认数据目录的兼容性。请保留原数据并使用兼容版本。": "Cannot confirm data compatibility. Keep your data and use a compatible version.",
   "一键环境配置": "Configure environment",
   "一键还原配置": "Restore environment",
   "启用详细播放统计。选装美颜时同时配置渲染器。还原或卸载时恢复原设置。": "Enable detailed tracking and set the renderer if Beauty is selected. Restore here or on uninstall.",

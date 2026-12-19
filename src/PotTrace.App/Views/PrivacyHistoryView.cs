@@ -41,9 +41,30 @@ public sealed partial class PrivacyWindow
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return null; }
     }
 
-    private static string MovieName(PrivacyHistory item) => Path.GetFileNameWithoutExtension(item.Session.SourcePath);
-    private static string MovieKey(PrivacyHistory item) => string.IsNullOrEmpty(item.Session.MovieKey)
-        ? item.Session.SourceId.ToString() : item.Session.MovieKey;
+    private string MovieName(PrivacyHistory item) => sources.GetValueOrDefault(item.Session.SourceId)?.DisplayName ??
+        Path.GetFileNameWithoutExtension(item.Session.SourcePath);
+    private string MovieKey(PrivacyHistory item) => sources.GetValueOrDefault(item.Session.SourceId)?.MovieKey ??
+        (string.IsNullOrEmpty(item.Session.MovieKey) ? item.Session.SourceId.ToString() : item.Session.MovieKey);
+
+    // The owner filters by the day a session opened. The guest only knows
+    // the approved summary date, so its filter stays in ListState.Filter.
+    private static DateTime Opened(SessionRecord session)
+    {
+        try { return TimeZoneInfo.ConvertTime(session.StartedUtc, TimeZoneInfo.FindSystemTimeZoneById(session.TimeZoneId)).DateTime; }
+        catch (Exception e) when (e is TimeZoneNotFoundException or InvalidTimeZoneException) { return session.StartedUtc.UtcDateTime; }
+    }
+    private IEnumerable<PrivacyHistory> OwnerRows(string? key = null)
+    {
+        var query = ownerList.Search;
+        var aliases = query.Length == 0 ? null : sources.Values.Where(x =>
+            x.DisplayName.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
+            Path.GetFileName(x.Path).Contains(query, StringComparison.CurrentCultureIgnoreCase))
+            .Select(x => x.MovieKey).ToHashSet();
+        return history.Where(x => x.Session.IsValid && (key == null || MovieKey(x) == key) &&
+            (aliases == null || aliases.Contains(MovieKey(x)) || MovieName(x).Contains(query, StringComparison.CurrentCultureIgnoreCase)) &&
+            (ownerList.From == null || Opened(x.Session).Date >= ownerList.From) &&
+            (ownerList.To == null || Opened(x.Session).Date <= ownerList.To));
+    }
 
     private void GuestHome()
     {
@@ -194,9 +215,9 @@ public sealed partial class PrivacyWindow
         if (access == null) return;
         edits = null;
         var badge = Badge();
-        var rows = history.Where(x => x.Session.IsValid).GroupBy(MovieKey).Select(g =>
+        var rows = OwnerRows().GroupBy(MovieKey).Select(g =>
             new PrivacyMovie(g.Key, MovieName(g.First()), g.Count(), g.Sum(x => x.Session.PlayedMs),
-                g.Max(x => x.Session.StartedUtc.LocalDateTime))).ToArray();
+                g.Max(x => Opened(x.Session)))).ToArray();
         ShowPage(Layout(MovieList(rows, ownerList, true, OwnerHome, () => ReloadOwner()),
             Gap(Bar(Row(badge, Text(L.T("播放统计"), 22, strong: true)), Accent("本人视图"),
                 Command("本次播放", Playback), Command("统计预览", () => Preview(OwnerHome)),
@@ -209,12 +230,12 @@ public sealed partial class PrivacyWindow
     private UIElement MovieList(IReadOnlyList<PrivacyMovie> rows, ListState state, bool owner,
         Action redraw, Action reload, bool failed = false)
     {
-        var filtered = state.Filter(rows);
+        var filtered = owner ? state.Layout.Order(rows).ToArray() : state.Filter(rows);
         var layout = state.Layout.Available(rows);
         var search = Input("影片名称", state.Search, 220);
         var from = Calendar("开始日期", state.From);
         var to = Calendar("结束日期", state.To);
-        bool dates = rows.Any(x => x.Last != null);
+        bool dates = owner || rows.Any(x => x.Last != null);
         void Apply()
         {
             state.Page = 0; state.TopKey = null; state.Search = search.Text.Trim();
@@ -230,7 +251,7 @@ public sealed partial class PrivacyWindow
         search.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Apply(); } };
         bool active = state.Search.Length > 0 || state.From != null || state.To != null;
         var filter = Card(Row(Text(L.T("影片名称")), search,
-            dates ? Row(Text(L.T("最近日期")), from, Note("至"), to) : null, Command("筛选 / 刷新", Apply, true),
+            dates ? Row(Text(L.T(owner ? "打开日期" : "最近日期")), from, Note("至"), to) : null, Command("筛选 / 刷新", Apply, true),
             active ? Link("清除筛选", Clear) : null), 10);
 
         var pages = Math.Max(1, (filtered.Length + 99) / 100);
@@ -241,6 +262,7 @@ public sealed partial class PrivacyWindow
         var table = Table("影片记录");
         table.ClipboardCopyMode = DataGridClipboardCopyMode.ExcludeHeader;
         SetMovies(table, data, layout, state.Key);
+        if (owner) MovieActions(table);
         table.CanUserSortColumns = true;
         table.Sorting += (_, e) =>
         {
@@ -342,8 +364,8 @@ public sealed partial class PrivacyWindow
     private sealed class SessionLine(PrivacyHistory item, bool hidden)
     {
         internal PrivacyHistory Item => item;
-        public string Name => MovieName(item);
-        public string Date => item.Session.StartedUtc.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
+        public string Name => Path.GetFileName(item.Session.SourcePath);
+        public string Date => Opened(item.Session).ToString("yyyy-MM-dd HH:mm");
         public string Played => TimeText(item.Session.PlayedMs);
         public string Source => Path.GetFileName(Path.GetDirectoryName(item.Session.SourcePath)) ?? "";
         public string State => L.T(item.Session.EndedUtc == null ? "结束后可选择" : item.Grant == null
@@ -358,7 +380,7 @@ public sealed partial class PrivacyWindow
         Column(sessions, "实际播放", "Played", 99);
         Column(sessions, "来源", "Source");
         Column(sessions, "可见范围", "State", 126);
-        var data = history.Where(x => MovieKey(x) == movie.Key && x.Session.IsValid)
+        var data = OwnerRows(movie.Key)
             .OrderByDescending(x => x.Session.StartedUtc).Select(x => new SessionLine(x, settings.Hidden)).ToArray();
         sessions.ItemsSource = data;
         sessions.SelectedItem = data.FirstOrDefault(x => x.Item.Session.SessionId == ownerList.Session);
@@ -379,7 +401,17 @@ public sealed partial class PrivacyWindow
             if (sessions.SelectedItem is not SessionLine row) return;
             var item = row.Item;
             ownerList.Session = item.Session.SessionId;
-            if (item.Session.EndedUtc == null) { actions.Content = Note("结束后可选择"); return; }
+            var details = Command("会话详情", () => SessionDetails(item));
+            bool active = item.Session.EndedUtc == null;
+            void Delete() => Confirm("删除观看会话", L.T(active
+                ? "将停止记录本次播放并永久删除已保存的会话。重新打开影片后才会再次记录。"
+                : "永久删除所选会话和相关公开授权。此操作无法撤销。"),
+                "删除", () => _ = OwnerAction(a => a.Delete(item.Session.SessionId), () => ReloadOwner()));
+            if (active)
+            {
+                actions.Content = Row(Note("结束后可选择"), details, Command("删除观看会话", Delete));
+                return;
+            }
             var label = item.Grant == null ? "对访客公开…" : "设为仅本人";
             void Act()
             {
@@ -394,15 +426,13 @@ public sealed partial class PrivacyWindow
             var menu = new MenuItem { Header = L.T(label) };
             menu.Click += (_, _) => Act();
             context.Items.Add(menu);
-            void Delete() => Confirm("删除观看会话", L.T("永久删除所选会话和相关公开授权。此操作无法撤销。"),
-                "删除", () => _ = OwnerAction(a => a.Delete(item.Session.SessionId), () => ReloadOwner()));
             var interruption = item.Session.Interruptions switch
             {
                 null => L.T("旧记录，未评估"), 0 => L.T("未检测到中断"), int n => L.F($"中断 {n} 次")
             };
             actions.Content = Stack(Row(Text(row.Date, 15, strong: true), Note(row.State), item.Automatic ? Accent("自动公开") : null,
                     Note(interruption)),
-                Text(item.Session.SourcePath, 13, "MutedBrush"), Row(Command(label, Act),
+                Text(item.Session.SourcePath, 13, "MutedBrush"), Row(details, Command(label, Act),
                     item.Grant != null ? Command("编辑展示字段", () => SettingsPage(1, item)) : null, Command("删除观看会话", Delete)),
                 Hint(L.T("只更改选中的这次观看，其他记录保持原样。")));
         }
@@ -412,6 +442,8 @@ public sealed partial class PrivacyWindow
         tabs.Items.Add(new TabItem { Header = L.T("观看汇总"), Content = Summary(movie, new()) });
         tabs.Items.Add(new TabItem { Header = L.T("观看会话"), Content = Layout(sessions, bottom: actions) });
         tabs.SelectedIndex = 1;
-        return Layout(tabs, Gap(Bar(Text(movie.Name, 18, strong: true), Link("管理可见范围", () => SettingsPage(1))), bottom: 10));
+        return Layout(tabs, Gap(Stack(Text(movie.Name, 18, strong: true),
+            Row(Link("重命名…", () => RenameMovie(movie.Key)), Link("管理文件来源…", () => ManageSources(movie.Key)),
+                Link("管理可见范围", () => SettingsPage(1)))), bottom: 10));
     }
 }

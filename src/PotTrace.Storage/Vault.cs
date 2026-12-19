@@ -30,6 +30,7 @@ public sealed partial class PrivacyVault
     public static string NewRecoveryCode() => VaultKeys.NewRecoveryCode();
 
     public static bool Exists(string directory) => Present(Path.Combine(directory,"privacy.enabled"))
+        || Present(Path.Combine(directory,"privacy.capture"))
         || Present(Path.Combine(directory,"vault")) || Present(Path.Combine(directory,"public"))
         || Present(BindingPath(directory));
 
@@ -145,6 +146,20 @@ public sealed partial class PrivacyVault
         if(!state.UserPaused) Save(state with { UserPaused=true });
     }
 
+    internal void ReserveCapture(long revision)
+    {
+        Check();
+        Save(state with { NextCapture=revision });
+    }
+
+    internal long TakeCapture()
+    {
+        Check();
+        var ready=state.NextCapture;
+        if (ready!=0) Save(state with { NextCapture=0 });
+        return ready;
+    }
+
     public void Resume(VaultOwner owner)
     {
         RequireOwner(owner);
@@ -158,7 +173,7 @@ public sealed partial class PrivacyVault
         if(signed.Length>8*1024*1024) throw new InvalidDataException("Policy too large.");
         var previous=PolicyFile(state.Revision);
         Write(PolicyFile(revision),signed,replace:true);
-        Save(next with { Revision=revision,PolicyHash=SHA256.HashData(signed) });
+        Save(next with { Revision=revision,PolicyHash=SHA256.HashData(signed),NextCapture=0 });
         this.policy=policy.ToArray();
         Retire(()=>File.Delete(previous));
     }
@@ -170,19 +185,23 @@ public sealed partial class PrivacyVault
         Save(state with { Tail=next });
     }
 
-    public void Drain(VaultOwner owner,Action<byte[]> import)
+    public void Drain(VaultOwner owner,Action<byte[]> import) => Drain(owner,(bytes,_)=>import(bytes));
+
+    internal void Drain(VaultOwner owner,Action<byte[],VaultPosition> import)
     {
         RequireOwner(owner);
         var initial=state;
         if(initial.Head.Sequence==initial.Tail.Sequence) return;
         var inbox=Inbox;
-        inbox.Read(initial,owner,import,position =>
+        VaultPosition ArchivePosition(VaultPosition cursor) =>
+            cursor.Sequence==initial.Tail.Sequence && cursor.Offset>0 ? cursor.NextVolume() : cursor;
+        inbox.Read(initial,owner,(bytes,cursor)=>import(bytes,ArchivePosition(cursor)),position =>
         {
             if(owner.Closed) throw new ObjectDisposedException(nameof(VaultOwner));
             // Retire a partially filled volume once the snapshot is fully archived.
             if(position.Sequence==initial.Tail.Sequence && position.Offset>0)
             {
-                var next=position.NextVolume();
+                var next=ArchivePosition(position);
                 Save(state with { Head=next,Tail=next });
             }
             else Save(state with { Head=position });
@@ -237,7 +256,7 @@ public sealed partial class PrivacyVault
     }
 
     private static PrivacyVault Prepare(string directory,string password,string recovery,SqliteConnection source,
-        byte[] policy,PrivacyVault? previous,VaultOwner? owner)
+        byte[] policy,PrivacyVault? previous,VaultOwner? owner,Guid? rescuedLibrary=null)
     {
         var generation=Guid.NewGuid();
         var folder=Path.Combine(directory,"vault",generation.ToString("N"));
@@ -249,7 +268,7 @@ public sealed partial class PrivacyVault
             using var signer=PublicKeyAuth.GenerateKeyPair(keys[64..96]);
             using var recipient=PublicKeyBox.GenerateKeyPair(keys[32..64]);
             using var writer=PublicKeyAuth.GenerateKeyPair(writerSeed);
-            var id=new VaultIdentity(1,previous?.manifest.Identity.Library ?? Guid.NewGuid(),generation,
+            var id=new VaultIdentity(1,previous?.manifest.Identity.Library ?? rescuedLibrary ?? Guid.NewGuid(),generation,
                 recipient.PublicKey,signer.PublicKey,writer.PublicKey);
             var passwordEnvelope=VaultKeys.Wrap(id,root,password,false);
             var recoveryEnvelope=VaultKeys.Wrap(id,root,recovery,true);
@@ -274,7 +293,8 @@ public sealed partial class PrivacyVault
             var binding=new VaultBinding(generation,generation,DatabaseSalt(Path.Combine(folder,"private.db")),
                 id.Signer.ToArray(),SHA256.HashData(header),1,SHA256.HashData(signedPolicy),writerSeed,
                 previous?.MatchingKey ?? VaultKeys.RandomKey(),previous?.PublicKeyMaterial ?? VaultKeys.RandomKey(),
-                VaultPosition.First(),VaultPosition.First(),UserPaused:previous?.UserPaused ?? false);
+                VaultPosition.First(),VaultPosition.First(),UserPaused:previous?.UserPaused ?? false,
+                Restrictions:previous?.state.Restrictions, Published:previous?.state.Published);
             var result=new PrivacyVault(directory,binding);
             using var verifyPassword=result.Decrypt(password,false);
             using var verifyRecovery=result.Decrypt(recovery,true);
@@ -282,7 +302,7 @@ public sealed partial class PrivacyVault
             {
                 // Recovery does not expose a general-purpose reader. Re-seal the
                 // authenticated, unarchived tail under the new recipient key.
-                previous.Inbox.Read(previous.state,owner,plaintext =>
+                previous.Inbox.Read(previous.state,owner,(plaintext,_) =>
                 {
                     var tail=result.Inbox.Append(result.state.Tail,writerSeed,plaintext);
                     result.state=result.state with { Tail=tail };
@@ -294,7 +314,7 @@ public sealed partial class PrivacyVault
         catch
         {
             if(Directory.Exists(folder)) RemoveGeneration(folder);
-            if(previous==null && Directory.Exists(Path.Combine(directory,"vault")))
+            if(previous==null && rescuedLibrary==null && Directory.Exists(Path.Combine(directory,"vault")))
                 Directory.Delete(Path.Combine(directory,"vault"));
             throw;
         }
@@ -326,6 +346,7 @@ public sealed partial class PrivacyVault
         {
             Regular(inbox);
             foreach(var volume in Directory.EnumerateFiles(inbox,"*.sealed")) File.Delete(volume);
+            foreach(var receipt in Directory.EnumerateFiles(inbox,"*.receipt")) File.Delete(receipt);
             Directory.Delete(inbox);
         }
         DeleteDatabase(Path.Combine(folder,"private.db"));

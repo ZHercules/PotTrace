@@ -160,12 +160,44 @@ public sealed class PrivacyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task CleanExitReservesOneUnusedGrantForTheFirstLockedPlayback()
+    {
+        var svc=await Create();
+        using(var owner=svc.Unlock(Password))
+            owner.Save(owner.Settings with { Active=true,Record=true,Hidden=false,
+                Rules=[new(root,"Count",VisibleFields.Count,IncludePrivacy:true)] });
+        long revision=0;
+        long Install(bool stop,bool pause,Func<long,byte[]> encode,long prepared)
+            => prepared>0 ? prepared : ++revision;
+        svc.BindCapture(Install);
+        var old=revision;
+        svc.PrepareNextCapture();
+        Assert.True(revision>old);
+        long ready=revision;
+        svc=PrivacyService.Open(root);
+        svc.BindCapture(Install);
+        Assert.Equal(ready,revision);
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0,revision:old);
+        Assert.Equal(0,svc.RecordingCount);
+        Observe(svc,epoch,0,revision:ready);
+        Observe(svc,epoch,11000,true,revision:ready);
+        Assert.Equal(1,Assert.Single(svc.Guest()).Count);
+        // A crash after consuming the grant must not make it reusable.
+        svc=PrivacyService.Open(root);
+        svc.BindCapture(Install);
+        Assert.True(revision>ready);
+        Observe(svc,Guid.NewGuid(),0,revision:ready);
+        Assert.Equal(0,svc.RecordingCount);
+    }
+
+    [Fact]
     public async Task CaptureRevisionPreventsReplayAndGuestPauseNeedsOwnerResume()
     {
         var svc=await Create();
         long revision=0;
         bool denied=false;
-        svc.BindCapture((stop,_,encode)=>
+        svc.BindCapture((stop,_,encode,_)=>
         {
             denied=stop;
             var body=encode(++revision);
@@ -263,6 +295,140 @@ public sealed class PrivacyServiceTests : IDisposable
         Assert.Equal(12500,interrupted.Session.PlayedMs);
         Assert.Null(interrupted.Grant);
         Assert.Empty(svc.Guest());
+    }
+
+    [Theory]
+    [InlineData("prepared")]
+    [InlineData("applied")]
+    public async Task InterruptedPublicationReplaysOnlyItsOriginalCommit(string checkpoint)
+    {
+        var svc=await Create();
+        using (var setup=svc.Unlock(Password))
+            setup.Save(setup.Settings with { Hidden=false, Rules=[new(root,"Visible")] });
+        int calls=0;
+        PublicationLedger.Checkpoint.Value=point=>
+        {
+            if (point==checkpoint) { calls++; throw new IOException("Simulated power loss"); }
+        };
+        try
+        {
+            var first=Guid.NewGuid();
+            Observe(svc,first,0);
+            Observe(svc,first,11000,true);
+        }
+        finally { PublicationLedger.Checkpoint.Value=null; }
+        Assert.Equal(1,calls);
+        svc=PrivacyService.Open(root);
+        Assert.Equal(1,Assert.Single(svc.Guest()).Count);
+        svc=PrivacyService.Open(root);
+        Assert.Equal(11000,Assert.Single(svc.Guest()).PlayedMs);
+        var second=Guid.NewGuid();
+        Observe(svc,second,12000);
+        Observe(svc,second,27000,true);
+        Assert.Equal(2,Assert.Single(svc.Guest()).Count);
+        using var owner=svc.Unlock(Password);
+        Assert.Equal(2,owner.History().Count);
+        Assert.Equal(26000,Assert.Single(svc.Guest()).PlayedMs);
+        owner.Share(false,[]);
+        Assert.Empty(PrivacyService.Open(root).Guest());
+    }
+
+    [Fact]
+    public async Task DamagedPublicProjectionStaysEmptyUntilRebuiltByOwner()
+    {
+        var svc=await Create();
+        using (var setup=svc.Unlock(Password))
+            setup.Save(setup.Settings with { Hidden=false, FieldLimit=VisibleFields.Count, Rules=[new(root,"Visible")] });
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,12000,true);
+        var row=Assert.Single(svc.Guest());
+        Assert.Null(row.PlayedMs);
+        Assert.Null(row.Last);
+        var rev=PrivacyPolicy.Decode(PrivacyVault.Open(root).Policy).Revision;
+        var receipt=PublicationLedger.PathFor(root,rev);
+        File.WriteAllBytes(receipt,[1,2,3]);
+        svc=PrivacyService.Open(root);
+        Assert.Empty(svc.Guest());
+        using var owner=svc.Unlock(Password);
+        var item=Assert.Single(owner.History());
+        Assert.Equal(row,Assert.Single(svc.Guest()));
+        var grant=new PrivacyGrant(item.Session.SessionId,"Edited");
+        Assert.Null(Assert.Single(owner.Preview(false,[grant])).PlayedMs);
+        owner.Share(false,[grant]);
+        Assert.Null(Assert.Single(svc.Guest()).PlayedMs);
+        Assert.Equal(VisibleFields.Count,Assert.Single(owner.History()).Grant!.Fields);
+    }
+
+    [Fact]
+    public async Task DeleteWhilePlayingPreventsRecreationAcrossHostRestart()
+    {
+        var svc=await Create();
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,12000);
+        using (var owner=svc.Unlock(Password))
+        {
+            owner.Delete(Assert.Single(owner.Current()).Session.SessionId);
+            Assert.True(svc.AnyTimingBlock(instance));
+            Assert.Empty(owner.Current());
+            Assert.Empty(owner.History());
+        }
+        svc=PrivacyService.Open(root);
+        Observe(svc,epoch,13000);
+        Observe(svc,epoch,29000,true);
+        using var again=svc.Unlock(Password);
+        Assert.Empty(again.History());
+        var next=Guid.NewGuid();
+        Observe(svc,next,30000);
+        Observe(svc,next,47000,true);
+        Assert.Single(again.History());
+    }
+
+    [Fact]
+    public async Task SettledPublisherReceiptsCanSurviveOwnerCredentialRotation()
+    {
+        var svc=await Create();
+        using (var setup=svc.Unlock(Password))
+            setup.Save(setup.Settings with { Hidden=false,Rules=[new(root,"Limited",VisibleFields.Count)] });
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,12000,true);
+        using (var owner=svc.Unlock(Password)) Assert.Single(owner.History());
+        const string next="new owner password secure";
+        svc.Reset(Password,false,next,PrivacyVault.NewRecoveryCode());
+        using var active=svc.Unlock(next);
+        Assert.Single(active.History());
+        Assert.Equal(1,Assert.Single(svc.Guest()).Count);
+        Assert.Null(Assert.Single(svc.Guest()).PlayedMs);
+    }
+
+    [Fact]
+    public async Task ReplayingWholeOldPublicVersionCannotOverrideIndependentWatermark()
+    {
+        var svc=await Create();
+        using (var setup=svc.Unlock(Password))
+            setup.Save(setup.Settings with { Hidden=false, Rules=[new(root,"Same")] });
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,11000,true);
+        var revision=PrivacyPolicy.Decode(PrivacyVault.Open(root).Policy).Revision;
+        var db=Path.Combine(root,"public",revision.ToString("N"),"public.db");
+        var ledger=PublicationLedger.PathFor(root,revision);
+        var oldDatabase=File.ReadAllBytes(db);
+        var oldReceipts=File.ReadAllBytes(ledger);
+        epoch=Guid.NewGuid();
+        Observe(svc,epoch,12000);
+        Observe(svc,epoch,25000,true);
+        Assert.Equal(2,Assert.Single(svc.Guest()).Count);
+        File.WriteAllBytes(db,oldDatabase);
+        File.WriteAllBytes(ledger,oldReceipts);
+        svc=PrivacyService.Open(root);
+        Assert.Empty(svc.Guest());
+        using var owner=svc.Unlock(Password);
+        Assert.Equal(2,owner.History().Count);
+        Assert.Equal(2,Assert.Single(svc.Guest()).Count);
+        Assert.Equal(24000,Assert.Single(svc.Guest()).PlayedMs);
     }
 
     public void Dispose()

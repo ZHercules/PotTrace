@@ -1,0 +1,271 @@
+using Microsoft.Win32.SafeHandles;
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace PotTrace.Storage;
+
+internal enum Operation : byte
+{
+    Initialize = 1, Create, Rescue, Reset, Unlock,
+    Settings, Exclusions, SetExclusions, Resume, Delete, History, Preview, Share, Save,
+    Backup, Restore, Pending, Confirm, Sources, Rename, Merge, Detach, Primary, Details, ReadExport,
+    Publish, Quarantine
+}
+
+internal sealed record WorkerStart(string Directory, string? BindingDirectory);
+internal sealed record Migration(string Password, string Code, string[] Excluded, bool Paused);
+internal sealed record Credentials(string Old, bool Recovery, string Password, string Code);
+internal sealed record RestoreRequest(string Password, string Path, string Credential, bool Recovery);
+internal sealed record Authentication(string Password, Guid[] Live);
+internal sealed record Sharing(bool Hidden, PrivacyGrant[] Grants);
+internal sealed record RenameRequest(string Key, string? Name);
+internal sealed record MergeRequest(Guid[] Sources, Guid Primary, string Name);
+internal sealed record PrimaryRequest(string Key, Guid Source);
+
+// One private, single-client connection for each owner window or publication.
+// The command line contains only a fresh rendezvous name. Both ends check the
+// OS process handles before sending credentials or opening the installation.
+internal sealed class PrivacyWorker : IDisposable
+{
+    private const int RequestLimit = 16 * 1024 * 1024;
+    private const int ResponseLimit = 128 * 1024 * 1024;
+    private readonly NamedPipeServerStream pipe;
+    private readonly Process child;
+    private volatile bool disposed;
+    internal bool Alive
+    {
+        get
+        {
+            try { return !disposed && !child.HasExited; }
+            catch (InvalidOperationException) { return false; }
+        }
+    }
+    internal int Id => child.Id;
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
+    [DllImport("kernel32.dll")]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
+
+    private static void Verify(Process other)
+    {
+        using var self = Process.GetCurrentProcess();
+        if (other.HasExited || other.SessionId != self.SessionId ||
+            !string.Equals(other.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException();
+    }
+
+    internal PrivacyWorker(string root)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        var name = Guid.NewGuid().ToString("N");
+        pipe = new("PotTrace.Private." + name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, 65536, 65536);
+        try
+        {
+            child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                ArgumentList = { "--privacy-worker", name }
+            }) ?? throw new IOException();
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            pipe.WaitForConnectionAsync(wait.Token).GetAwaiter().GetResult();
+            if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var pid) || pid != child.Id)
+                throw new UnauthorizedAccessException();
+            Verify(child);
+            Call<bool>(Operation.Initialize, new WorkerStart(Path.GetFullPath(root), PrivacyVault.BindingDirectory.Value));
+        }
+        catch { Dispose(); throw; }
+    }
+
+    private static void Write(Stream connection, byte opcode, object payload, int limit, CancellationToken ct)
+    {
+        var data = JsonSerializer.SerializeToUtf8Bytes(payload);
+        try
+        {
+            if (data.Length > limit) throw new InvalidDataException();
+            byte[] header = [opcode,0,0,0,0];
+            BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(1), data.Length);
+            connection.WriteAsync(header.AsMemory(), ct).AsTask().GetAwaiter().GetResult();
+            connection.WriteAsync(data.AsMemory(), ct).AsTask().GetAwaiter().GetResult();
+        }
+        finally { CryptographicOperations.ZeroMemory(data); }
+    }
+
+    private static (byte Code, byte[] Data) Read(Stream connection, int limit, CancellationToken ct)
+    {
+        var header = new byte[5];
+        connection.ReadExactlyAsync(header, ct).AsTask().GetAwaiter().GetResult();
+        int length = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(1));
+        if (length <= 0 || length > limit) throw new InvalidDataException();
+        var bytes = new byte[length];
+        try { connection.ReadExactlyAsync(bytes, ct).AsTask().GetAwaiter().GetResult(); }
+        catch { CryptographicOperations.ZeroMemory(bytes); throw; }
+        return (header[0],bytes);
+    }
+
+    internal T Call<T>(Operation operation, object? value = null)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        (byte status,byte[] data) response;
+        try
+        {
+            Write(pipe, (byte)operation, value ?? true, RequestLimit, timeout.Token);
+            response = Read(pipe, ResponseLimit, timeout.Token);
+        }
+        catch { Dispose(); throw; }
+        try
+        {
+            return response.status switch
+            {
+                0 => Decode<T>(response.data),
+                1 => throw new CryptographicException(),
+                2 => throw new ArgumentException(),
+                _ => throw new InvalidOperationException("Protected operation failed.")
+            };
+        }
+        finally { CryptographicOperations.ZeroMemory(response.data); }
+    }
+
+    private static T Decode<T>(byte[] data) => JsonSerializer.Deserialize<T>(data) ?? throw new InvalidDataException();
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        pipe.Dispose();
+        if (child == null) return;
+        try { if (!child.WaitForExit(1200)) { child.Kill(); child.WaitForExit(1200); } }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        { /* The private channel has already been revoked. */ }
+        finally { child.Dispose(); }
+    }
+
+    internal static int Serve(string name)
+    {
+        if (!Guid.TryParseExact(name, "N", out _)) return 2;
+        try
+        {
+            using var pipe = new NamedPipeClientStream(".", "PotTrace.Private." + name,
+                PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            pipe.Connect(5000);
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid)) return 2;
+            using var parent = Process.GetProcessById(checked((int)pid));
+            Verify(parent);
+            var (first, start) = Read(pipe, RequestLimit, default);
+            if ((Operation)first != Operation.Initialize) return 2;
+            var init = Decode<WorkerStart>(start);
+            PrivacyVault.BindingDirectory.Value = init.BindingDirectory;
+            Write(pipe, 0, true, ResponseLimit, default);
+            using var session = new WorkerSession(init.Directory);
+            while (!parent.HasExited)
+            {
+                var (verb, data) = Read(pipe, RequestLimit, default);
+                try
+                {
+                    object result;
+                    try { result = session.Execute((Operation)verb,data); }
+                    catch (Exception e)
+                    {
+                        // No exception messages, stack traces or paths on this channel.
+                        Write(pipe, (byte)(e is CryptographicException ? 1 : e is ArgumentException ? 2 : 3),
+                            false, ResponseLimit, default);
+                        continue;
+                    }
+                    Write(pipe, 0, result, ResponseLimit, default);
+                }
+                finally { CryptographicOperations.ZeroMemory(data); }
+                if (session.Done) break;
+            }
+            return 0;
+        }
+        catch (EndOfStreamException) { return 0; }
+        catch { return 1; }
+    }
+
+    private sealed class WorkerSession(string root) : IDisposable
+    {
+        private PrivacyAccess? owner;
+        internal bool Done { get; private set; }
+
+        internal object Execute(Operation op, byte[] data)
+        {
+            if (owner == null)
+            {
+                Done = true;
+                switch (op)
+                {
+                    case Operation.Create:
+                        var setup = Decode<Migration>(data);
+                        PrivacyService.Create(root, setup.Password, setup.Code,
+                            new Database(Path.Combine(root, "pottrace.db")), setup.Excluded, setup.Paused);
+                        return true;
+                    case Operation.Reset:
+                    case Operation.Rescue:
+                        var reset = Decode<Credentials>(data);
+                        if (op == Operation.Rescue)
+                            PrivacyVault.Rescue(root,reset.Old,reset.Recovery,reset.Password,reset.Code);
+                        else PrivacyVault.Open(root).Reset(reset.Old,reset.Recovery,reset.Password,reset.Code);
+                        return true;
+                    case Operation.Publish:
+                        PublicationLedger.Publish(root, Decode<PublicationPermit>(data));
+                        return true;
+                    case Operation.Unlock:
+                        var auth = Decode<Authentication>(data);
+                        owner = PrivacyService.Open(root).UnlockLocal(auth.Password, auth.Live.ToHashSet());
+                        Done = false;
+                        return true;
+                    default: throw new UnauthorizedAccessException();
+                }
+            }
+            switch (op)
+            {
+                case Operation.Settings: return owner.Settings;
+                case Operation.Exclusions: return owner.ExcludedDirectories;
+                case Operation.SetExclusions: owner.SetExcludedDirectories(Decode<string[]>(data)); break;
+                case Operation.Resume: owner.Resume(); break;
+                case Operation.Delete: owner.Delete(Decode<Guid>(data)); break;
+                case Operation.History: return owner.History();
+                case Operation.Preview:
+                case Operation.Share:
+                    var share = Decode<Sharing>(data);
+                    if (op == Operation.Preview) return owner.Preview(share.Hidden,share.Grants);
+                    owner.Share(share.Hidden,share.Grants);
+                    break;
+                case Operation.Save: owner.Save(Decode<PrivacySettings>(data)); break;
+                case Operation.Backup: owner.Backup(Decode<string>(data)); break;
+                case Operation.Restore:
+                    var restore = Decode<RestoreRequest>(data);
+                    owner.Restore(restore.Password,restore.Path,restore.Credential,restore.Recovery);
+                    break;
+                case Operation.Pending: return owner.PendingRescue();
+                case Operation.Confirm: owner.ConfirmRescue(); break;
+                case Operation.Quarantine: owner.QuarantineRescue(); break;
+                case Operation.Sources: return owner.Sources();
+                case Operation.Rename:
+                    var rename = Decode<RenameRequest>(data);
+                    owner.Rename(rename.Key,rename.Name);
+                    break;
+                case Operation.Merge:
+                    var merge = Decode<MergeRequest>(data);
+                    return owner.Merge(merge.Sources,merge.Primary,merge.Name);
+                case Operation.Detach: return owner.Detach(Decode<Guid>(data));
+                case Operation.Primary:
+                    var primary = Decode<PrimaryRequest>(data);
+                    owner.SetPrimary(primary.Key,primary.Source);
+                    break;
+                case Operation.Details: return owner.Details(Decode<Guid>(data));
+                case Operation.ReadExport: return owner.ReadExport(Decode<ExportRead>(data));
+                default: throw new UnauthorizedAccessException();
+            }
+            Done = owner.Revoked;
+            return true;
+        }
+        public void Dispose() => owner?.Dispose();
+    }
+}

@@ -29,7 +29,7 @@ internal static class PublicHistory
             day) { Details=details };
     }
 
-    private static PrivacyMovie Combine(PrivacyMovie existing, PrivacyMovie next) =>
+    internal static PrivacyMovie Combine(PrivacyMovie existing, PrivacyMovie next) =>
         existing with {
             Count = checked(existing.Count + next.Count),
             PlayedMs = checked(existing.PlayedMs + next.PlayedMs),
@@ -44,59 +44,71 @@ internal static class PublicHistory
     internal static PrivacyMovie[] Summarize(IEnumerable<PrivacyMovie> items) =>
         items.GroupBy(x=>x.Name, StringComparer.Ordinal).Select(g=>g.Aggregate(Combine)).ToArray();
 
-    private static Database Connect(string root, PrivacyVault vault, Guid version, bool create = false)
+    internal static byte[] Key(PrivacyVault vault, Guid version) =>
+        HKDF.DeriveKey(HashAlgorithmName.SHA256, vault.PublicKeyMaterial, 32, version.ToByteArray(), "PotTrace.public.v1"u8.ToArray());
+
+    private static Database Connect(string root, byte[] key, Guid version, bool create = false)
     {
         var path = Path.Combine(root, "public", version.ToString("N"), "public.db");
         if (create) Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var key = HKDF.DeriveKey(HashAlgorithmName.SHA256, vault.PublicKeyMaterial, 32, version.ToByteArray(), "PotTrace.public.v1"u8.ToArray());
-        try { return new Database(path, key, create); }
-        finally { CryptographicOperations.ZeroMemory(key); }
+        VaultFiles.Regular(Path.Combine(root,"public"));
+        VaultFiles.Regular(Path.GetDirectoryName(path)!);
+        if (!create) VaultFiles.Regular(path);
+        return new Database(path,key,create);
     }
 
     internal static void Replace(string root, PrivacyVault vault, Guid version, PrivacyMovie[] visible)
     {
-        var db = Connect(root, vault, version, true);
+        var key = Key(vault, version);
+        var db = Connect(root, key, version, true);
+        var pointer = Guid.NewGuid();
         try
         {
             using var c = db.Open();
             using var tx = c.BeginTransaction();
             using var create = Database.Command(c, tx, """
+                CREATE TABLE CurrentCommit(Pointer TEXT PRIMARY KEY);
+                INSERT INTO CurrentCommit VALUES($pointer);
                 CREATE TABLE Visible(Id TEXT PRIMARY KEY,Name TEXT NOT NULL UNIQUE,
                     Total INTEGER,Played INTEGER,LastDay TEXT,Details TEXT);
-                """);
+                """, ("$pointer",pointer.ToString()));
             create.ExecuteNonQuery();
             foreach (var row in visible) Write(c, tx, row);
             tx.Commit();
+            PublicationLedger.Initialize(root,key,version,pointer,visible);
         }
-        finally { db.Revoke(); }
+        finally { db.Revoke(); CryptographicOperations.ZeroMemory(key); }
     }
 
-    internal static PrivacyMovie[] Read(string root, PrivacyVault vault, Guid version)
+    internal static (Guid Pointer, PrivacyMovie[] Rows) Read(string root, byte[] key, Guid version)
     {
-        var db = Connect(root, vault, version);
+        var db = Connect(root, key, version);
         try
         {
             using var c = db.Open();
-            using var cmd = Database.Command(c, null, "SELECT Id,Name,Total,Played,LastDay,Details FROM Visible ORDER BY Name");
+            using var tx=c.BeginTransaction(deferred:true);
+            using var pointer=Database.Command(c,tx,"SELECT Pointer FROM CurrentCommit");
+            var id=Guid.Parse((string)pointer.ExecuteScalar()!);
+            using var cmd = Database.Command(c, tx, "SELECT Id,Name,Total,Played,LastDay,Details FROM Visible ORDER BY Name");
             using var reader = cmd.ExecuteReader();
             var rows = new List<PrivacyMovie>();
             while (reader.Read()) rows.Add(Row(reader));
-            return rows.ToArray();
+            return (id,rows.ToArray());
         }
         finally { db.Revoke(); }
     }
 
     // Run only after the encrypted final observation has been acknowledged.
-    internal static void Publish(string root, PrivacyVault vault, Guid version, PrivacyMovie projection)
+    internal static void Publish(string root, byte[] key, Guid version, PrivacyMovie projection, Guid before, Guid after)
     {
-        var db = Connect(root, vault, version);
+        var db = Connect(root, key, version);
         try
         {
             using var c = db.Open();
             using var tx = c.BeginTransaction();
-            using (var cmd = Database.Command(c, tx, "SELECT Id,Name,Total,Played,LastDay,Details FROM Visible WHERE Name=$n", ("$n",projection.Name)))
-            using (var reader = cmd.ExecuteReader())
-                if (reader.Read()) projection = Combine(Row(reader), projection);
+            using var move = Database.Command(c,tx,"UPDATE CurrentCommit SET Pointer=$next WHERE Pointer=$old",
+                ("$next",after.ToString()),("$old",before.ToString()));
+            if (move.ExecuteNonQuery()!=1) throw new CryptographicException();
             Write(c, tx, projection);
             tx.Commit();
         }
@@ -108,7 +120,10 @@ internal static class PublicHistory
         var dir = Path.Combine(root, "public", version.ToString("N"));
         try
         {
+            File.Delete(PublicationLedger.PathFor(root,version));
             if (!Directory.Exists(dir)) return;
+            VaultFiles.Regular(Path.Combine(root,"public"));
+            VaultFiles.Regular(dir);
             foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
                 File.Delete(Path.Combine(dir, "public.db" + suffix));
             Directory.Delete(dir);

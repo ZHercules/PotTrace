@@ -60,6 +60,8 @@ struct State : Transport {
  // Binding IDs rotate on a pause. Keep only the random open token and the
  // callback / filter generations so resuming cannot bypass a per-open stop.
  uint64_t lastOpening=0;LONG lastGeneration=0;std::string openId;
+ std::atomic<uint64_t> withdrawnOpening=0;
+ std::string withdrawnEpoch;
  bool openingLocked=false;
  PlaybackWarmup warmup;
  std::atomic<uint64_t> firstCallback{0},firstReady{0},firstMatched{0};
@@ -92,6 +94,22 @@ void updateCapture(State& s){
  c.pending.clear();c.approved.clear();c.resolved=!s.rules->needsLocalDecision();
  c.display(s.surface.view,*s.rules);
 }
+void withdrawCapture(State& s){
+ if(!stopped(s.stopSignal)||s.signalEpoch.empty()||s.signalEpoch==s.withdrawnEpoch)return;
+ s.withdrawnEpoch=s.signalEpoch;
+ s.withdrawnOpening=s.lastOpening;
+ {
+  std::lock_guard lock(s.current.gate);
+  auto& c=s.current;
+  if(c.open && (!s.graphMode||c.generation==s.lastGeneration)){
+   c.restrictions.block=true;
+   c.pending.clear();c.approved.clear();
+  }
+ }
+ forgetCapture(s);
+ std::lock_guard lock(s.outGate);
+ pruneStopped(s);
+}
 bool currentCallback(State& s,std::string_view kind,std::string_view path,RuleSnapshot rules){
  auto& c=s.current;
  std::lock_guard lock(c.gate);
@@ -109,6 +127,7 @@ bool currentCallback(State& s,std::string_view kind,std::string_view path,RuleSn
  if(kind=="Start"||kind=="Time"||kind=="Pause"||kind=="Resume")c.started=true;
  if(kind=="Pause")c.paused=true;
  if(kind=="Resume")c.paused=false;
+ if(c.restrictions.block && !rules->needsEffectDecision()){c.display(s.surface.view,*rules);return false;}
  if(!rules->needsLocalDecision())c.resolved=true;
  if(c.resolved&&!c.approved.empty()&&path!=c.approved){
   c.approved.clear();c.resolved=c.studioReady=false;
@@ -247,6 +266,7 @@ void graphTransitions(State& s,const std::vector<GraphTransition>& transitions,c
  }
 }
 void graphCallback(State& s,const GraphFact& fact,const std::string& stamp){
+ if(fact.opening && fact.opening==s.withdrawnOpening)return;
  for(const auto& confirmed:s.warmup.accept(fact))
   graphTransitions(s,s.timeline.apply(confirmed),stamp,fact.at);
 }
@@ -259,7 +279,7 @@ void drainGraphRetirements(State& s){
 }
 void observe(State* p){auto& s=*p;EnumWindows(findWindow,reinterpret_cast<LPARAM>(&s.hwnd));emit(s,"InstanceStarted",GetTickCount64(),utc());ULONGLONG next=0;bool wasSuppressed=false;
  while(!s.stop){
-  updateCapture(s);resolveCurrent(s);
+  updateCapture(s);withdrawCapture(s);resolveCurrent(s);
   std::deque<Raw> batch;bool gap=false;{std::lock_guard lock(s.rawGate);batch.swap(s.raw);s.rawBytes=0;gap=s.rawGap;s.rawGap=false;}
   if(gap)emit(s,"Gap",GetTickCount64(),utc(),true);
   for(const auto& raw:batch)if(raw.rules==s.rules)callback(s,raw);
@@ -363,6 +383,9 @@ extern "C" __declspec(dllexport) void PotTrace_ConfirmationTiming(uint64_t* valu
  values[0]=p->firstCallback.load();values[1]=p->firstReady.load();values[2]=p->firstMatched.load();
 }
 extern "C" __declspec(dllexport) uint32_t PotTrace_CollectorState(){auto p=state;return !p?0:(p->graphMode?1u:0u)|(p->pluginDisabled?2u:0u)|(p->suppressed?4u:0u)|(p->stop?8u:0u)|(p->scriptKnown?16u:0u)|(p->published.load()->capture()?0u:32u);}
+extern "C" __declspec(dllexport) int32_t PotTrace_OpeningWithdrawn(uint64_t opening){
+ auto p=state;return p && opening && p->withdrawnOpening==opening ? 1 : 0;
+}
 extern "C" __declspec(dllexport) void PotTrace_EnableItemConfirmation(int enabled){
  auto p=state;if(p&&p->confirmCallbackPath)p->item.enable(enabled&&p->published.load()->capture()&&!p->pluginDisabled&&!p->suppressed&&!p->stop);
 }
@@ -392,6 +415,7 @@ extern "C" __declspec(dllexport) int32_t PotTrace_Graph(const PotTraceGraphPacke
  if((packet->rateFlags&16)&&(!corroborate||packet->kind!=1||packet->state!=2))return -1;
  auto now=GetTickCount64();if(packet->at>now||packet->begin>packet->at)return -1;
  auto permit=p->published.load();
+ if(packet->opening && packet->opening==p->withdrawnOpening)return 2;
  if(!permit->capture()||packet->captureRevision!=permit->revision()||packet->begin<p->policySince.load())return 2;
  if(packet->kind!=3&&(p->pluginDisabled||p->suppressed))return 2;
  try{

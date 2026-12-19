@@ -40,6 +40,7 @@ function Set-MpvFile([string]$Target,[string]$Source,[string]$Before,[string]$Af
 function Invoke-MpvRepair([string]$Player,$Result,[string]$AssetDirectory,[switch]$Undo){
     $ErrorActionPreference='Stop'
     $bundle=Read-MpvBundle
+    Assert-HistoryCompatibility "$Player\Data" "$PSScriptRoot\payload\app"
     $now=Get-MpvCompatibility $Player $bundle $AssetDirectory -ExpectInstalled
     $bundle=Select-MpvBundle $bundle (Read-MpvState $Player).Components
     if($now.Token -ne $Result.Token -or ($Undo -and !$now.CanUndo) -or (!$Undo -and !$now.CanFix)){

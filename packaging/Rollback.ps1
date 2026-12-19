@@ -17,6 +17,7 @@ $prior=Get-Content -LiteralPath "$folder\pottrace-install.json" -Raw -Encoding U
 if(!$prior.Collector -or $prior.InstallRoot -ne $root -or $prior.DataRoot -ne $state.DataRoot -or
    [bool]$prior.RegistryBackend -ne [bool]$state.RegistryBackend -or ($prior.Player -and $prior.Player -ne $player)){throw (Get-SetupText '历史版本配置不匹配。')}
 Assert-OwnedApps $prior $root
+Assert-HistoryCompatibility $state.DataRoot $prior.ActiveDirectory
 $owned=@{}
 foreach($file in $state.AppFiles){$owned[$file]=$true}
 foreach($file in $prior.AppFiles){

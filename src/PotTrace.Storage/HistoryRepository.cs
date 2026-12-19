@@ -11,6 +11,7 @@ public sealed class HistoryRepository(Database database)
     internal static string Where(HistoryFilter filter)
     {
         var predicates=new List<string>{"s.Valid=1"};
+        if(filter.SelectionJson!=null)predicates.Add("s.Id IN (SELECT value FROM json_each($selection))");
         if(filter.OpenedFrom is not null)predicates.Add("s.OpenedDate >= $from");
         if(filter.OpenedTo is not null)predicates.Add("s.OpenedDate <= $to");
         if(filter.MovieKey is not null)predicates.Add("sg.GroupId=$movie");
@@ -21,6 +22,7 @@ public sealed class HistoryRepository(Database database)
     }
     internal static void Filter(SqliteCommand command,HistoryFilter filter)
     {
+        if(filter.SelectionJson!=null)command.Parameters.AddWithValue("$selection",filter.SelectionJson);
         command.Parameters.AddWithValue("$from",(object?)filter.OpenedFrom?.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)??DBNull.Value);
         command.Parameters.AddWithValue("$to",(object?)filter.OpenedTo?.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)??DBNull.Value);
         command.Parameters.AddWithValue("$search",(object?)filter.Search??DBNull.Value);
@@ -85,16 +87,60 @@ public sealed class HistoryRepository(Database database)
     }
     internal static async Task<IReadOnlyList<LibrarySource>> ReadSourcesAsync(SqliteConnection c,SqliteTransaction? tx,HistoryFilter filter,CancellationToken ct)
     {
-        using var cmd=Database.Command(c,tx,$"""
+        using var cmd=Database.Command(c,tx,SourceQuery(filter));
+        Filter(cmd,filter);
+        using var r=await cmd.ExecuteReaderAsync(ct);var result=new List<LibrarySource>();
+        while(await r.ReadAsync(ct))result.Add(Source(r));
+        return result;
+    }
+    private static string SourceQuery(HistoryFilter filter) => $"""
             SELECT sg.SourceId,src.Path,sg.GroupId,m.DisplayName,count(*),sum(s.PlayedMs),sg.SourceId=m.PrimaryId,sg.Fingerprint
             FROM Session s {Membership} JOIN MediaSource src ON src.Id=sg.SourceId WHERE {Where(filter)}
             GROUP BY sg.SourceId ORDER BY sg.GroupId,sg.SourceId=m.PrimaryId DESC,src.Path,sg.SourceId
-            """);
-        Filter(cmd,filter);
-        using var r=await cmd.ExecuteReaderAsync(ct);var result=new List<LibrarySource>();
-        while(await r.ReadAsync(ct))result.Add(new(Guid.Parse(r.GetString(0)),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt64(4),
-            r.GetInt64(5),r.GetBoolean(6),r.IsDBNull(7)?null:r.GetString(7)));
-        return result;
+            """;
+    private static LibrarySource Source(SqliteDataReader r) =>
+        new(Guid.Parse(r.GetString(0)),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt64(4),
+            r.GetInt64(5),r.GetBoolean(6),r.IsDBNull(7)?null:r.GetString(7));
+
+    // The iterator owns a single WAL snapshot until the final batch or cancellation.
+    internal IEnumerable<ExportBatch> ExportBatches(Guid[] selected, bool csv)
+    {
+        var filter = new HistoryFilter { SelectionJson = JsonSerializer.Serialize(selected) };
+        using var connection = database.Open();
+        using var tx = connection.BeginTransaction(deferred: true);
+        string membership = $"{Membership} WHERE {Where(filter)}";
+        IEnumerable<T> Read<T>(string sql, Func<SqliteDataReader, T> parse)
+        {
+            using var command = Database.Command(connection, tx, sql);
+            Filter(command, filter);
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) yield return parse(reader);
+        }
+        IEnumerable<T[]> Batches<T>(string query, string order) =>
+            Read($"{query} {membership} ORDER BY {order}",
+                r => JsonSerializer.Deserialize<T>(r.GetString(0)) ?? throw new InvalidDataException()).Chunk(256);
+
+        var details = csv ? "0" : """
+            count(DISTINCT s.SourceId) +
+            coalesce(sum((SELECT count(*) FROM Segment WHERE SessionId=s.Id)
+                       + (SELECT count(*) FROM TimelineEvent WHERE SessionId=s.Id)), 0)
+            """;
+        var counts = Read($"SELECT count(*), {details} FROM Session s {membership}",
+            r => (Sessions: r.GetInt64(0), Details: r.GetInt64(1))).Single();
+        if (counts.Sessions != selected.Length) throw new InvalidOperationException("Selection changed");
+        long total = counts.Sessions + counts.Details;
+        foreach (var rows in Read(SourceQuery(filter), Source).Chunk(256))
+            yield return new(total, new(rows, [], [], []));
+        foreach (var rows in Batches<SessionRecord>(Sessions, "s.StartedUtc DESC,s.Id"))
+            yield return new(total, new([], rows, [], []));
+        if (!csv)
+        {
+            foreach (var rows in Batches<SegmentRecord>(Segments, "s.StartedUtc,g.StartMs,g.Id"))
+                yield return new(total, new([], [], rows, []));
+            foreach (var rows in Batches<TimelineEventRecord>(Timeline, "s.StartedUtc,e.Sequence"))
+                yield return new(total, new([], [], [], rows));
+        }
+        tx.Commit();
     }
     private const string Sessions="SELECT s.Payload FROM Session s";
     private const string Segments="SELECT g.Payload FROM Segment g JOIN Session s ON s.Id=g.SessionId";

@@ -3,6 +3,7 @@
 #include "PipeTransport.h"
 #include "Samples.h"
 #include "Surface.h"
+#include "TemporaryTiming.h"
 #include "../PotTrace.Collector/include/CollectorConfig.h"
 #include <filesystem>
 #include <fstream>
@@ -65,6 +66,8 @@ class Playback {
     long long next=0, nextPolicy=0;
     bool loaded=false, anchored=false, capturing=false;
     bool blocked=false,original=false,lockSent=false;
+    bool decided=false,withdrawn=false,signalFailed=false;
+    TemporaryTiming timing;
     std::string openId;
     void setSurface(bool paused) {
         if (!surface) return;
@@ -76,11 +79,23 @@ class Playback {
         sampler=Sampler{};
         wire.path.clear(); wire.epoch.clear(); wire.playState="Unknown";
         wire.durationKnown=wire.positionKnown=seeking=false;
+        wire.duration=wire.pos=0; wire.rate=1;
     }
     void checkPolicy(long long at) {
         if (at<nextPolicy && !wire.suppressed) return;
         nextPolicy=at+50;
+        auto old=wire.rules;
         auto changed=refreshPolicy(wire);
+        if(changed){
+            timing.reset();
+            decided=decided && wire.rules->sameDirectories(*old);
+        }
+        if(!withdrawn && !openId.empty() && wire.signalEpoch==openId && stopped(wire.stopSignal)){
+            withdrawn=true;
+            forget();
+            std::lock_guard lock(wire.outGate);
+            pruneStopped(wire);
+        }
         bool enabled=!wire.suppressed && wire.rules->capture();
         if (!changed && enabled==capturing) return;
         capturing=enabled;
@@ -102,8 +117,10 @@ class Playback {
         emit(wire,std::string(s.kind),s.at,utc(),s.gap,privacyLock);
     }
     void close(bool eof=false) {
+        timing.reset();
         loaded=anchored=false;
         openId.clear();
+        decided=withdrawn=signalFailed=false;
         blocked=original=lockSent=false;
         setSurface(false);
         if (auto end=sampler.close(now(),eof)) {
@@ -126,7 +143,7 @@ class Playback {
         // Statistics and Studio have separate permissions. Keep the current
         // Studio token on a privacy toggle, including when recording is off.
         const bool paused=flag(h,"pause");
-        if (!capturing && !wire.rules->needsLocalDecision()) { setSurface(paused); return; }
+        if ((!capturing || withdrawn) && !wire.rules->needsEffectDecision()) { setSurface(paused); return; }
         const auto unknown=[&]{
             if (wire.rules->hasDirectories()) {
                 blocked=original=true;
@@ -144,12 +161,13 @@ class Playback {
             file.native().find(L':',2)!=std::wstring::npos) { unknown();return; }
         auto candidate=utf8(file.native());
         auto decision=wire.rules->decide(candidate);
+        decided=true;
         blocked|=decision.block;
         original|=decision.original;
         setSurface(paused);
         const bool notify=decision.lock && !lockSent;
         lockSent|=notify;
-        if (!capturing || blocked) {
+        if (!capturing || blocked || withdrawn) {
             if (notify) emit(wire,"InstanceStarted",now(),utc(),false,true);
             return;
         }
@@ -168,6 +186,7 @@ class Playback {
     }
     void restarted() {
         anchored=loaded;
+        if(wire.epoch.empty())seeking=false;
         if (wire.epoch.empty() || wire.positionKnown) { next=0; return; }
         const auto at=now();
         auto anchor=sampler.open(at,ms(number(h,"time-pos",0)),number(h,"speed",1),flag(h,"pause"));
@@ -182,12 +201,34 @@ class Playback {
         if (!loaded || (!surface && wire.epoch.empty())) return;
         const auto paused=flag(h,"pause");
         setSurface(paused);
-        if (!wire.positionKnown) return;
+        if (wire.epoch.empty() || !wire.positionKnown) return;
         const auto pos=number(h,"time-pos",-1);
         if (pos<0 || flag(h,"seeking")) return;
         const auto rate=number(h,"speed",1);
         if (auto s=sampler.tick(at,ms(pos),rate,paused,flag(h,"paused-for-cache"),seeking)) push(*s);
         seeking=false;
+    }
+    void temporary(){
+        const bool permitted=loaded && anchored && !blocked && !signalFailed &&
+            !wire.stop && !wire.suppressed && wire.rules->permitsTiming(withdrawn) &&
+            (!wire.rules->hasDirectories() || decided);
+        if(!permitted){timing.reset();return;}
+        timing.poll(wide(wire.instance),wire.connection.load(),[&]{
+            // Do not infer playback from position, rate or the Studio surface.
+            // An unsupported flag makes the remainder of this open ineligible.
+            int paused=0,buffering=0,jumping=0,idle=0,ended=0;
+            if(mpv_get_property(h,"pause",MPV_FORMAT_FLAG,&paused)<0 ||
+               mpv_get_property(h,"paused-for-cache",MPV_FORMAT_FLAG,&buffering)<0 ||
+               mpv_get_property(h,"seeking",MPV_FORMAT_FLAG,&jumping)<0 ||
+               mpv_get_property(h,"core-idle",MPV_FORMAT_FLAG,&idle)<0 ||
+               mpv_get_property(h,"eof-reached",MPV_FORMAT_FLAG,&ended)<0 || ended){
+                signalFailed=true;
+                return TemporaryTiming::Unavailable;
+            }
+            if(buffering || jumping || seeking)return TemporaryTiming::Waiting;
+            if(paused)return TemporaryTiming::Paused;
+            return idle ? TemporaryTiming::Waiting : TemporaryTiming::Playing;
+        });
     }
 public:
     Playback(mpv_handle* handle,Transport& sender,Surface* view,const fs::path& root)
@@ -232,6 +273,7 @@ public:
             }
             auto at=now();
             if (at>=next) sample(at);
+            temporary();
             if (surface && InterlockedExchange(&surface->redraw,0) && surface->current<0) {
                 // A transparent OSD change requests a new Present without
                 // seeking, unpausing, or replacing another script's overlay.

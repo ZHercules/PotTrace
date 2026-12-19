@@ -86,6 +86,13 @@ int main(){int failures=0;
   check(s.rules->trusted()&&!s.rules->capture()&&s.rules->original,"combined stop/original grant invalid");
   f.update(6);f.protect(6,{{67,f.hidden},{16,f.allowed.parent_path()}});refreshPolicy(s);
   check(s.rules->decide(utf8(f.allowed.native())).block,"child exception bypassed legacy exclusion");
+  f.update(7,true);f.protect(7,{{161,{}}});refreshPolicy(s);
+  check(!s.rules->capture()&&s.rules->original&&s.rules->permitsTiming(false),"manual no-record grant rejected");
+  std::ofstream(f.policy)<<"{\"Enabled\":false,\"RecordingPaused\":true,\"Revision\":7}";
+  refreshPolicy(s);
+  check(!s.rules->permitsTiming(false)&&!s.rules->permitsTiming(true),"disabled statistics allowed a timer");
+  f.update(8,true);f.protect(8,{{128,{}}});refreshPolicy(s);
+  check(!s.rules->permitsTiming(true),"owner stop overrode a guest pause");
  });
  test("Per-open withdrawal drops queued events and expires on a real open",[]{
   privacy_fixture::Fixture f; State s;s.policyFile=f.policy;f.protect(1,{});refreshPolicy(s);
@@ -100,6 +107,23 @@ int main(){int failures=0;
   emit(s,"Snapshot",3,utc());check(s.outgoing.empty(),"policy change resumed a stopped film");
   s.epoch=guid();s.path=utf8(f.ordinary.native());emit(s,"MediaOpened",4,utc());
   check(s.outgoing.size()==1,"reopening a movie did not reset the stop signal");
+ });
+ test("Withdrawn graph workers lose permission before querying a renderer",[]{
+  privacy_fixture::Fixture f;f.protect(1,{});
+  State s;s.policyFile=f.policy;s.graphMode=true;updateCapture(s);
+  struct Restore {State* previous=state;~Restore(){state=previous;}} restore;
+  state=&s;
+  GraphFact fact;fact.binding=1;fact.opening=92;fact.qualified=true;
+  fact.begin=fact.at=GetTickCount64();fact.state=GraphState::Playing;fact.path=utf8(f.ordinary.native());
+  graphCallback(s,fact,utc());
+  check(s.stopSignal && SetEvent(s.stopSignal.get()),"no stop signal");
+  withdrawCapture(s);
+  check(s.path.empty()&&s.outgoing.empty()&&PotTrace_OpeningWithdrawn(92),"worker retained a stopped movie");
+  check(!PotTrace_OpeningWithdrawn(93),"different worker stopped");
+  graphCallback(s,fact,utc());
+  check(s.path.empty()&&s.outgoing.empty(),"late graph callback reacquired media");
+  fact.opening=93;fact.binding=2;graphCallback(s,fact,utc());
+  check(!s.path.empty()&&!s.outgoing.empty(),"fresh open did not resume");
  });
  test("Directory decisions precede graph queue and never expose the lock target",[]{
   privacy_fixture::Fixture f;f.protect(1,{{11,f.hidden}});
