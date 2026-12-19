@@ -15,7 +15,7 @@ button:focus-visible{outline:3px solid #298dbf;outline-offset:2px}button:hover{b
 button[aria-pressed="true"]{border-color:#266586;background:#266586;color:white}
 main{display:grid;grid-template-columns:212px minmax(0,1fr);min-height:calc(100vh - 69px)}
 nav{background:#fafbfd;flex-direction:column;align-items:stretch;gap:3px;padding:18px 11px 30px;border-right:1px solid #d9e0e8}
-nav button{background:none;text-align:left;border:0;display:flex;gap:11px;padding:8px 12px}
+nav button{background:none;text-align:left;border:0;display:flex;gap:11px;padding:6px 12px}
 nav button span{font-size:12px;line-height:22px;font-variant-numeric:tabular-nums;color:#647686}
 nav button[aria-current=true]{color:#164f72;background:#dceaf6;font-weight:600}nav button[aria-current=true] span{color:#164f72}
 article{min-width:0;padding:18px 26px 24px;align-self:start}section{justify-content:center;align-items:flex-start;gap:20px}
@@ -38,6 +38,8 @@ dialog::backdrop{background:#111c2bee}dialog img{cursor:zoom-out;max-height:96vh
 <strong>PotTrace</strong><b>隐私界面设计</b><span>静态示意图　·　模拟数据</span>
 <div class="actions">
 <button id="single" aria-pressed="true">逐页查看</button>
+<button id="flow" aria-pressed="false">点击管理记录</button>
+<button id="access" aria-pressed="false">两种入口</button>
 <button id="roles" aria-pressed="false">访客与本人</button>
 <button id="drafts" aria-pressed="false">保存前后</button>
 <button id="timing" aria-pressed="false">记录与临时计时</button>
@@ -51,19 +53,34 @@ dialog::backdrop{background:#111c2bee}dialog img{cursor:zoom-out;max-height:96vh
 <script>
 const items = [
   [
+    "18-paths.png",
+    "两种入口",
+    "访客操作与本人验证分开。图中的操作说明只出现在设计图册里，实际统计窗口不显示这些提示。"
+  ],
+  [
     "01-guest.png",
     "日常统计",
     "访客看到的就是普通列表。《海岸线》只有获准展示的 2 次、36 分钟，没有隐藏数量或来源提示。"
   ],
   [
     "02-settings.png",
-    "设置入口",
-    "沿用原来的设置入口。「管理记录」是普通安装和已保护安装共有的操作。"
+    "普通设置",
+    "点击「管理记录…」只打开查找、排序和列表显示工具。该按钮没有任何验证功能。"
+  ],
+  [
+    "16-manage.png",
+    "管理记录",
+    "访客点击后看到正常的记录管理页。搜索、排序、显示列和行距只对当前窗口生效。"
+  ],
+  [
+    "17-empty-manager.png",
+    "管理记录 · 空列表",
+    "没有记录时仍能调整列表样式。与正常空历史使用同一套文案，不提示是否存在其他记录。"
   ],
   [
     "03-unlock.png",
     "本人验证",
-    "主动进入时才验证。窗口内可用 Ctrl + Shift + U 直接到这里。此处为示意图，请勿输入真实密码。"
+    "从统计主窗口按 Ctrl + Shift + U，或长按左上角 PotTrace 字样 1.5 秒后松开。此图仅为示意，不接受真实密码。"
   ],
   [
     "04-owner.png",
@@ -112,8 +129,8 @@ const items = [
   ],
   [
     "13-security.png",
-    "密码与上锁",
-    "闲置 5 分钟自动上锁。建议使用窗口内快捷键，避免占用播放器已有的全局组合。"
+    "本人入口与上锁",
+    "本人可以停用鼠标长按入口。Ctrl + Shift + U 只打开验证页，Ctrl + Shift + L 用于立即上锁。"
   ],
   [
     "14-recovery.png",
@@ -126,12 +143,12 @@ const items = [
     "全部隐藏与没有可显示的历史共用普通空状态。没有开锁提示、隐藏数量或虚构观看记录。"
   ]
 ]
-const controls=['single','roles','drafts','timing']
-const comparisons={roles:[0,3],drafts:[6,7],timing:[8,9]}
+const controls=['single','flow','access','roles','drafts','timing']
+const comparisons={flow:[2,3],access:[3,5],roles:[1,6],drafts:[9,10],timing:[11,12]}
 const q=s=>document.querySelector(s)
 const d=q('dialog')
 let page=0, mode='single'
-const number=n=>String(n+1).padStart(2,'0')
+const number=n=>items[n][0].slice(0,2)
 items.forEach((item,i)=>{
   const btn=document.createElement('button')
   btn.innerHTML='<span>'+number(i)+'</span>'+item[1]
@@ -156,12 +173,12 @@ function show(i,view='single'){
     q('section').append(fig)
   })
   const multi=view!=='single'
-  q('#index').textContent=multi?controls.indexOf(view)+' / 3':number(page)+' / '+items.length
+  q('#index').textContent=multi?controls.indexOf(view)+' / '+(controls.length-1):(page+1)+' / '+items.length
   q('#prev').textContent=multi?'←　上一组':'←　上一张'
   q('#next').textContent=multi?'下一组　→':'下一张　→'
   if(!multi&&innerWidth<=980)q('nav').children[page].scrollIntoView({inline:'nearest',block:'nearest'})
 }
-function step(n){if(mode==='single')return show(page+n);const k=controls[(controls.indexOf(mode)+n+2)%3+1];show(comparisons[k][0],k)}
+function step(n){if(mode==='single')return show(page+n);const count=controls.length-1;const k=controls[(controls.indexOf(mode)-1+n+count)%count+1];show(comparisons[k][0],k)}
 controls.forEach(id=>q('#'+id).onclick=()=>show(id==='single'?page:comparisons[id][0],id))
 q('#prev').onclick=()=>step(-1)
 q('#next').onclick=()=>step(1)
