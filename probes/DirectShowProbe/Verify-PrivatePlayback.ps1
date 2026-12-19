@@ -7,7 +7,7 @@ param(
     [switch]$MatchRegisteredPlayer,
     [ValidateRange(0,10000)][int]$DelayConfirmationMs=0,
     [ValidateSet('Together','SkipFirst','BatchSecond')][string]$ConfirmationDelivery='Together',
-    [ValidateSet('locked','approve','disabled','folder','deny','outside','mixed','resume','soak','beauty','original','originalFolder','cycles','delayed','timeout')]
+    [ValidateSet('locked','approve','disabled','folder','deny','outside','mixed','resume','soak','beauty','original','originalFolder','cycles','delayed','timeout','conceal','concealEarly','concealPaused','concealDual')]
     [string[]]$Scenario=@('locked','approve','disabled','folder','deny','outside')
 )
 $ErrorActionPreference='Stop'
@@ -59,6 +59,11 @@ try {
     $component=if($studio){'Beauty'}else{'Core'}
     & "$bundle\Install.ps1" -PotPlayerPath $player -InstallRoot "$case\Programs" -DataRoot $data -Components $component -ConfigureEnvironment
     $bridge="$player\Extension\Playback\Statistics\pottrace-bridge.ini"
+    if ($Scenario -like 'conceal*') {
+        $config = Join-Path (Split-Path $bridge) 'pottrace-collector.ini'
+        $trace = if ($Scenario -contains 'concealDual') { 'PerProcess' } else { '1' }
+        [IO.File]::AppendAllText($config, "`r`nDiagnostics=$trace`r`n", [Text.Encoding]::Unicode)
+    }
     if($DelayConfirmationMs -or $ConfirmationDelivery -ne 'Together'){
         # In this disposable copy only, deliver the opening burst on a real
         # Time callback. Leave DirectShow, player clocks and positions intact.
@@ -109,6 +114,10 @@ void PlaybackResume(const string &in path) { if (!pendingOpen) Send("Resume",pat
     if($LASTEXITCODE){throw 'Install imageio-ffmpeg for the synthetic clip'}
     & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'color=c=blue:s=320x180:r=30:d=15' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\a.mp4"
     if($LASTEXITCODE){throw 'Clip generation failed'}
+    if ($Scenario -contains 'concealDual') {
+        & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'color=c=blue:s=320x180:r=30:d=24' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\dual.mp4"
+        if($LASTEXITCODE){throw 'Dual player clip generation failed'}
+    }
     if ($studio) {
         & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'color=c=0x996655:s=640x360:r=30:d=15' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\studio.mp4"
         if($LASTEXITCODE){throw 'Studio clip generation failed'}

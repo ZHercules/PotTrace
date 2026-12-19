@@ -25,6 +25,7 @@ public sealed partial class PrivacyService
     public bool Concealed => ConcealPending || concealing || vault?.Concealed == true;
     public event Action? Locked;
     public event Action? GuestChanged;
+    public event Action<long>? ConcealRequested;
 
     private PrivacyService(string directory, PrivacyVault? vault)
     {
@@ -115,15 +116,22 @@ public sealed partial class PrivacyService
     // A busy reader, a file picker or a delayed dispatcher cannot postpone it.
     public Task ConcealAsync()
     {
+        long revision;
+        Task completion;
         lock (concealGate)
         {
             if (concealTask is { IsCompleted: false }) return concealTask;
             ConcealPending = true;
             concealing = true;
             Interlocked.Increment(ref lockVersion);
+            revision = Interlocked.Read(ref captureRevision);
             CancelBackup();
-            return concealTask = Task.Run(CompleteConcealment);
+            completion = concealTask = Task.Run(CompleteConcealment);
         }
+        // Wake the players without waiting for the archive or the policy
+        // writer. The durable stop is independent of this optional signal.
+        if (revision > 0) ConcealRequested?.Invoke(revision);
+        return completion;
     }
 
     private void CompleteConcealment()

@@ -1,4 +1,4 @@
-"""Drive only a disposable PotPlayer process. No global hotkeys or /current."""
+"""Drive a disposable player. Only explicit conceal scenarios send a keyboard chord."""
 import os
 from pathlib import Path
 import subprocess
@@ -120,15 +120,8 @@ def studio_frame(proc, handle, plugin, modules, query, original):
     time.sleep((15000 - paused_at) / 1000 + .7)
 
 
-def check_mixed(base, plugin, proc, media, startup, env):
-    """Run a denied copy alongside an allowed movie. Read only this fixture's guest footer."""
+def fixture_host(base, plugin):
     import json
-    from pywinauto import Application
-
-    guard(proc.pid)
-    blocked = (base / "私密 目录" / media.name).resolve(strict=True)
-    if not blocked.is_relative_to(base):
-        raise RuntimeError("Unexpected second clip")
     record = json.loads((plugin / "pottrace-install.json").read_text("utf-8-sig"))
     exe = (Path(record["ActiveDirectory"]) / "PotTrace.exe").resolve(strict=True)
     if not exe.is_relative_to(base / "Programs"):
@@ -139,10 +132,21 @@ def check_mixed(base, plugin, proc, media, startup, env):
     channel = args[args.index("--channel") + 1]
     if not channel.startswith("test") or Path(args[args.index("--data-dir") + 1]).resolve() != base / "data":
         raise RuntimeError("Unexpected fixture channel or history directory")
+    return host, [exe, "--channel", channel, "--data-dir", base / "data", "--collector"]
+
+
+def check_mixed(base, plugin, proc, media, startup, env):
+    """Run a denied copy alongside an allowed movie. Read only this fixture's guest footer."""
+    from pywinauto import Application
+
+    guard(proc.pid)
+    blocked = (base / "私密 目录" / media.name).resolve(strict=True)
+    if not blocked.is_relative_to(base):
+        raise RuntimeError("Unexpected second clip")
+    host, show = fixture_host(base, plugin)
     other = subprocess.Popen([proc.args[0], blocked, "/new", "/seek=0"], cwd=base / "player", env=env, startupinfo=startup)
     try:
-        subprocess.run([exe, "--channel", channel, "--data-dir", base / "data", "--collector"],
-                       env=env, startupinfo=startup, check=True, timeout=8)
+        subprocess.run(show, env=env, startupinfo=startup, check=True, timeout=8)
         app = Application(backend="uia").connect(process=host.pid)
         deadline = time.monotonic() + 9
         while time.monotonic() < deadline and other.poll() is None and proc.poll() is None:
@@ -161,6 +165,150 @@ def check_mixed(base, plugin, proc, media, startup, env):
             if window["title"].startswith("PotTrace · "):
                 u.PostMessageW(window["hwnd"], 16, 0, 0)
         if other.poll() is None:
+            for window in windows(other.pid):
+                if window["cls"] == "PotPlayer64":
+                    u.PostMessageW(window["hwnd"], 16, 0, 0)
+            try:
+                other.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                other.terminate()
+                other.wait(timeout=5)
+                raise
+
+
+def check_conceal(base, plugin, proc, mode, query, startup, env):
+    import ctypes as c
+    from ctypes import wintypes as w
+    import json
+    import hashlib
+
+    class Keyboard(c.Structure):
+        _fields_ = [("vk", w.WORD), ("scan", w.WORD), ("flags", w.DWORD),
+                    ("time", w.DWORD), ("extra", c.c_size_t)]
+
+    class Input(c.Structure):
+        _fields_ = [("kind", w.DWORD), ("key", Keyboard), ("padding", c.c_ubyte * 8)]
+
+    u.GetForegroundWindow.restype = w.HWND
+    u.SetForegroundWindow.argtypes = [w.HWND]
+    u.GetAsyncKeyState.restype = c.c_short
+    u.SendInput.argtypes = [w.UINT, c.POINTER(Input), c.c_int]
+    frequency = c.c_longlong()
+    counter = c.c_longlong()
+    c.windll.kernel32.QueryPerformanceFrequency(c.byref(frequency))
+    chord = (Input * 6)(*(Input(1, Keyboard(key, 0, release, 0, 0))
+                          for release, keys in [(0, (17, 16, 80)), (2, (80, 16, 17))] for key in keys))
+    host, show = fixture_host(base, plugin)
+    policy = base / "data" / "capture-policy.json"
+    probes = [(proc, query)]
+    other = None
+
+    def read(path):
+        return json.loads(path.read_bytes())
+
+    def guest_windows():
+        return [win["hwnd"] for win in windows(host.pid) if win["title"].startswith("PotTrace · ")]
+
+    def reports():
+        unique = "Diagnostics=PerProcess" in (plugin / "pottrace-collector.ini").read_text("utf-16")
+        return [read(plugin / (f"collector-health-{player.pid}.json" if unique else "collector-health.json"))
+                for player, _ in probes]
+
+    def sealed():
+        return {path: hashlib.sha256(path.read_bytes()).digest() for path in (base / "data").rglob("*.sealed")}
+
+    def until_position(position):
+        deadline = time.monotonic() + 16
+        while any(get(0x5004) < position for _, get in probes):
+            if time.monotonic() > deadline or any(get(0x5006) != 2 for _, get in probes):
+                raise RuntimeError("Player did not reach the target position")
+            time.sleep(.02)
+
+    position = 4500 if mode == "concealEarly" else 11500
+    guard(proc.pid)
+    try:
+        if mode == "concealDual":
+            other = subprocess.Popen(proc.args, cwd=base / "player", env=env, startupinfo=startup)
+            deadline = time.monotonic() + 7
+            while time.monotonic() < deadline and other.poll() is None:
+                second = next((v["hwnd"] for v in windows(other.pid) if v["cls"] == "PotPlayer64"), None)
+                try:
+                    if second and send(second, 0x400, 0x5006) == 2:
+                        break
+                except TimeoutError:
+                    # The main window can exist while DirectShow is still starting.
+                    pass
+                time.sleep(.05)
+            else:
+                raise RuntimeError("Second test player did not start")
+
+            def query_second(key):
+                if other.poll() is not None or not any(v["hwnd"] == second for v in windows(other.pid)):
+                    raise RuntimeError("Second test window changed")
+                return send(second, 0x400, key)
+
+            probes.append((other, query_second))
+        until_position(position - 1800)
+        subprocess.run(show, env=env, startupinfo=startup, check=True, timeout=8)
+        deadline = time.monotonic() + 4
+        while not guest_windows() and time.monotonic() < deadline:
+            time.sleep(.03)
+        hwnd, = guest_windows()
+        u.SetForegroundWindow(hwnd)
+        until_position(position)
+        if mode == "concealPaused":
+            query(0x5007, 1)
+            time.sleep(.35)
+            if query(0x5006) != 1:
+                raise RuntimeError("Expected paused playback")
+        if (any(not r["enabled"] or not r["lastAcceptedQpc"] or r["stoppedQpc"] for r in reports())
+                or read(policy)["RecordingPaused"]):
+            raise RuntimeError("Expected a live, recording collector")
+        positions = [get(0x5004) for _, get in probes]
+        if (not host.is_running() or Path(host.exe()) != show[0] or guest_windows() != [hwnd] or
+                any(u.GetAsyncKeyState(key) < 0 for key in (16, 17, 18, 80, 91, 92)) or
+                u.GetForegroundWindow() != hwnd):
+            raise RuntimeError("Test window is not focused or keys are in use. No input sent.")
+        key_ms = time.time_ns() // 1_000_000
+        c.windll.kernel32.QueryPerformanceCounter(c.byref(counter))
+        if u.SendInput(6, chord, c.sizeof(Input)) != 6:
+            raise RuntimeError("The foreground test shortcut was not delivered")
+        (base / "key-ms.txt").write_text(str(key_ms), encoding="ascii")
+        deadline = time.monotonic() + 2
+        while True:
+            stopped = reports()
+            if all(r["stoppedQpc"] for r in stopped) and read(policy)["RecordingPaused"]:
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError("Collector and bridge did not stop")
+            time.sleep(.01)
+        def ms(value):
+            return (value - counter.value) * 1000 / frequency.value
+        for report, start_position in zip(stopped, positions):
+            print(f'key-to-stop={ms(report["stoppedQpc"]):.3f} ms last-accepted-minus-key={ms(report["lastAcceptedQpc"]):.3f} ms position={start_position}', flush=True)
+            if ms(report["stoppedQpc"]) < 0 or report["lastAcceptedQpc"] > report["stoppedQpc"]:
+                raise RuntimeError("Stop timing was inconsistent")
+        if mode == "concealPaused":
+            query(0x5007, 2)
+        time.sleep(.25)
+        baseline = sealed()
+        deadline = time.monotonic() + 5
+        while any(get(0x5004) < pos + 2000 for (_, get), pos in zip(probes, positions)):
+            if time.monotonic() > deadline:
+                raise RuntimeError("Playback did not continue through concealment")
+            time.sleep(.04)
+        if mode == "concealEarly":
+            until_position(14000)
+            time.sleep(1.6)
+        for report, after in zip(stopped, reports()):
+            if (after["enabled"] or not after["bridgeState"] & 32 or after["stoppedQpc"] != report["stoppedQpc"]
+                    or after["lastAcceptedQpc"] != report["lastAcceptedQpc"] or not baseline or baseline != sealed()):
+                raise RuntimeError("Recording continued after concealment")
+        print("post-stop playback advanced >=2000 ms, collector inactive, sealed data unchanged", flush=True)
+    finally:
+        for hwnd in guest_windows():
+            u.PostMessageW(hwnd, 16, 0, 0)
+        if other is not None and other.poll() is None:
             for window in windows(other.pid):
                 if window["cls"] == "PotPlayer64":
                     u.PostMessageW(window["hwnd"], 16, 0, 0)
@@ -211,7 +359,7 @@ def play(folder, media, mode):
         else:
             raise RuntimeError("The test fixture did not start playing")
         duration = query(0x5002)
-        expected = 180000 if mode == "soak" else 15000
+        expected = 180000 if mode == "soak" else 24000 if mode == "concealDual" else 15000
         if abs(duration - expected) > 100:
             raise RuntimeError(f"Unexpected clip length {duration}")
         print(f"duration_ms={duration}", flush=True)
@@ -247,7 +395,28 @@ def play(folder, media, mode):
                 print("sample", position, flush=True)
                 if abs(position - (32000 + index * 30000)) > 2500:
                     raise RuntimeError("Player stopped advancing")
-        if mode == "mixed":
+        if mode in ("conceal", "concealEarly", "concealPaused", "concealDual"):
+            check_conceal(base, plugin, proc, mode, query, startup, env)
+        elif mode == "concealedNext":
+            import json
+            # Only used by concealDual, which requires a fresh report per process.
+            report = plugin / f"collector-health-{proc.pid}.json"
+            deadline = time.monotonic() + 17
+            while True:
+                state = json.loads(report.read_bytes())
+                if (state["enabled"] or state["policyAllowed"] or state["lastAcceptedQpc"] or
+                        not json.loads((base / "data/capture-policy.json").read_bytes())["RecordingPaused"]):
+                    raise RuntimeError("Capture restarted on the next movie")
+                if query(0x5004) >= 14000:
+                    break
+                if time.monotonic() > deadline or query(0x5006) != 2:
+                    raise RuntimeError("The next movie did not keep playing")
+                time.sleep(.2)
+            time.sleep(1.6)
+            if json.loads(report.read_bytes())["lastAcceptedQpc"]:
+                raise RuntimeError("Late capture on the next movie")
+            print("new player stayed stopped through next movie", flush=True)
+        elif mode == "mixed":
             deadline = time.monotonic() + 13.7
             check_mixed(base, plugin, proc, media, startup, env)
             time.sleep(max(0, deadline - time.monotonic()))

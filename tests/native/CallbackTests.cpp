@@ -125,6 +125,34 @@ int main(){int failures=0;
   f.update(8,true);f.protect(8,{{128,{}}});refreshPolicy(s);
   check(!s.rules->permitsTiming(true),"owner stop overrode a guest pause");
  });
+ test("Conceal immediately closes both gates and discards queued protected media",[]{
+  privacy_fixture::Fixture f;f.protect(1,{});
+  State s;s.policyFile=f.policy;s.graphMode=s.collectorMode=true;updateCapture(s);
+  struct Restore {State* previous=state;~Restore(){state=previous;}} restore;
+  state=&s;
+  auto original=s.rules;
+  s.epoch=guid();s.path=utf8(f.ordinary.native());emit(s,"MediaOpened",1,utc());
+  check(!s.outgoing.empty()&&original->capture(),"missing live media");
+  auto name=wide("Local\\PotTrace.Conceal."+s.instance+".1");
+  OpenStop signal(OpenEventW(EVENT_MODIFY_STATE,FALSE,name.c_str()),CloseHandle);
+  check(signal&&SetEvent(signal.get()),"no signal for this active capture revision");
+  check((PotTrace_CollectorState()&32)&&!original->capture()&&!original->current(f.policy),
+        "old snapshots can still admit or send data before the policy file changes");
+  updateCapture(s);
+  check(s.outgoing.empty()&&!s.outBytes&&s.path.empty()&&s.epoch.empty(),"queue survived concealment");
+  GraphFact late;late.binding=1;late.opening=1;late.qualified=true;late.begin=late.at=101;
+  late.path=utf8(f.ordinary.native());late.state=GraphState::Playing;
+  graphCallback(s,late,utc());
+  check(s.path.empty()&&!s.active&&!s.progress,"late graph callback reacquired concealed media");
+  f.update(2);updateCapture(s);
+  f.update(1);updateCapture(s);
+  check(!s.rules->capture(),"transient policy replacement cleared the stop");
+  check(ResetEvent(signal.get())&&!original->capture(),"reset resumed a revoked revision");
+  f.update(2,true);f.protect(2,{{128,{}}});updateCapture(s);
+  check(!s.rules->capture(),"persisted pause permitted playback");
+  f.update(3);f.protect(3,{});updateCapture(s);
+  check(s.rules->capture()&&SetEvent(signal.get())&&s.rules->capture(),"stale signal affected fresh revision");
+ });
  test("Per-open withdrawal drops queued events and expires on a real open",[]{
   privacy_fixture::Fixture f; State s;s.policyFile=f.policy;f.protect(1,{});refreshPolicy(s);
   s.epoch=guid();s.path=utf8(f.ordinary.native());emit(s,"MediaOpened",1,utc());

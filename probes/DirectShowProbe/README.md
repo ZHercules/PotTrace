@@ -28,7 +28,7 @@
 ./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $studioFullDir -Scenario beauty,original,originalFolder
 ```
 
-脚本只复制白名单内的播放器组件，在 `out/pp-private-*` 创建独立 INI、宿主数据、WebView2 目录和随机通信通道。它使用真实播放器、安装包中的采集器和宿主，播放 15 秒的合成静音片段。本人设置、验证和结果读取使用同一源码构建的数据进程，凭据随机生成且不写进命令行。只向本次启动进程的窗口发送暂停、恢复和关闭命令。测试退出时清理该临时安装自己的本机绑定，测试目录仅供排查。
+脚本只复制白名单内的播放器组件，在 `out/pp-private-*` 创建独立 INI、宿主数据、WebView2 目录和随机通信通道。它使用真实播放器、安装包中的采集器和宿主，默认播放 15 秒的合成静音片段。本人设置、验证和结果读取使用同一源码构建的数据进程，凭据随机生成且不写进命令行。只向本次启动进程的窗口发送暂停、恢复和关闭命令。另有[需要前台按键的遮蔽场景](#隔离实播验证快捷遮蔽)，默认不执行。测试退出时清理该临时安装自己的本机绑定，测试目录仅供排查。
 
 默认场景依次覆盖上锁期间暂停和恢复、正常结束后只公开别名和次数、全局停记、中文目录内仅本人记录、目录内禁记及目录外恢复。每次解锁前先检查访客结果和统计目录中是否含有本次合成片名的明文，再核对本人的会话、片段和中断。可在 `-Scenario` 中重复 `locked` 进行多次启动验证。测试不检查播放器自己的播放列表、Windows 最近文件、真实影片或鼠标验证入口。
 
@@ -53,6 +53,23 @@
 | `original`、`originalFolder` | 分别由全局隐私播放和隐私目录强制保持原画。尝试开启效果，检查视频未绑定且色值不变。 |
 
 Studio 场景需保持测试视频窗口无遮挡。仅从测试视频区域读取单点色值，不保存截图。故障注入前按路径和进程身份核对测试对象。不要在挂起测试进程期间强制终止脚本。
+
+#### 隔离实播验证快捷遮蔽
+
+**仅在允许短暂切换前台窗口的交互桌面上执行。** 先退出其他 PotPlayer，执行期间避免操作键盘或切换焦点。只有显式指定下列四个遮蔽场景才会用 Windows `SendInput` 发送 Ctrl + Shift + P。脚本在发键前核对测试宿主、窗口归属、焦点和相关按键状态，不满足条件就中止。请勿把这组场景加入无人值守测试。
+
+```powershell
+$package = 'artifacts/v0.3.4-privacy.10-win11-x64-potplayer-dev-standard-lite'
+.\probes\DirectShowProbe\Verify-PrivatePlayback.ps1 -PlayerDirectory out/beauty-player -Package $package -MatchRegisteredPlayer -Scenario conceal,concealEarly,concealPaused,concealDual,approve
+```
+
+- `conceal` 在已超过有效时长门槛后遮蔽，核对保留的历史、片段和时间线。
+- `concealEarly` 在约 4.5 秒时遮蔽，继续播放至片尾，不能因此新增有效历史。
+- `concealPaused` 暂停后遮蔽，再让影片播放，统计应保持暂停。
+- `concealDual` 同一安装启动两个播放器，一次按键分别计时。退出后保持遮蔽，重新启动播放器播放另一部完整影片，检查是否产生新样本或改写加密文件。
+- `approve` 可放在最后，使用测试凭据恢复并正常播完影片，验证自动公开只展示许可的别名及一次观看。
+
+探针只给测试副本启用采集诊断。用同一台电脑的性能计数器计算 `key-to-stop`，从调用 `SendInput` 前到桥接拒绝采集、滤镜关闭并完成挂起。计时不含实体键盘硬件和显示器刷新。`last-accepted-minus-key` 是桥接最近一次接受样本与发键的时间差。正数表示消息传递期间内存中仍可能接收样本，是否写入历史需另查。探针比对停记后的密文摘要，解锁核对会话结束时间、片段、时间线和公开授权。停记时允许封存最后一条已确认的旧样本。
 
 ### 原始采集探针
 

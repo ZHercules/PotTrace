@@ -69,6 +69,7 @@ public partial class App
     {
         var service = Privacy ?? throw new InvalidOperationException();
         service.StopRequested += ProtectedCapture.SignalStop;
+        if (!IsMpv) service.ConcealRequested += revision => ProtectedCapture.SignalConceal(ConnectedPlayers,revision);
         var marker = Path.Combine(dataDirectory,"privacy.enabled");
         if (!File.Exists(marker)) File.WriteAllBytes(marker, "PTC1"u8.ToArray());
         Settings = Settings with { ExcludedDirectories=null };
@@ -96,9 +97,18 @@ public partial class App
 
 public static class ProtectedCapture
 {
-    public static void SignalStop(Guid instance, Guid epoch)
+    public static void SignalConceal(IReadOnlyList<Guid> players, long revision)
     {
-        string name=@"Local\PotTrace.Stop."+instance.ToString("D").ToUpperInvariant()+"."+epoch.ToString("D").ToUpperInvariant();
+        string suffix = "." + revision.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        foreach (var player in players)
+            Signal(@"Local\PotTrace.Conceal."+player.ToString("D").ToUpperInvariant()+suffix);
+    }
+
+    public static void SignalStop(Guid instance, Guid epoch) =>
+        Signal(@"Local\PotTrace.Stop."+instance.ToString("D").ToUpperInvariant()+"."+epoch.ToString("D").ToUpperInvariant());
+
+    private static void Signal(string name)
+    {
         try
         {
             if (EventWaitHandle.TryOpenExisting(name,out var signal))
@@ -106,7 +116,7 @@ public static class ProtectedCapture
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or WaitHandleCannotBeOpenedException)
         {
-            // The service always blocks this epoch, even after the player exits.
+            // The service enforces the stop even if the player has exited.
         }
     }
     private static bool Matches(string directory, long prepared, Func<long,byte[]> encode)

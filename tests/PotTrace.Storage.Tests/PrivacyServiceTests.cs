@@ -186,6 +186,9 @@ public sealed class PrivacyServiceTests : IDisposable
     public async Task ConcealRejectsLateReadsEvenWhileTheWorkerGateIsBusy()
     {
         var service = await Create();
+        service.BindCapture((stop, _, _, _) => stop ? 43 : 42);
+        var signals = new List<long>();
+        service.ConcealRequested += signals.Add;
         using var owner = service.Unlock(Password);
         using var started = new ManualResetEventSlim();
         using var proceed = new ManualResetEventSlim();
@@ -201,6 +204,7 @@ public sealed class PrivacyServiceTests : IDisposable
         {
             Assert.True(owner.Revoked && service.Concealed && service.Paused && service.CaptureStopped);
             Assert.Same(stop, service.ConcealAsync());
+            Assert.Equal([42L], signals);
             Assert.Empty(service.Guest());
             Assert.Throws<InvalidOperationException>(() => service.Unlock(Password));
         }

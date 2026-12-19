@@ -63,7 +63,7 @@ struct State : Transport {
  uint64_t lastOpening=0;LONG lastGeneration=0;std::string openId;
  std::atomic<uint64_t> withdrawnOpening=0;
  std::string withdrawnEpoch;
- bool openingLocked=false;
+ bool openingLocked=false,concealHandled=false;
  PlaybackWarmup warmup;
  std::optional<GraphProgress> progress;
  std::atomic<uint64_t> firstCallback{0},firstReady{0},firstMatched{0};
@@ -88,7 +88,14 @@ void forgetCapture(State& s){
 }
 void updateCapture(State& s){
  auto previous=s.rules;
- if(!refreshPolicy(s))return;
+ auto changed=refreshPolicy(s);
+ const bool concealed=s.rules->concealed();
+ if(!changed&&(!concealed||s.concealHandled))return;
+ s.concealHandled=concealed;
+ if(concealed){
+  std::lock_guard lock(s.outGate);
+  discardQueue(s);
+ }
  forgetCapture(s);
  std::lock_guard lock(s.current.gate);
  auto& c=s.current;
@@ -308,6 +315,7 @@ void graphTransitions(State& s,const std::vector<GraphTransition>& transitions,c
  }
 }
 void graphCallback(State& s,const GraphFact& fact,const std::string& stamp){
+ if(!s.rules->capture())return;
  if(fact.opening && fact.opening==s.withdrawnOpening)return;
  for(const auto& confirmed:s.warmup.accept(fact))
   graphTransitions(s,s.timeline.apply(confirmed),stamp,fact.at);
@@ -327,7 +335,7 @@ void observe(State* p){auto& s=*p;EnumWindows(findWindow,reinterpret_cast<LPARAM
   for(const auto& raw:batch)if(raw.rules==s.rules)callback(s,raw);
   GraphRaw raw;for(int count=0;count<4096&&s.graphRaw.pop(raw);++count){
    s.graphBytes-=sizeof(GraphRaw)+raw.fact.path.size();
-   if(raw.rules!=s.rules)continue;
+   if(raw.rules!=s.rules||!raw.rules->capture())continue;
    if(raw.lossSerial!=s.graphHandledLoss){s.warmup.reset();graphTransitions(s,s.timeline.interrupt(raw.fact.at),raw.stamp,raw.fact.at);s.graphHandledLoss=raw.lossSerial;}
    graphCallback(s,raw.fact,raw.stamp);
   }
@@ -355,7 +363,8 @@ void observe(State* p){auto& s=*p;EnumWindows(findWindow,reinterpret_cast<LPARAM
   }
   if(wasSuppressed){s.epoch=guid();s.active=false;wasSuppressed=false;}
   auto now=GetTickCount64();if(now>=next){sample(s,now);next=now+(s.playState=="Paused"?500:250);}
-  Sleep(20);
+  if(s.concealHandled)Sleep(20);
+  else s.rules->waitForConceal(20);
  }
 }
 DWORD WINAPI observeEntry(void* value){auto s=static_cast<State*>(value);try{observe(s);}catch(...){s->stop=true;}return 0;}
@@ -437,6 +446,10 @@ extern "C" __declspec(dllexport) void PotTrace_ConfirmationTiming(uint64_t* valu
  values[0]=p->firstCallback.load();values[1]=p->firstReady.load();values[2]=p->firstMatched.load();
 }
 extern "C" __declspec(dllexport) uint32_t PotTrace_CollectorState(){auto p=state;return !p?0:(p->graphMode?1u:0u)|(p->pluginDisabled?2u:0u)|(p->suppressed?4u:0u)|(p->stop?8u:0u)|(p->scriptKnown?16u:0u)|(p->published.load()->capture()?0u:32u);}
+extern "C" __declspec(dllexport) void PotTrace_WaitForConceal(DWORD timeout){
+ if(auto p=state)p->published.load()->waitForConceal(timeout);
+ else Sleep(timeout);
+}
 extern "C" __declspec(dllexport) int32_t PotTrace_OpeningWithdrawn(uint64_t opening){
  auto p=state;return p && opening && p->withdrawnOpening==opening ? 1 : 0;
 }
@@ -449,7 +462,7 @@ extern "C" __declspec(dllexport) int32_t PotTrace_AllowSource(const char* path,u
  if(!permit->capture()||permit->revision()!=revision)return -1;
  auto decision=permit->decide(std::string_view(path,length));
  std::lock_guard lock(p->approvalGate);
- if(permit!=p->published.load())return -1;
+ if(permit!=p->published.load()||!permit->capture())return -1;
  auto& slots=p->approvals;
  auto slot=std::find_if(slots.begin(),slots.end(),[&](const auto& a){return a.binding==binding;});
  if(decision.block){if(slot!=slots.end())*slot={};return 0;}
@@ -502,6 +515,7 @@ extern "C" __declspec(dllexport) int32_t PotTrace_Graph(const PotTraceGraphPacke
   FILETIME filetime;GetSystemTimeAsFileTime(&filetime);ULARGE_INTEGER ticks;ticks.LowPart=filetime.dwLowDateTime;ticks.HighPart=filetime.dwHighDateTime;ticks.QuadPart-=(now-packet->at)*10000;
   filetime.dwLowDateTime=ticks.LowPart;filetime.dwHighDateTime=ticks.HighPart;SYSTEMTIME time;FileTimeToSystemTime(&filetime,&time);char stamp[40];sprintf_s(stamp,"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ",time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute,time.wSecond,time.wMilliseconds);
   GraphRaw entry{std::move(f),stamp,p->graphLoss.load(),permit};
+  if(permit!=p->published.load()||!permit->capture())return 2;
   const auto bytes=sizeof(GraphRaw)+entry.fact.path.size();
   if(p->graphBytes.fetch_add(bytes)+bytes>8*1024*1024){p->graphBytes-=bytes;++p->graphLoss;return 1;}
   if(!p->graphRaw.push(std::move(entry))){p->graphBytes-=bytes;++p->graphLoss;return 1;}return 0;

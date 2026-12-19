@@ -52,14 +52,31 @@ bool playerObservedStart(const RendererMeasurement& r){
 struct Service {
  CollectorConfig config;CollectorSink sink;CaptureGate gate;CollectorRuntime runtime;
  std::filesystem::path healthFile,moduleFile;uint64_t healthAt=0;
+ // Optional diagnostics use the system-wide QPC clock. No media identifiers,
+ // paths or positions are emitted. Only the manager writes stoppedAt.
+ std::atomic<bool> diagnostics=false;
+ std::atomic<uint64_t> lastAccepted=0;
+ uint64_t stoppedAt=0;
+ static uint64_t ticks() noexcept{LARGE_INTEGER value{};QueryPerformanceCounter(&value);return value.QuadPart;}
  std::atomic<uint64_t> rejected{0};
  // String literals have process lifetime. Multiple graphs may report here.
  std::atomic<const char*> lastBindResult{"not_attempted"};
  static DWORD WINAPI Manager(void* value){
   auto& s=*static_cast<Service*>(value);
-  try{s.config=LoadCollectorConfig(s.moduleFile);auto folder=s.moduleFile.parent_path();if(ReadCollectorIni((folder/L"pottrace-collector.ini").wstring(),L"PotTrace",L"Diagnostics")==L"1")s.healthFile=folder/L"collector-health.json";}
+  try{
+   s.config=LoadCollectorConfig(s.moduleFile);
+   auto folder=s.moduleFile.parent_path();
+   auto mode=ReadCollectorIni((folder/L"pottrace-collector.ini").wstring(),L"PotTrace",L"Diagnostics");
+   if(mode==L"1")s.healthFile=folder/L"collector-health.json";
+   if(mode==L"PerProcess")s.healthFile=folder/(L"collector-health-"+std::to_wstring(GetCurrentProcessId())+L".json");
+  }
   catch(...){s.gate.suppress();}
-  for(;;){s.Refresh();Sleep(25);}
+  s.diagnostics=!s.healthFile.empty();
+  for(;;){
+   s.Refresh();
+   if(s.gate.allowed())s.sink.WaitForConceal(25);
+   else Sleep(25);
+  }
  }
  Service(){
   HMODULE module=nullptr;
@@ -69,6 +86,13 @@ struct Service {
  }
  void Refresh() noexcept{
   try{
+   // A one-way stop has priority over disk access and plugin inspection.
+   // An older bridge still reports the durable policy through State().
+   if(gate.allowed()&&(sink.State()&32)){
+    gate.update({},false);
+    runtime.SuspendCapture(GetTickCount64());
+    if(diagnostics)stoppedAt=ticks();
+   }
    auto policy=config.valid?ReadCapturePolicy(config.policy):CapturePolicy{};
    auto status=sink.State();if(status&4)gate.suppress();
    bool plugin=IsPlayerPluginEnabled(config)&&!(status&2);
@@ -77,10 +101,15 @@ struct Service {
    gate.update(policy,started&&plugin&&!(status&(8|32)));
    if(config.confirmPlaybackPath)sink.EnableConfirmation(gate.allowed());
    if(!gate.allowed())runtime.SuspendCapture(GetTickCount64());
+   if(diagnostics){
+    if(gate.allowed()||!(sink.State()&32))stoppedAt=0;
+    else if(!stoppedAt)stoppedAt=ticks();
+   }
    if(!healthFile.empty()&&GetTickCount64()-healthAt>=250){
     healthAt=GetTickCount64();auto h=runtime.Snapshot();auto temp=healthFile;temp+=L".tmp";
     uint64_t timing[3]{};sink.ReadTiming(timing);
     {std::ofstream f(temp,std::ios::binary|std::ios::trunc);f<<"{\"at\":"<<healthAt<<",\"workers\":"<<h.workerCount<<",\"slots\":"<<h.occupiedSlots<<",\"failures\":"<<h.failures<<",\"rejected\":"<<rejected<<",\"lost\":"<<sink.lost<<",\"enabled\":"<<(gate.allowed()?"true":"false")<<",\"bridgeState\":"<<status
+      <<",\"stoppedQpc\":"<<stoppedAt<<",\"lastAcceptedQpc\":"<<lastAccepted.load()
       <<",\"pluginPermitsCapture\":"<<(plugin?"true":"false")<<",\"policyAllowed\":"<<(policy.allowed()?"true":"false")
       <<",\"firstCurrentCallback\":"<<timing[0]<<",\"firstRunningGraph\":"<<timing[1]<<",\"firstConfirmedGraph\":"<<timing[2]
       <<",\"lastBindResult\":\""<<lastBindResult.load(std::memory_order_relaxed)<<"\"}";}
@@ -186,6 +215,7 @@ struct Watch final : CollectorWork {
    p.path=r.path.data();p.pathLength=static_cast<uint32_t>(r.path.size());p.position=metadata?r.position/10000:-1;p.duration=metadata?r.duration/10000:-1;
    p.rate=effective.value.value_or(1);p.rateFlags=2|(effective.value?1:0)|(effective.changed?4:0)|(effective.discontinuity?8:0)|(foregroundStart?16:0);p.rateWindowFrom=effective.from;
    auto result=s.sink.Send(p);submitted=result==0;
+   if(submitted&&s.diagnostics)s.lastAccepted=s.ticks();
    if(result==2)known={};
   });
   if(metadata&&submitted){continuity.submitted(reinterpret_cast<uintptr_t>(r.clockIdentity.Get()),true);heldClock=r.clockIdentity;}

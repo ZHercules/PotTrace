@@ -70,6 +70,7 @@ struct Transport {
  // immutable snapshot and the sender verifies the original version again.
  RuleSnapshot rules=std::make_shared<CaptureRules>(CaptureInputs{{true,true,false,0}});
  std::atomic<RuleSnapshot> published{rules};
+ std::shared_ptr<ConcealSignal> conceal;
  uint64_t highestRevision=0;
  bool everProtected=false;
 };
@@ -90,6 +91,12 @@ bool refreshPolicy(Transport& s){
  if(s.rules->matches(next))return false;
  auto rules=std::make_shared<CaptureRules>(std::move(next));
  if(rules->trusted())s.highestRevision=rules->revision();
+ if(s.graphMode&&s.collectorMode&&rules->protectedInstall()&&rules->capture()){
+  // A transient incomplete pair of policy files cannot clear the latch.
+  if(!s.conceal||s.conceal->revision!=rules->revision())
+   s.conceal=std::make_shared<ConcealSignal>(wide(s.instance),rules->revision());
+  rules->bindConceal(s.conceal);
+ }
  std::lock_guard lock(s.outGate);
  if(s.seq){
   discardQueue(s);

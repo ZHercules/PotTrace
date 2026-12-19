@@ -149,9 +149,10 @@ public sealed partial class PrivacyWindow : Window
         _=Task.Run(service.Lock);
     }
 
-    private async void ConcealAll()
+    private void ConcealAll() => ClearForConcealment(service.ConcealAsync());
+
+    private async void ClearForConcealment(Task completion)
     {
-        var completion = service.ConcealAsync();
         // Clear all visible copies before waiting on the worker or disk.
         var windows=app.Windows.OfType<PrivacyWindow>().ToArray();
         foreach(var window in windows)

@@ -7,6 +7,22 @@ namespace PotTrace.App.Tests;
 public sealed class ProtectedCaptureTests
 {
     [Fact]
+    public void ConcealReachesAllConnectedPlayersAndOnlyTheirCurrentRevision()
+    {
+        var a=Guid.NewGuid();
+        var b=Guid.NewGuid();
+        static EventWaitHandle Listen(Guid id, long revision) =>
+            new(false,EventResetMode.ManualReset,@"Local\PotTrace.Conceal."+$"{id:D}.{revision}".ToUpperInvariant());
+        using var first=Listen(a,1234);
+        using var second=Listen(b,1234);
+        using var different=Listen(Guid.NewGuid(),1234);
+        using var later=Listen(a,1235);
+        ProtectedCapture.SignalConceal([a,Guid.NewGuid(),b],1234);
+        Assert.True(first.WaitOne(0) && second.WaitOne(0));
+        Assert.False(different.WaitOne(0) || later.WaitOne(0));
+    }
+
+    [Fact]
     public void StopSignalIsSpecificToThePlayerAndActualOpen()
     {
         var instance=Guid.NewGuid();
