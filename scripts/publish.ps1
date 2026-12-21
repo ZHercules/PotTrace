@@ -38,6 +38,9 @@ function Publish-PotTraceEdition([string]$Kind,[string]$ProductName,[string]$Pac
   '--self-contained',$full.ToString().ToLowerInvariant(),"-p:Version=$Version",
   '-p:PublishSingleFile=false','-p:NuGetLockFilePath=obj/publish.packages.lock.json','--output',$app)
  if($full){$arguments+='-p:SatelliteResourceLanguages=zh-Hans'}
+ # Changing CETCompat alone does not invalidate the SDK's cached apphost.
+ # Keep both hosts and their outputs separate across variants and editions.
+ $arguments+=@("-p:IntermediateOutputPath=obj/publish-$variant-$Kind/","-p:OutputPath=bin/publish-$variant-$Kind/")
  if($Win10Compat){$arguments+='-p:CETCompat=false'}
  & "$PSScriptRoot\dotnet.ps1" -Arguments $arguments
  if($LASTEXITCODE -ne 0){throw "$Kind publish failed"}
@@ -58,7 +61,7 @@ function Publish-PotTraceEdition([string]$Kind,[string]$ProductName,[string]$Pac
  $sources=@($app,$plugin)
  if($ProductName -eq 'Studio'){
   $studio=Join-Path $package 'studio'
-  $output=Join-Path $repo "out\studio-panel-$Kind"
+  $output=Join-Path $repo "out\studio-panel-$variant-$Kind"
   $panelArgs=$arguments.Clone()
   $panelArgs[1]='probes/BeautyProbe/Preview'
   $panelArgs[$panelArgs.IndexOf($app)]=$output
