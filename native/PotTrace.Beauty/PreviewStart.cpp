@@ -54,17 +54,18 @@ extern "C" __declspec(dllexport) int WINAPI PotTrace_StartPreview() try {
     if (!regular(collector)) return 0;
     GetPrivateProfileStringW(L"PotTrace",L"ProfileBackend",L"",buffer,ARRAYSIZE(buffer),collector.c_str());
     const bool registry=std::wstring_view(buffer)==L"Registry";
+    bool ready = false;
     if (registry) {
         if (GetFileAttributesW((player/L"PotPlayerMini64.ini").c_str())!=INVALID_FILE_ATTRIBUTES) return 0;
         DWORD renderer=0,bytes=sizeof(renderer);
-        if (RegGetValueW(HKEY_CURRENT_USER,L"Software\\DAUM\\PotPlayerMini64\\Settings",L"VideoRen2",
-                RRF_RT_REG_DWORD,nullptr,&renderer,&bytes)!=ERROR_SUCCESS || renderer!=15) return 0;
+        ready = RegGetValueW(HKEY_CURRENT_USER,L"Software\\DAUM\\PotPlayerMini64\\Settings",L"VideoRen2",
+                RRF_RT_REG_DWORD,nullptr,&renderer,&bytes)==ERROR_SUCCESS && renderer==15;
     } else {
         const auto ini=player/L"PotPlayerMini64.ini";
         if (!regular(ini)) return 0;
         GetPrivateProfileStringW(L"PotTrace",L"StudioRenderer",L"",buffer,ARRAYSIZE(buffer),config.c_str());
         const bool modern=std::wstring_view(buffer)==L"D3D11";
-        if (GetPrivateProfileIntW(L"Settings",L"VideoRen2",-1,ini.c_str())!=(modern?15u:UINT_MAX)) return 0;
+        ready = GetPrivateProfileIntW(L"Settings",L"VideoRen2",-1,ini.c_str())==(modern?15u:UINT_MAX);
     }
     const auto length=GetPrivateProfileStringW(L"PotTrace",L"HostPath",L"",buffer,ARRAYSIZE(buffer),config.c_str());
     if (!length || length>=ARRAYSIZE(buffer)-1) return 0;
@@ -73,6 +74,10 @@ extern "C" __declspec(dllexport) int WINAPI PotTrace_StartPreview() try {
     const auto program=folder/L"PotTrace.BeautyPreview.exe";
     if (!host.is_absolute() || host.filename()!=L"PotTrace.exe" || folder.parent_path().filename()!=L"versions" ||
         !regular(folder,true) || !regular(host) || !regular(program) || !regular(folder/L"PotTrace.BeautyPreview.dll")) return 0;
+    // The extension starts the listener for guidance even without graphics.
+    const auto graphics=config.parent_path()/L"ReShade64.dll";
+    if (ready && regular(graphics) && !GetModuleHandleW(graphics.c_str()))
+        LoadLibraryExW(graphics.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     std::wstring args=L"\"" + program.wstring() + L"\" --studio \"" + player.wstring()
         + L"\" --listen " + std::to_wstring(GetCurrentProcessId());
     wchar_t* environmentBlock=nullptr;

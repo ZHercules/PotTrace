@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PotTrace  ·  隐私界面设计图册</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef1f5;color:#1a2936;font:15px/1.55 "Segoe UI","Microsoft YaHei UI",sans-serif}
+header,nav,.actions,.intro,section,figcaption{display:flex;align-items:center;gap:10px}
+header{min-height:68px;padding:14px 24px;background:#fff;border-bottom:1px solid #dce2e9;flex-wrap:wrap}
+header strong{font-size:20px;color:#24698c;letter-spacing:-.3px}header b{padding-left:16px;border-left:1px solid #d7dfe4;margin-left:7px;font-size:17px}
+header span,small{font-size:13px;color:#546477}.actions{margin-left:auto;flex-wrap:wrap;gap:7px}
+button{font:inherit;font-size:14px;border:1px solid #c9d3dd;background:#fff;color:#243646;cursor:pointer;border-radius:6px;padding:7px 13px;white-space:nowrap}
+button:focus-visible{outline:3px solid #298dbf;outline-offset:2px}button:hover{background:#edf5fc}
+button[aria-pressed="true"]{border-color:#266586;background:#266586;color:white}
+main{display:grid;grid-template-columns:212px minmax(0,1fr);min-height:calc(100vh - 69px)}
+nav{background:#fafbfd;flex-direction:column;align-items:stretch;gap:3px;padding:18px 11px 30px;border-right:1px solid #d9e0e8}
+nav button{background:none;text-align:left;border:0;display:flex;gap:11px;padding:6px 12px}
+nav button span{font-size:12px;line-height:22px;font-variant-numeric:tabular-nums;color:#647686}
+nav button[aria-current=true]{color:#164f72;background:#dceaf6;font-weight:600}nav button[aria-current=true] span{color:#164f72}
+article{min-width:0;padding:18px 26px 24px;align-self:start}section{justify-content:center;align-items:flex-start;gap:20px}
+figure{margin:0;min-width:0;flex:1;max-width:min(100%, 1390px, calc((100vh - 242px) * 1.513));display:flex;flex-direction:column}
+figcaption{font-size:19px;font-weight:600;margin:0 0 10px}figcaption small{margin-left:auto;font-weight:400}
+img{display:block;border-radius:9px;box-shadow:0 6px 20px #233f5714,0 0 0 1px #24334221;background:#fff;width:100%;height:auto;cursor:zoom-in;aspect-ratio:118/78}
+p{margin:13px 0 0;color:#3b5163;line-height:1.75}
+footer{display:flex;gap:10px;justify-content:center;align-items:center;margin-top:17px}
+footer span{min-width:75px;text-align:center;color:#41586c}
+body.compare main{grid-template-columns:1fr}body.compare nav{display:none}
+body.compare article{align-self:center}body.compare section{align-items:flex-start}
+dialog{width:98vw;max-width:none;max-height:98vh;padding:0;border:0;border-radius:8px;background:#222}
+dialog::backdrop{background:#111c2bee}dialog img{cursor:zoom-out;max-height:96vh;object-fit:contain;background:#222}
+@media(max-width:980px){main{display:block}nav{flex-direction:row;overflow:auto;padding:8px}article{padding:15px}section{flex-direction:column;align-items:center}figure{width:100%;max-width:none}.actions{margin-left:0}header{padding:12px}header span{display:none}.actions button{padding:6px 9px}.compare section{gap:26px}}
+@media(max-height:640px){figure{max-width:1120px}}
+</style>
+</head>
+<body>
+<header>
+<strong>PotTrace</strong><b>隐私界面设计</b><span>静态示意图　·　模拟数据</span>
+<div class="actions">
+<button id="single" aria-pressed="true">逐页查看</button>
+<button id="flow" aria-pressed="false">点击管理记录</button>
+<button id="access" aria-pressed="false">两种入口</button>
+<button id="roles" aria-pressed="false">访客与本人</button>
+<button id="drafts" aria-pressed="false">保存前后</button>
+<button id="timing" aria-pressed="false">记录与临时计时</button>
+</div>
+</header>
+<main><nav aria-label="界面目录"></nav><article>
+<section aria-live="polite"></section>
+<footer><button id="prev">←　上一张</button><span id="index"></span><button id="next">下一张　→</button></footer>
+<div style="text-align:center;margin-top:10px"><small>方向键切换　·　点击图片放大　·　Esc 返回</small></div></article></main>
+<dialog aria-label="查看大图"><img alt=""></dialog>
+<script>
+const items = [
+  [
+    "18-paths.png",
+    "两种入口",
+    "访客操作与本人验证分开。图中的操作说明只出现在设计图册里，实际统计窗口不显示这些提示。"
+  ],
+  [
+    "01-guest.png",
+    "日常统计",
+    "访客看到的就是普通列表。《海岸线》只有获准展示的 2 次、36 分钟，没有隐藏数量或来源提示。"
+  ],
+  [
+    "02-settings.png",
+    "普通设置",
+    "点击「管理记录…」只打开查找、排序和列表显示工具。该按钮没有任何验证功能。"
+  ],
+  [
+    "16-manage.png",
+    "管理记录",
+    "访客点击后看到正常的记录管理页。搜索、排序、显示列和行距只对当前窗口生效。"
+  ],
+  [
+    "17-empty-manager.png",
+    "管理记录 · 空列表",
+    "没有记录时仍能调整列表样式。与正常空历史使用同一套文案，不提示是否存在其他记录。"
+  ],
+  [
+    "03-unlock.png",
+    "本人验证",
+    "从统计主窗口按 Ctrl + Shift + U，或长按左上角 PotTrace 字样 3 秒后松开。此图仅为示意，不接受真实密码。"
+  ],
+  [
+    "04-owner.png",
+    "本人视图",
+    "同一影片共有 4 次、50 分钟。选中 12 月 10 日的 9 分钟记录，可以单独公开。"
+  ],
+  [
+    "05-privacy.png",
+    "隐私播放",
+    "记录方式和历史范围分别选择。右上角「立即上锁」不会改变记录策略或结束隐私播放。"
+  ],
+  [
+    "06-history.png",
+    "选择公开记录",
+    "例中只勾选新增的 9 分钟。其余筛选范围中的选中记录仍保留，保存前访客看到的结果不变。"
+  ],
+  [
+    "07-current.png",
+    "访客所见 · 当前",
+    "预览与真实访客查询一致。上方操作条只属于本人，交给他人使用前要点「立即上锁」。"
+  ],
+  [
+    "08-draft.png",
+    "访客所见 · 草稿",
+    "预览变为 3 次、45 分钟。点「返回」继续编辑，保存才会公开。"
+  ],
+  [
+    "09-playback.png",
+    "本次播放",
+    "本人只看选定窗口正在播放的这一部。位置条只读，已确认的实际播放时长不随倍速放大。"
+  ],
+  [
+    "10-temporary.png",
+    "临时计时",
+    "不记录时默认不计时。本人主动开启后，离开本页、上锁或换片就清空。"
+  ],
+  [
+    "11-directories.png",
+    "目录与美颜",
+    "父目录不记录，子目录「课程」有单独例外。只在设置时确认影响，日常进入目录不弹窗。"
+  ],
+  [
+    "12-rules.png",
+    "自动公开",
+    "本人事先批准来源、合并和字段。有效播放正常结束后立即发布，明确私密的观看始终跳过。"
+  ],
+  [
+    "13-security.png",
+    "本人入口与上锁",
+    "本人可以停用鼠标长按入口。Ctrl + Shift + U 只打开验证页，Ctrl + Shift + L 用于立即上锁。"
+  ],
+  [
+    "14-recovery.png",
+    "保存恢复码",
+    "首次启用的第 2 步。示意图没有真实凭据，日常播放不会出现这个页面。"
+  ],
+  [
+    "15-empty.png",
+    "空记录状态",
+    "全部隐藏与没有可显示的历史共用普通空状态。没有开锁提示、隐藏数量或虚构观看记录。"
+  ]
+]
+const controls=['single','flow','access','roles','drafts','timing']
+const comparisons={flow:[2,3],access:[3,5],roles:[1,6],drafts:[9,10],timing:[11,12]}
+const q=s=>document.querySelector(s)
+const d=q('dialog')
+let page=0, mode='single'
+const number=n=>items[n][0].slice(0,2)
+items.forEach((item,i)=>{
+  const btn=document.createElement('button')
+  btn.innerHTML='<span>'+number(i)+'</span>'+item[1]
+  btn.onclick=()=>show(i)
+  q('nav').append(btn)
+})
+function show(i,view='single'){
+  page=(i+items.length)%items.length
+  mode=view
+  document.body.classList.toggle('compare',view!=='single')
+  controls.forEach(id=>q('#'+id).setAttribute('aria-pressed',String(view===id)))
+  Array.from(q('nav').children).forEach((b,j)=>b.setAttribute('aria-current',String(page===j)))
+  const list=comparisons[view]||[page]
+  q('section').replaceChildren()
+  list.forEach(j=>{
+    const [src,name,text]=items[j]
+    const fig=document.createElement('figure')
+    fig.innerHTML='<figcaption>'+name+'<small>图 '+number(j)+'</small></figcaption><img tabindex="0" role="button" alt="'+name+'，点击放大" src="./'+src+'"><p>'+text+'</p>'
+    const pic=fig.querySelector('img')
+    pic.onclick=()=>{const large=d.querySelector('img');large.src=pic.src;large.alt=name;d.showModal()}
+    pic.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();pic.click()}}
+    q('section').append(fig)
+  })
+  const multi=view!=='single'
+  q('#index').textContent=multi?controls.indexOf(view)+' / '+(controls.length-1):(page+1)+' / '+items.length
+  q('#prev').textContent=multi?'←　上一组':'←　上一张'
+  q('#next').textContent=multi?'下一组　→':'下一张　→'
+  if(!multi&&innerWidth<=980)q('nav').children[page].scrollIntoView({inline:'nearest',block:'nearest'})
+}
+function step(n){if(mode==='single')return show(page+n);const count=controls.length-1;const k=controls[(controls.indexOf(mode)-1+n+count)%count+1];show(comparisons[k][0],k)}
+controls.forEach(id=>q('#'+id).onclick=()=>show(id==='single'?page:comparisons[id][0],id))
+q('#prev').onclick=()=>step(-1)
+q('#next').onclick=()=>step(1)
+d.onclick=()=>d.close()
+document.addEventListener('keydown',e=>{
+  if(d.open)return
+  if(e.key==='Escape'&&mode!=='single')show(page)
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();step(e.key==='ArrowLeft'?-1:1)}
+})
+show(0)
+</script>
+</body></html>

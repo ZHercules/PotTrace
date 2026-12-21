@@ -5,10 +5,14 @@ $PotPlayerPath=[IO.Path]::GetFullPath($PotPlayerPath).TrimEnd('\')
 $pluginDir=Join-Path $PotPlayerPath 'Extension\Playback\Statistics'
 $recordPath=Join-Path $pluginDir 'pottrace-install.json'
 if(-not (Test-Path -LiteralPath $recordPath)){throw (Get-SetupText '此目录没有 PotTrace 安装登记；未删除任何文件。')}
+if([IO.File]::GetAttributes($recordPath) -band [IO.FileAttributes]::ReparsePoint){throw '[Record] Redirected installation record'}
 $record=Get-Content -LiteralPath $recordPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $root=[IO.Path]::GetFullPath($record.InstallRoot).TrimEnd('\')
 . "$PSScriptRoot\Components.ps1"
+Assert-NoRedirect $recordPath
+if($record.Player -and $record.Player -ne $PotPlayerPath){throw '[Record] Player identity mismatch'}
 Assert-Closed $PotPlayerPath $root
+Assert-SetupIdle $PotPlayerPath potplayer
 Assert-NoRedirect $pluginDir
 Assert-OwnedApps $record $root
 Assert-StudioOwnership $PotPlayerPath $record $false
@@ -47,34 +51,60 @@ if($record.MenuShortcut){
 if($RemoveHistory){
  $data=[IO.Path]::GetFullPath($record.DataRoot).TrimEnd('\')
  if($data -eq [IO.Path]::GetPathRoot($data).TrimEnd('\') -or $data -eq $PotPlayerPath -or $data -eq $root){throw (Get-SetupText '拒绝清理不安全的数据目录。')}
- # Delete only known data files; never recurse into a user-supplied directory.
- foreach($name in @('pottrace.db','pottrace.db-wal','pottrace.db-shm','pottrace.db.before-restore','settings.json','settings.json.tmp','diagnostics.log')){$targets+=Join-Path $data $name}
- if(Test-Path -LiteralPath $data -PathType Container){
-  foreach($copy in Get-ChildItem -LiteralPath $data -File -Filter 'pottrace.db.before-*'){
-   if($copy.Name -match '^pottrace\.db\.before-(restore|v2)-[0-9a-f]{32}$' -and [IO.Path]::GetDirectoryName($copy.FullName).Equals($data,[StringComparison]::OrdinalIgnoreCase)){$targets+=$copy.FullName}
-  }
- }
+ $owner=Get-SetupToken ("PotTrace|"+$PotPlayerPath.ToUpperInvariant()+'|'+$root.ToUpperInvariant()+'|'+$data.ToUpperInvariant())
+ if($record.Player -ne $PotPlayerPath -or $owner -cne $record.DataOwner){throw '[Data] Registration mismatch'}
+ Assert-SetupCleanup $data $owner
+ # Environment restore uses settings and capture-policy. Stage data only after it returns.
 }
 # Stage using sibling names. A locked file must not leave a partial uninstall.
 $suffix='.uninstall-'+[guid]::NewGuid().ToString('N')
 $staged=@{}
+$filterRemoved=$false
+$reverted=$true
+$setupChange=Start-SetupChange $PotPlayerPath potplayer Uninstall $suffix.Substring($suffix.Length-32)
 try{
+ Set-SetupStep $setupChange Switch
  foreach($target in @($targets)+@($recordPath)){
   if(![IO.File]::Exists($target)){continue}
   if([IO.File]::GetAttributes($target) -band [IO.FileAttributes]::ReparsePoint){throw (Get-SetupText '拒绝移除重定向文件 {0}' $target)}
   [IO.File]::Move($target,$target+$suffix)
   $staged[$target]=$target+$suffix
  }
+ Set-SetupStep $setupChange Profile
  if($record.RegistryBackend){Remove-RegistryCollectorList $playerProfileKey $ax}
  elseif($record.Collector){Save-PlayerIni $playerIni $before $after}
+ $filterRemoved=[bool]$record.Collector
+ if($record.Collector -and [IO.File]::Exists((Get-EnvironmentBackup $record.DataRoot))){
+  if($record.Player -ne $PotPlayerPath){throw 'Player identity changed'}
+  $backend=if($record.RegistryBackend){'Registry'}else{'INI'}
+  Invoke-SetupEnvironment -Player $PotPlayerPath -Data $record.DataRoot -Backend $backend -Restore
+ }
+ if($RemoveHistory){
+  Assert-SetupCleanup $data $owner
+  foreach($target in @(Get-SetupDataFiles $data)+@("$data\pottrace-owner.json")){
+   [IO.File]::Move($target,$target+$suffix)
+   $staged[$target]=$target+$suffix
+  }
+ }
 }catch{
  $reason=$_
  foreach($target in $staged.Keys){
-  try{[IO.File]::Move($staged[$target],$target)}catch{Write-Warning (Get-SetupText '请检查残留的恢复文件 {0}' $($staged[$target]))}
+  try{[IO.File]::Move($staged[$target],$target)}catch{$reverted=$false;Write-Warning (Get-SetupText '请检查残留的恢复文件 {0}' $($staged[$target]))}
  }
+ if($filterRemoved){
+  if($record.RegistryBackend){New-RegistryCollectorList $playerProfileKey $ax}
+  else{
+   $current=Read-PlayerIni $playerIni
+   $restore=if($current -ceq $after){$before}else{Add-CollectorOverride $current $ax}
+   Save-PlayerIni $playerIni $current $restore
+  }
+ }
+ if($reverted){Complete-SetupChange $setupChange}
  throw $reason
 }finally{if($playerProfileKey){$playerProfileKey.Dispose()}}
+Set-SetupStep $setupChange Commit
 foreach($temp in $staged.Values){
  try{Remove-Item -LiteralPath $temp -Force}catch{Write-Warning (Get-SetupText '卸载已完成，清理残留文件失败 {0}' $temp)}
 }
+Complete-SetupChange $setupChange
 Write-Output $(if($RemoveHistory){(Get-SetupText 'PotTrace 已卸载，并移除指定数据文件。')}else{(Get-SetupText 'PotTrace 已卸载；播放历史和设置已保留。')})

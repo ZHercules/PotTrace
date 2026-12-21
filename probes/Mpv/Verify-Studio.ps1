@@ -1,6 +1,6 @@
 ﻿# Runs only against an isolated test build under out. No real viewing history.
 param([Parameter(Mandatory=$true)][string]$Directory,[Parameter(Mandatory=$true)][string]$Video,[switch]$BodyFixture,
-      [string]$DiagnosticPackage,[switch]$PersonFixture,[switch]$PauseCapture)
+      [string]$DiagnosticPackage,[switch]$PersonFixture,[switch]$PauseCapture,[switch]$RendererMismatch)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $root=(Resolve-Path -LiteralPath $Directory).Path
@@ -100,6 +100,7 @@ function Set-Control([string]$Name,[double]$Value) {
 }
 $argsList=@("--input-ipc-server=\\.\pipe\$ipc",'--no-osc','--ao=null','--geometry=720x405+30+30','--pause',
             ('--log-file="'+$root+'\playback.log"'),('--'),('"'+$media+'"'))
+if($RendererMismatch){$argsList=@('--vo=gpu')+$argsList}
 $player=Start-Process -FilePath "$root\mpv.exe" -ArgumentList $argsList -WorkingDirectory $root -WindowStyle Hidden -PassThru
 try {
     $created=$player.StartTime.ToFileTimeUtc()
@@ -127,6 +128,18 @@ try {
     Start-Sleep -Milliseconds 500
     $position=Send-Player @('get_property','time-pos')
     Write-Output "start $position, VO $(Send-Player @('get_property','current-vo'))"
+    if($RendererMismatch){
+        $edit=$window.FindFirst([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit))
+        $message=$edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+        if($message -notlike '*portable_config\mpv.conf*' -or $message -notlike '*vo=gpu-next*'){throw 'Missing renderer guidance'}
+        if($player.Modules.ModuleName -contains 'ReShade64.dll'){throw 'Unexpected graphics hook'}
+        Send-Player @('set_property','pause',$false)
+        Start-Sleep -Milliseconds 700
+        if((Send-Player @('get_property','time-pos')) -le $position){throw 'Playback interrupted'}
+        'PASS renderer guidance, no graphics hook, continued playback'
+        return
+    }
     (Get-Control SwitchEffect).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 950
     Show-State 'paused basic'
@@ -211,5 +224,6 @@ try {
     $pipe.Dispose()
     if(!$player.WaitForExit(5000)){[void]$player.CloseMainWindow()}
     if($player.HasExited){"mpv exit $($player.ExitCode)"}
+    if($RendererMismatch -and $panel -and !$panel.WaitForExit(3500)){throw 'Guidance listener outlived mpv'}
     if($PauseCapture -and $oldPolicy){[IO.File]::WriteAllBytes($policy,$oldPolicy)}
 }

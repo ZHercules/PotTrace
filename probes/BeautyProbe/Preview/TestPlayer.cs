@@ -21,6 +21,9 @@ internal sealed class TestPlayer
     private readonly OwnedShader? shader;
     private readonly MemoryMappedViewAccessor? mpv;
     public bool IsMpv => mpv != null;
+    private readonly bool rendererReady = true;
+    public bool RendererReady => mpv != null ? mpv.ReadInt32(12) == 1 : rendererReady;
+    public string Guidance => PotTrace.Localization.StudioGuidance.For(IsMpv, D3D11);
     public bool Installed { get; }
     public bool SupportsBody { get; }
     private readonly string models;
@@ -93,7 +96,7 @@ internal sealed class TestPlayer
             throw new InvalidOperationException(L.T("播放器已更换"));
         var name = FormattableString.Invariant($@"Local\PotTrace.Mpv.{pid}.{process.StartTime.ToFileTimeUtc()}");
         using var file = MemoryMappedFile.OpenExisting(name, MemoryMappedFileRights.ReadWrite);
-        mpv = file.CreateViewAccessor(0, 12);
+        mpv = file.CreateViewAccessor(0, 16);
         while (!process.HasExited)
         {
             process.Refresh();
@@ -131,8 +134,7 @@ internal sealed class TestPlayer
                 if (!string.Equals(meta?.GetValue("ProgramPath") as string, Path.Combine(folder, "PotPlayerMini64.exe"),
                     StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException(L.T("当前播放器与已登记的路径不符"));
             }
-            if (registry ? !ValidProfile(true, File.Exists(ini), renderer) : !MatchesIni(ini, modern))
-                throw new InvalidOperationException(L.T("配置来源或渲染器已改变，请在组件管理中重新检测。"));
+            rendererReady = registry ? ValidProfile(true, File.Exists(ini), renderer) : MatchesIni(ini, modern);
             var version = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
             var components = state.GetProperty("Components").EnumerateArray().Select(v => v.GetString()).ToArray();
             if (state.GetProperty("Product").GetString() != "Studio" || !components.Contains("Beauty") ||
@@ -172,8 +174,10 @@ internal sealed class TestPlayer
         }.ToString();
 
         var exe = Verified(Path.Combine(folder, "PotPlayerMini64.exe"),
+            installed && state.TryGetProperty("LauncherHash", out var launcher) ? launcher.GetString() ?? "" :
             "6F0F63BEE95D6715E0656F8B0BCBCCE0CC3B27F03F012C8B8C4C34557A2E1CB7");
         Verified(Path.Combine(folder, "PotPlayer64.dll"),
+            installed && state.TryGetProperty("LibraryHash", out var library) ? library.GetString() ?? "" :
             modern ? "B72FDFE269DF2062502897E752A0E83A5DB938975A62D8F31D441F7D3E83461E"
                      : "A8DB6C0503449A5E83C3F053AA1E1671A23C06C33A1F36A5EC4E92CDE6D23D12");
         var players = Process.GetProcessesByName("PotPlayerMini64").Where(p =>
@@ -316,6 +320,7 @@ internal sealed class TestPlayer
     public void Apply(Look? look)
     {
         if (look == null) { Reset(true); return; }
+        if (!RendererReady) throw new InvalidOperationException(Guidance);
         if (!Installed) CheckPair();
         if ((bound != null || face != null) && look.Value.Precise != (face is { Basic: false })) Reset();
         bool first = bound == null;
@@ -335,7 +340,7 @@ internal sealed class TestPlayer
             if (paused) Repaint(surface);
             var deadline = Environment.TickCount64 + (IsMpv ? 650 : 180);
             while (!face.Acknowledged && Environment.TickCount64 < deadline) Thread.Sleep(3);
-            if (!face.Acknowledged) throw new InvalidOperationException(L.T("未收到目标视频窗口的渲染回执"));
+            if (!face.Acknowledged) throw new InvalidOperationException(L.T("未收到目标视频窗口的渲染回执") + "\n" + Guidance);
             return;
         }
         shader!.Write(look.Value);

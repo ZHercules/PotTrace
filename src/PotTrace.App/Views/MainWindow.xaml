@@ -20,7 +20,10 @@
      <MenuItem Header="{loc:Tr '跟随系统'}" Tag="auto" Click="LanguageClick"/>
      <MenuItem Header="简体中文" Tag="zh-CN" Click="LanguageClick"/>
      <MenuItem Header="English" Tag="en-US" Click="LanguageClick"/>
-    </MenuItem><MenuItem Header="{loc:Tr '设置'}" Click="SettingsClick"/><MenuItem Header="{loc:Tr '规则说明'}" Click="RulesClick"/><MenuItem x:Name="CheckUpdatesMenu" Header="{loc:Tr '检查更新'}" ToolTip="{loc:Tr '手动查询 GitHub 上的 PotTrace 发布版本（含开发版）'}" Click="CheckUpdatesClick"/></Menu>
+    </MenuItem><MenuItem Header="{loc:Tr '设置'}" Click="SettingsClick"/><MenuItem Header="{loc:Tr '规则说明'}" Click="RulesClick"/><MenuItem x:Name="CheckUpdatesMenu" Header="{loc:Tr '检查更新'}" ToolTip="{loc:Tr '手动查询 GitHub 上的 PotTrace 发布版本（含开发版）'}" >
+     <MenuItem Header="{loc:Tr '在线检查'}" Click="CheckUpdatesClick"/>
+     <MenuItem Header="{loc:Tr '导入离线更新包…'}" Click="ImportUpdateClick"/>
+    </MenuItem></Menu>
    <DockPanel><TextBlock x:Name="ProductBadge" Text="PotTrace" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,12,0"/><TextBlock Text="{loc:Tr '播放统计'}" FontSize="22" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/></DockPanel>
   </DockPanel>
   <Border DockPanel.Dock="Top" Style="{StaticResource Surface}" Padding="10,6" Margin="0,0,0,10">

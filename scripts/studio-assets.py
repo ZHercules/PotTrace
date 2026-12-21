@@ -32,7 +32,7 @@ for name in ('face_recognition_sface_2021dec.onnx', 'SFace-LICENSE', 'ORT-LICENS
 (folder / 'Assets.json').write_text(json.dumps(catalog, indent=2), encoding='ascii')
 (folder / 'ReShade.ini').write_bytes(CONFIG + b'[PotTrace]\nOwner=PotTraceStudio\n')
 shutil.copyfile(args.sdk.parent / 'LICENSE.md', folder / 'ReShade-LICENSE.md')
-extension = bootstrap((ROOT / 'plugin' / SCRIPT).read_bytes()).replace(
+extension = bootstrap((ROOT / 'plugin' / SCRIPT).read_bytes(), studio=True).replace(
     b'PotTrace.PreviewStart.dll', b'PotTrace.StudioStart.dll')
 (folder / SCRIPT).write_bytes(extension)
 if args.offline_setup:

@@ -6,15 +6,18 @@ $app=New-Object Windows.Application
 $timer=New-Object Windows.Threading.DispatcherTimer
 $timer.Interval=[TimeSpan]::FromMilliseconds(600)
 $progress=@{Passed=$false;Error=$null}
+$deadline=[DateTime]::UtcNow.AddSeconds(60)
 $timer.Add_Tick({
+    $dialog=$app.Windows|Where-Object {$_.FindName('Export')}|Select-Object -First 1
+    if((!$dialog -or !$dialog.FindName('Export').IsEnabled -or !$dialog.FindName('DetailsText').Text) -and [DateTime]::UtcNow -lt $deadline){return}
     $timer.Stop()
-    $dialog=$app.Windows[0]
     try{
         $details=$dialog.FindName('DetailsText')
         if(!$details.Text.Contains('[Connection]') -or !$dialog.FindName('Export').IsEnabled){throw 'Missing connection check'}
         foreach($name in 'Repair','Restore','Remove','Undo'){
             if($dialog.FindName($name).IsEnabled){throw 'Unsafe action enabled for source'}
         }
+        if($dialog.FindName('TitleText').Text -match 'Lite' -and !$dialog.FindName('SwitchFull').IsVisible){throw 'Missing Full package option'}
         if(!$dialog.FindName('MpvUpdates').IsEnabled -or !$dialog.FindName('Apply').IsEnabled){throw 'Missing maintenance controls'}
         if($dialog.FindName('Beauty').IsEnabled){
             $face=$dialog.FindName('Face')
@@ -24,8 +27,10 @@ $timer.Add_Tick({
                 if($dialog.FindName($child).IsEnabled -or $dialog.FindName($child).IsChecked){throw 'Face dependency not enforced'}
             }
         }
+        if($dialog.FindName('ConfigureEnvironment').IsChecked -or $dialog.FindName('RestoreEnvironment').IsEnabled){throw 'Unexpected environment selection'}
         $language=$dialog.FindName('LanguageChoice')
         $language.SelectedIndex=1
+        if($dialog.FindName('ConfigureEnvironment').Content -ne 'Configure environment' -or $dialog.FindName('RestoreEnvironment').Content -ne 'Restore environment'){throw 'Missing environment labels'}
         if($details.Text -match '[一-龥]' -or $dialog.FindName('Export').Content -ne 'Export report' -or
            $dialog.FindName('MpvUpdates').Content -ne 'Check updates' -or $dialog.FindName('Body').Content -match '[一-龥]'){throw 'Missing English labels'}
         $language.SelectedIndex=0

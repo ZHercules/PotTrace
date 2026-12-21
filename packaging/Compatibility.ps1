@@ -6,6 +6,45 @@ $playerBuilds=@{
  '1.7.22859.0'='A8DB6C0503449A5E83C3F053AA1E1671A23C06C33A1F36A5EC4E92CDE6D23D12'
 }
 $profileKey='Software\DAUM\PotPlayerMini64'
+# Only the EVR fixture uses the legacy adapter. Other builds use the
+# public extension, profile and DirectShow interfaces, without version offsets.
+function Get-PlayerBuild([string]$Player){
+ $exe="$Player\PotPlayerMini64.exe"
+ $dll="$Player\PotPlayer64.dll"
+ if(!(Test-X64Image $exe) -or !(Test-X64Image $dll $true)){throw '[Version] PotPlayer x64'}
+ $launcher=(Get-Item -LiteralPath $exe).VersionInfo
+ $core=(Get-Item -LiteralPath $dll).VersionInfo
+ if($launcher.ProductName -ne 'PotPlayer' -or
+    $core.ProductName -notin 'Street','PotPlayer' -or $core.OriginalFilename -notin 'PotPlayer.dll','PotPlayer64.dll'){
+  throw '[Version] PotPlayer x64'
+ }
+ # Use the fixed PE fields across release families. Normalize the display version
+ # too so a shorter label cannot move a pinned build into the untested path.
+ $version=$core.FileMajorPart,$core.FileMinorPart,$core.FileBuildPart,$core.FilePrivatePart -join '.'
+ $label=$core.FileVersion -replace '\s*,\s*','.'
+ if($label -match '^\s*v?([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})(?:\.([0-9]{1,5}))?(?:$|[-+ ])'){
+  $display=([int]$Matches[1]),([int]$Matches[2]),([int]$Matches[3]),([int]$Matches[4]) -join '.'
+  if($version -eq '0.0.0.0'){$version=$display}
+  if($playerBuilds.ContainsKey($display) -and $display -ne $version){throw '[Version] Inconsistent PotPlayer core'}
+ }
+ if($version -eq '0.0.0.0'){throw '[Version] PotPlayer core version'}
+ $exeHash=(Get-FileHash -LiteralPath $exe).Hash
+ $dllHash=(Get-FileHash -LiteralPath $dll).Hash
+ $known=$playerBuilds.ContainsKey($version)
+ $exact=$known -and $exeHash -eq $playerExeHash -and $dllHash -eq $playerBuilds[$version]
+ # Keep rejecting changed files of a pinned build unless the publisher signed the replacement.
+ if($known -and !$exact){
+  foreach($file in $exe,$dll){
+   if(($file -eq $exe -and $exeHash -eq $playerExeHash) -or ($file -eq $dll -and $dllHash -eq $playerBuilds[$version])){continue}
+   $sig=Get-AuthenticodeSignature -LiteralPath $file
+   if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(?i)\b(Kakao|Daum)\b'){
+    if($file -eq $exe){throw '[Launcher] PotPlayerMini64.exe SHA-256'}
+    throw '[Library] PotPlayer64.dll SHA-256'
+   }
+  }
+ }
+ [pscustomobject]@{Version=$version;Modern=($version -ne '1.7.22859.0');Exact=$exact;Exe=$exeHash;Dll=$dllHash}
+}
 function Test-RegisteredPlayer([string]$Exe){
  $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\DAUM\PotPlayer64')
  try{return ($key -and $key.GetValue('ProgramPath') -eq $Exe)}finally{if($key){$key.Dispose()}}
@@ -94,13 +133,7 @@ function Test-PlayerBundle($Manifest){
   Add-Check Bundle Core Fail (Get-SetupText '安装包文件校验失败。') (Get-SetupText '请重新解压完整安装包。')
   return
  }
- try{
-  Assert-DesktopRuntime "$PSScriptRoot\app" $Manifest.Edition
-  Add-Check Runtime Core Pass (Get-SetupText '桌面运行时启动成功。')
- }catch{
-  $advice=if($Manifest.Edition -eq 'Lite'){Get-SetupText '请修复 .NET 10 Desktop Runtime x64 或改用 Full。'}else{Get-SetupText '请重新解压完整安装包。'}
-  Add-Check Runtime Core Fail (Get-SetupText '桌面运行时启动失败。') $advice
- }
+ $checks.Add((Get-DesktopRuntimeCheck "$PSScriptRoot\app" $Manifest.Edition))
 }
 function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly){
  $ErrorActionPreference='Stop'
@@ -116,43 +149,45 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
  $iniText=$null
  $gpu=$null
  $version='unknown'
+ $build=$null
+ $matched=$false
  $backend='unknown'
  $token=$null
  $canFix=$false
  $canUndo=$false
  if(!$ProfileOnly){
   Test-SetupSystem
+  if($Manifest.Variant -eq 'win10'){
+   Add-Check Variant Core Warn (Get-SetupText 'Windows 10 兼容版。统计窗口和美颜面板未启用 CET 硬件堆栈保护。') (Get-SetupText '仅在常规包因系统 CET 支持不完整而无法启动时使用。')
+  }
   if($Manifest.Files){Test-PlayerBundle $Manifest}
  }
  $safe=$true
  try{foreach($path in $Player,$exe,$dll,$ini,$plugin,"$plugin\pottrace-install.json"){Assert-NoRedirect $path}}
  catch{$safe=$false;Add-Check Path Core Fail (Get-SetupText '目录不可访问或包含链接。') (Get-SetupText '选择实际播放器目录，检查权限和重定向。')}
  if($safe){
+  try{Assert-SetupIdle $Player potplayer}catch{
+   $safe=$false
+   Add-Check Recovery Core Fail (Get-SetupText '发现未完成的维护操作。请保留现场与恢复文件，核对上次操作后重试。')
+  }
+ }
+ if($safe){
   if(![IO.File]::Exists($exe) -or ![IO.File]::Exists($dll)){
    Add-Check Files Core Fail (Get-SetupText '缺少 PotPlayerMini64.exe 或 PotPlayer64.dll。') (Get-SetupText '请选择完整的 x64 播放器目录。')
   }else{
    try{
-    $raw=(Get-Item -LiteralPath $dll).VersionInfo.FileVersion
-    if($raw -match '^\d{1,5}(,\s*\d{1,5}){3}$'){$version=$raw -replace ',\s*','.'}
-    $exeHash=(Get-FileHash -LiteralPath $exe).Hash
-    $dllHash=(Get-FileHash -LiteralPath $dll).Hash
-    $exeId=$exeHash.Substring(0,12)
-    $dllId=$dllHash.Substring(0,12)
-    if(!$playerBuilds.ContainsKey($version)){
-     Add-Check Version Core Fail (Get-SetupText '核心版本 {0} 未适配（SHA-256 前缀 {1}）。' $version $dllId) (Get-SetupText '支持 1.7.23172.0 和 1.7.22859.0 x64。')
-    }else{
-     Add-Check Version Core Pass "PotPlayer $version"
-     $scope=if($version -eq '1.7.23172.0'){'Core'}else{'Studio'}
-     if($exeHash -ne $playerExeHash){
-      Add-Check Launcher $scope Fail (Get-SetupText 'PotPlayerMini64.exe SHA-256 前缀 {0}，构建不匹配。' $exeId) (Get-SetupText '检查是否混用启动器或重新打包。请使用已验证原版。')
-     }else{Add-Check Launcher $scope Pass (Get-SetupText 'x64 启动器校验通过 · SHA-256 前缀 {0}' $exeId)}
-     if($dllHash -ne $playerBuilds[$version]){
-      Add-Check Library $scope Fail (Get-SetupText 'PotPlayer64.dll SHA-256 前缀 {0}，构建不匹配。' $dllId) (Get-SetupText '同版本号可能有不同构建，请核对原版安装包。')
-     }else{Add-Check Library $scope Pass (Get-SetupText '核心 DLL 校验通过 · SHA-256 前缀 {0}' $dllId)}
-    }
-   }catch{Add-Check Files Core Fail (Get-SetupText '播放器文件无法读取或校验。') (Get-SetupText '请核对文件占用和读取权限。')}
+    $build=Get-PlayerBuild $Player
+    $version=$build.Version
+    if($build.Exact){Add-Check Version Core Pass "PotPlayer $version"}
+    else{Add-Check Version Core Warn "PotPlayer $version x64" (Get-SetupText '此构建未完成实播验收。安装后请验证本地影片统计和画面。')}
+    Add-Check Launcher Core Pass "PotPlayerMini64.exe · x64 · SHA-256 $($build.Exe.Substring(0,12))"
+    Add-Check Library Core Pass "PotPlayer64.dll · x64 · SHA-256 $($build.Dll.Substring(0,12))"
+   }catch{
+    $id=if($_.Exception.Message -match '^\[(Launcher|Library|Version)\]'){$Matches[1]}else{'Files'}
+    Add-Check $id Core Fail (Get-SetupText '播放器文件或版本校验失败。') (Get-SetupText '请使用可信的 PotPlayer x64 完整安装，避免混用启动器和核心文件。')
+   }
   }
-  $modern=$version -eq '1.7.23172.0'
+  $modern=$build.Modern
   if([IO.File]::Exists($ini)){
    $backend='INI'
    try{
@@ -170,14 +205,14 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
     Add-Check Profile Core Pass (Get-SetupText '当前用户注册表 · ProgramPath 与目标一致。')
    }catch{Add-Check Profile Core Fail (Get-SetupText '当前用户的 ProgramPath 缺失或指向其他目录。') (Get-SetupText '请选择当前账户登记的播放器。请勿手动伪造注册表路径。')}
   }
-  if($backend -ne 'unknown' -and $playerBuilds.ContainsKey($version)){
+  if($backend -ne 'unknown' -and $build){
    $target=if($modern){(Get-SetupText '内置 D3D11（VideoRen2=15）')}else{(Get-SetupText '默认 EVR（无 VideoRen2 覆盖）')}
    try{
     $config=Read-RendererProfile $Player $backend
     $actual=if($null -eq $config.Value){(Get-SetupText '未显式设置')}else{"VideoRen2=$($config.Value)"}
     $matched=if($modern){$config.Value -eq 15}else{$null -eq $config.Value}
     if($matched){Add-Check Renderer Studio Pass (Get-SetupText '配置为{0}。' $target)}
-    else{Add-Check Renderer Studio Fail (Get-SetupText '当前{0}，需要{1}。' $actual $target) (Get-SetupText '可在播放器中调整，或退出后选择修复渲染器。')}
+    else{Add-Check Renderer Studio Warn (Get-SetupText '当前{0}，需要{1}。' $actual $target) (Get-SetupText '可先安装。使用前打开 PotPlayer → F5 → 视频 → 视频渲染器，选择{0}并重启。' $target)}
    }catch{
     $reason=if($backend -eq 'INI'){(Get-SetupText '请核对唯一的 [Settings] 和 VideoRen2，避免重复、错节或无效数值。')}else{(Get-SetupText '请检查当前用户 Settings 和 VideoRen2 的 DWORD 类型。')}
     Add-Check Renderer Studio Fail (Get-SetupText '无法安全判定渲染器配置。') $reason
@@ -225,18 +260,31 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
    if($missing){Add-Check Missing Core Warn (Get-SetupText '部分已登记组件文件缺失。') (Get-SetupText '请使用匹配的安装包，确认组件选择并点“应用更改”补齐。')}
    $key=$null
    $ax="$plugin\PotTrace.Collector.ax"
+   $reason=$null
    try{
     if($backend -eq 'Registry'){
      $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($profileKey)
      if(!$key){throw 'profile'}
      if($state.Collector){Assert-RegistryCollectorList $key $ax}
-     elseif($key.GetSubKeyNames() -contains 'Override'){throw 'existing'}
+     else{
+      $layout=Get-RegistryFilterLayout $key $ax
+      if($layout -ne 'Absent'){
+       $reason=switch($layout){
+        'Duplicate' {Get-SetupText '已有相同路径或 CLSID 的采集滤镜，请先核对原安装。'}
+        'Invalid' {Get-SetupText '外部滤镜编号、字段类型或结束标记异常。'}
+        default {Get-SetupText '已识别现有注册表滤镜列表。追加采集器尚待实播验证，原列表保持不变。'}
+       }
+       throw 'existing'
+      }
+     }
     }elseif($backend -eq 'INI' -and $iniText){
      if($state.Collector){$null=Remove-CollectorOverride $iniText $ax ([bool]$state.HadTerminator)}
      else{$null=Add-CollectorOverride $iniText $ax}
     }else{throw 'unknown'}
     Add-Check Filters Core Pass (Get-SetupText '采集滤镜列表检查通过。')
-   }catch{Add-Check Filters Core Fail (Get-SetupText '无法安全登记采集滤镜。') (Get-SetupText '检查已有 Override 外部滤镜、序号及 PotTrace 登记。不自动删除或改排。')}
+   }catch{
+    if(!$reason){$reason=Get-SetupText '无法安全登记采集滤镜。'}
+    Add-Check Filters Core Fail $reason (Get-SetupText '检查已有 Override 外部滤镜、序号及 PotTrace 登记。不自动删除或改排。')}
    finally{if($key){$key.Dispose()}}
    try{
     Assert-StudioOwnership $Player $state $true
@@ -246,7 +294,7 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
     $file=if($_.Exception.Message -match '(?i)\b(dxgi\.dll|d3d9\.dll|ReShade(?:Preset)?\.ini|ReShade\.log|ReShade64\.dll|PotTraceFace\.addon64|PotTrace\.StudioStart\.dll)\b'){$Matches[1]}else{(Get-SetupText '图形插件或目录')}
     Add-Check Graphics Studio Fail (Get-SetupText '{0} 冲突、未登记或已修改。' $file) (Get-SetupText '请核对文件所属组件，先用原管理器处理。保留第三方文件。')
    }
-   if($playerBuilds.ContainsKey($version)){
+   if($build){
     $gpu=Test-SetupGraphics $modern
     Test-LiveGraphics $exe $modern
    }
@@ -268,7 +316,7 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
      }else{Add-Check Backup Studio Warn (Get-SetupText '修复后渲染器已改变。') (Get-SetupText '已保留旧备份，禁止覆盖或强行撤销。')}
     }else{
      $token=$config.Token
-     $canFix=!$matched -and $gpu -like 'D3D*'
+     $canFix=$build.Exact -and !$matched -and $gpu -like 'D3D*'
     }
    }catch{Add-Check Backup Studio Warn (Get-SetupText '无法安全读取修复备份。') (Get-SetupText '检查当前账户 PotTrace 的 RendererBackup 目录。')}
   }
@@ -284,7 +332,7 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
   InstalledVersion=$plan.InstalledVersion;VersionAction=$plan.Action
   Package=$pkg;Version=$version;Backend=$backend;Checks=$checks.ToArray()
   CoreReady=(@($blocked | Where-Object {$_.Scope -eq 'Core'}).Count -eq 0)
-  StudioReady=($blocked.Count -eq 0);CanFix=($canFix -or $repairFiles);CanUndo=$canUndo
+  StudioInstallable=($blocked.Count -eq 0);StudioReady=($blocked.Count -eq 0 -and $matched);CanFix=($canFix -or $repairFiles);CanUndo=$canUndo
   CanRepairRenderer=$canFix;CanRepairFiles=$repairFiles
   Token=(Get-SetupToken "$Player|$version|$backend|$token")
  }
@@ -298,6 +346,10 @@ function Assert-StudioPlayer([string]$Player){
 # Only stable categories go into shared reports. Keep native exception details local.
 function Get-SetupFailure([string]$Action,[Exception]$Exception){
  $operation=@{Install=(Get-SetupText '安装或更新');Rollback=(Get-SetupText '回退');Uninstall=(Get-SetupText '卸载')}[$Action]
+ $runtime=$Exception.Data['PotTrace.RuntimeCheck']
+ if($runtime){
+  return [pscustomobject]@{Id='Setup.Runtime';Scope='Core';Status='Fail';Message=$runtime.Message;Advice=$runtime.Advice;Probe=$runtime.Probe}
+ }
  $id,$advice=switch -Regex ($Exception.ToString()){
   '无法自动恢复|回退失败|could not restore automatically|rollback failed' {'Recovery',(Get-SetupText '请保留回退目录，核对登记与备份后再操作。');break}
   'Desktop Runtime' {'Runtime',(Get-SetupText '请修复 .NET 10 Desktop Runtime x64 或改用 Full。');break}
