@@ -4,7 +4,7 @@
 
 PotTrace tracks local video playback in **PotPlayer and mpv on Windows 11 x64**. See how often you open each movie, how long you watch and which scenes you replay. Each player keeps its own local history. Studio adds real-time face and body effects in the video window.
 
-**[Download v0.3.3 and checksums](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.3)** · [Choose a package](#choose-a-package) · [PotPlayer setup](#potplayer-setup) · [mpv setup](#mpv-setup) · [Compatibility](#compatibility) · [Studio](#studio) · [How tracking works](#how-tracking-works) · [Troubleshooting](#troubleshooting) · [Build and test](#build-and-test)
+**[Download v0.3.3 and checksums](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.3)** · [Choose a package](#choose-a-package) · [PotPlayer setup](#potplayer-setup) · [mpv setup](#mpv-setup) · [Compatibility](#compatibility) · [Studio](#studio) · [How tracking works](#how-tracking-works) · [Troubleshooting](#troubleshooting) · [❤️ Support PotTrace](#support-pottrace) · [Build and test](#build-and-test)
 
 **New in v0.3.3** — Choose individual Studio components for mpv, upgrade a managed copy in place, roll back or uninstall. Pausing tracking stops media sampling while Studio stays available. Both players offer installation checks, diagnostics, repairs and manual update checks.
 
@@ -180,6 +180,18 @@ The PotPlayer history window includes **Check for updates**. It queries [GitHub 
 **Totals but no segments?** Select Detailed capture before reopening the movie. Simple sessions have no segment history. Detailed sessions need a continuous interval over five seconds.
 
 **How accurate is the start time?** On the verified 1.7.23172.0 D3D11 profile the collector compares path, position and stream observations to distinguish the current movie from a preloaded episode. An immediate pause before the first frame can undercount initial time. Accuracy below 0.1 seconds is not guaranteed. Very short seeks may fall between samples. Real sleep and wake cycles and long runs still need validation.
+
+## Support PotTrace
+
+If PotTrace helps you find a favorite scene or keep track of what you watch, consider buying me a coffee. Your support helps fund new features, compatibility testing for PotPlayer and mpv, and ongoing maintenance.
+
+Sponsorship is optional, and any amount is welcome. All features are free to use. You can also [star PotTrace on GitHub](https://github.com/ZHercules/PotTrace) or [report a bug or suggest a feature](https://github.com/ZHercules/PotTrace/issues).
+
+### Sponsor acknowledgments
+
+Thank you to the sponsors listed here and to everyone who chose to remain anonymous.
+
+- **Cyclotrimethylenetrinitramine**
 
 ## Build and test
 
