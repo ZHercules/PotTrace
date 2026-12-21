@@ -22,6 +22,7 @@ $opts=@{MpvDirectory=$player;AssetDirectory=$AssetDirectory;AcceptMetrics=$true}
 $first=if($Previous){$Previous}else{$Standard}
 & "$first\Install.ps1" -MpvDirectory $source -Destination $player
 $id=[IO.File]::ReadAllText("$player\app\mpv.id")
+$legacyData=![IO.File]::Exists("$player\Data\pottrace-owner.json")
 $history="$player\Data\pottrace.db"
 python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(open(sys.argv[2],encoding='utf-8-sig').read()); c.close()" $history "$repo\src\PotTrace.Storage\Migrations\001_initial.sql"
 if($LASTEXITCODE){throw 'Cannot create legacy history fixture'}
@@ -108,10 +109,18 @@ Check (!(Test-Path "$player\Data\pottrace-environment.json")) 'Environment backu
 Check (!(Test-Path "$player\app\PotTrace.exe") -and !(Test-Path "$player\portable_config\scripts\PotTrace.dll")) 'plugin not removed'
 Check ((Get-FileHash -LiteralPath $history).Hash -eq $historyHash) 'uninstall lost history'
 Check ([IO.File]::ReadAllText("$player\portable_config\input.conf") -eq 'custom') 'uninstall lost profile'
+if($legacyData){
+    $receipt=Get-Content -LiteralPath "$player\Data\pottrace-owner.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    Check ($receipt.ReconnectId -ceq $id -and !$receipt.Owner) 'legacy receipt should allow reconnect only'
+}
 & "$Standard\Manage.ps1" -Action Reconnect -MpvDirectory $player -Components Core
 Verify-Data
 Check ((Read-State).Product -eq 'Standard') 'retained data was not reconnected'
 Check (!(Test-Path "$player\.pottrace-previous")) 'reconnect created a nonexistent previous installation'
+if($legacyData){
+    Reject {& "$Standard\Manage.ps1" -Action Uninstall -MpvDirectory $player -DeleteData}
+    Verify-Data
+}
 & "$Standard\Manage.ps1" -Action Uninstall -MpvDirectory $player
 $erase="$root\erase"
 & "$Standard\Install.ps1" -MpvDirectory $source -Destination $erase
