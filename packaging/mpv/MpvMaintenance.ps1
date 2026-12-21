@@ -31,10 +31,12 @@ function Get-RetainedMpv([string]$Player){
     Assert-NoRedirect $path
     Assert-NoRedirect "$Player\mpv.exe"
     $receipt=[IO.File]::ReadAllText($path)|ConvertFrom-Json
-    if($receipt.Owner -cnotmatch '^[a-f0-9]{32}\z' -or !(Test-MpvPlayer "$Player\mpv.exe") -or
+    $id=if($receipt.ReconnectId){$receipt.ReconnectId}else{$receipt.Owner}
+    if(($receipt.ReconnectId -and $receipt.Owner) -or $id -isnot [string] -or
+       $id -cnotmatch '^[a-f0-9]{32}\z' -or !(Test-MpvPlayer "$Player\mpv.exe") -or
        $receipt.PlayerHash -ne (Get-MpvFileHash "$Player\mpv.exe")){throw '[Record] Retained player identity mismatch'}
     if(Get-Process mpv -ErrorAction SilentlyContinue|Where-Object {$_.Path -eq "$Player\mpv.exe"}){throw '[Closed] Close this copy first'}
-    [pscustomobject]@{Id=$receipt.Owner;State=$null}
+    [pscustomobject]@{Id=$id;State=$null}
 }
 function Get-MpvLink([string]$Folder){
     if(!$Folder){$Folder=[Environment]::GetFolderPath('Programs')}
@@ -190,6 +192,14 @@ function Invoke-MpvMaintenance {
         $setupChange=Start-SetupChange $Player mpv $Action $work.Substring($work.Length-32)
         Set-SetupStep $setupChange Switch
         if($Action -eq 'Uninstall'){
+            # Legacy managed copies prove player identity but not exclusive data ownership.
+            # Record only the reconnect ID. Cleanup still requires the original Owner.
+            $receipt="$Player\Data\pottrace-owner.json"
+            if(!$DeleteData -and !(Test-Path -LiteralPath $receipt)){
+                $retained=@{ReconnectId=$current.Id;PlayerHash=$current.Marker.PlayerHash}
+                [IO.File]::WriteAllText("$work\retained.json",($retained|ConvertTo-Json))
+                Move-MpvItem "$work\retained.json" $receipt
+            }
             $linkPath=Get-MpvLink
             if([IO.File]::Exists($linkPath)){
                 $link=(New-Object -ComObject WScript.Shell).CreateShortcut($linkPath)
