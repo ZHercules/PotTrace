@@ -1,8 +1,10 @@
 # PotTrace for mpv
 
-[English](#english) · [下载 v0.3.3 开发版 / Download v0.3.3](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.3)
+[English](#english) · [下载 v0.3.4 开发版 / Download v0.3.4](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.4)
 
-适配 Windows 11 x64 上的 mpv 0.42.0。需要带 C 插件支持的完整版。Studio 使用 D3D11、gpu-next 和 8 位 SDR 输出，建议一次只打开一个 Studio 视频窗口。此版本为开发预览，未验证 HDR、其他渲染器和长时间连续播放。
+**已完成安装的用户可选更新至 v0.3.4。** 当前版本运行正常时可继续使用。[Update 和 Upgrade 使用说明](https://github.com/ZHercules/PotTrace/blob/v0.3.4/docs/maintenance.md)
+
+实播基准为 Windows 11 x64 上的 mpv 0.42.0。需要带 C 插件支持的完整版。Studio 使用 D3D11、gpu-next 和 8 位 SDR 输出，建议一次只打开一个 Studio 视频窗口。此版本为开发预览，未验证 HDR、其他渲染器和长时间连续播放。
 
 | 版本 | 功能 | 安装条件 |
 | --- | --- | --- |
@@ -15,12 +17,29 @@ Lite 缩小的是安装包下载体积。两个 Lite 包都要求安装 [Windows
 
 **Studio Lite 资源**　准备一个目录，放入 `ReShade_Setup_6.9.0_Addon.exe` 或匹配的 `ReShade64.dll`。安装器仅提取并校验固定版本的图形库。可将 `payload/app/Assets.json` 列出的九个模型及依赖文件放在同一目录。双击安装时若有缺失，输入 Y 才会下载。离线用户也可使用 PotPlayer Studio Full 解压后的 `studio/offline` 目录。命令行安装时用 `-AssetDirectory` 指定资源目录，只有加上 `-DownloadModels` 才允许联网补齐缺失资源。安装前须确认 MediaPipe 指标说明。
 
+## 一键环境配置
+
+v0.3.4 可检测其他 mpv x64 版本，包括开发版和自定义构建。版本号带后缀时仅显示可识别的数字部分，无法解析时显示「版本未知」并进一步核对文件身份。未验证构建会显示警告。安装前及便携副本启用前都须通过 C 插件加载和统计通道应答测试。请只选择可信的本地播放器，检测会启动所选程序。
+
+- **安装或更改组件** 时可勾选 **一键环境配置**。默认不勾选。它只操作独立便携副本，启用脚本加载、恢复播放统计并切换到详细模式。选装美颜时会配置可用的 Studio 输出。首次创建 Studio 副本自带输出预设，升级现有副本时默认保留个人渲染器。
+- **仅渲染器不匹配** 时也能安装。打开图像功能会提示检查便携目录中的 `portable_config\mpv.conf`。使用下面的全局设置，排查预设或命令行覆盖后重启。如果构建缺少所需输出，需换用支持相应输出的播放器。
+- **还原** 时请退出副本、面板和托盘，用 **组件管理.cmd** 选择便携副本的 `mpv.exe`，点击 **一键还原配置**。恢复原有选项，保留无关设置、组件和历史。卸载也会自动还原。备份位于 `Data\pottrace-environment.json`。使用一键配置新建的 Studio 副本还原后使用 mpv 默认输出。恢复后不满足条件的功能暂不可用。
+
+```ini
+vo=gpu-next
+gpu-api=d3d11
+gpu-context=d3d11
+d3d11-output-mode=window
+d3d11-output-format=rgba8
+d3d11-output-csp=srgb
+```
+
 ## 组件管理与版本维护
 
-v0.3.3 支持管理已有的便携副本。v0.3.2 更新包创建的受管副本可以用新版管理器升级。更早且没有归属标记的副本请先备份，再安装到新目录。
+v0.3.4 支持管理已有的便携副本。v0.3.2 更新包创建的受管副本可以用新版管理器升级。更早且没有归属标记的副本请先备份，再安装到新目录。
 
 1. 双击 **Install.cmd** 或 **组件管理.cmd**，选择原版 `mpv.exe` 创建独立副本。选择已安装的副本可调整组件。Studio 包可仅安装统计，也可选基础美颜、精准面部、美体和人物同步。后两项各自依赖精准面部。仅选择基础美颜时无需 AI 模型。
-2. 统计窗口和管理器的 **检查更新** 由用户手动触发，通过 GitHub 查询匹配 mpv 产品及 Lite / Full 规格的发行包。不会自动下载或安装。原版播放器尚未安装 PotTrace 时，管理器比较当前安装包版本。切换规格请使用目标包。
+2. 手动选择 **检查更新** 才会联网。确认后下载并校验匹配的维护包，或从统计窗口导入离线包。已有受管副本可用 Update 保留原规格，v0.3.4 Standard 可用 Upgrade 增加 Studio。切换 Lite / Full 时请使用完整安装器。
 3. 先备份历史并退出副本、面板和托盘。在目标包中选择已安装副本，核对版本与勾选项后应用。降级需确认。更新会先在临时目录自检，再替换程序，保留独立标识和 Data。确认后仅保留上一次程序快照。**回退上一版** 切换程序及组件，统计库仍保持当前内容。旧程序可能无法读取新库。**撤销修复** 只撤销对应版本的文件修复。
 4. 可选的开始菜单快捷方式使用 **Ctrl+Alt+Shift+P** 冷启动统计。默认不创建。移动便携目录前先取消快捷方式，再在新位置启用，以免旧路径失效。
 5. **快速卸载.cmd** 可移除本副本的 PotTrace、修复及回退文件，保留便携播放器、个人配置和原版 mpv。默认保留 Data。删除全部历史与设置需要额外确认。彻底移除整个便携副本时，请先备份，再自行删除该副本目录。
@@ -51,7 +70,13 @@ Studio 仅在当前影片内保留用于人物同步的特征，只同步手动�
 
 ## English
 
-This development preview targets a C-plugin-enabled mpv 0.42.0 x64 on Windows 11. Standard includes local history, session details, library management, heatmaps, bilingual UI and dark mode. Studio adds face and body effects, mesh editing and within-film person matching.
+**v0.3.4 is optional for existing installations.** If your current setup works well, you can keep it. [Update and Upgrade guide](https://github.com/ZHercules/PotTrace/blob/v0.3.4/README_EN.md#updating-an-existing-installation)
+
+The installer provides **Configure environment** and **Restore environment** in **Manage.cmd**. The optional checkbox enables script loading, resumes detailed tracking and configures Studio output when Beauty is selected. The original player is untouched. A renderer mismatch leaves effects unavailable and shows the settings for `portable_config\mpv.conf` listed [above](#一键环境配置). Check launch overrides and restart. Exit the player, panel and tray before restoring the portable copy. Uninstall automatically restores managed settings. Keep `Data\pottrace-environment.json` until then.
+
+The playback reference is mpv 0.42.0 x64 on Windows 11. The installer also accepts development and custom version labels. Setup warns about untested builds and displays “Unknown version” if it cannot extract a version number. Choose a trusted local player. Setup starts mpv to verify the C plugin and tracking connection before installation and again in the staged copy.
+
+Standard includes local history, session details, library management, heatmaps, bilingual UI and dark mode. Studio adds face and body effects, mesh editing and within-film person matching.
 
 **Lite and Full** are available for both products. Lite requires the [.NET 10 Desktop Runtime for Windows x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). Full includes the runtime and, for Studio, all offline graphics and model resources. All four packages require an existing copy of mpv.
 
@@ -70,10 +95,10 @@ Each installation has its own ID and `Data` directory. Use the File menu to back
 
 ### Components and maintenance
 
-PotTrace v0.3.3 can update a managed copy created by the refreshed v0.3.2 installer. Back up older, unmarked installations and use a new folder.
+PotTrace v0.3.4 can update a managed copy created by the refreshed v0.3.2 installer. Back up older, unmarked installations and use a new folder.
 
 - Run **Install.cmd** or **Manage.cmd**. Select the original executable to create a portable copy, or select a managed copy to change components. Studio can install tracking alone, basic beauty without AI, or precision face with optional body and person matching.
-- **Check updates** in the manager or statistics window looks for matching mpv releases on GitHub on request. For a fresh install it compares the package version. There is no automatic download. Choose the desired package to switch products or editions.
+- **Check updates** runs on demand. Confirm before downloading the matching package, or import a verified offline ZIP from the history window. Use Update to keep your edition or Upgrade to add Studio at the same version.
 - Back up history and exit the player, panel and tray before applying changes. Setup tests a staged copy before activation. Downgrades require confirmation. Rollback restores the previous program and components while keeping current Data and the private channel. Older software may require the database backup taken before an upgrade. Undo repair only reverses file repairs.
 - Optional **Ctrl+Alt+Shift+P** starts statistics through a Start menu shortcut. Disable the shortcut before moving the copy and enable it again at the new location.
 - **Uninstall.cmd** removes PotTrace, repair backups and the rollback snapshot. The portable player and personal profile remain. Keeping Data is the default. Removing history and settings requires a second confirmation.
@@ -107,12 +132,12 @@ The refreshed v0.3.2 packages include `Manage.ps1` and keep the same version num
 
 ```powershell
 # Build all four packages and check their contents.
-./scripts/publish-mpv.ps1 -Version 0.3.3 -Product All -Edition Both -ReShadeInclude $include -OfflineSetup $setup
-python tests/packaging/verify_mpv_editions.py 0.3.3
+./scripts/publish-mpv.ps1 -Version 0.3.4 -Product All -Edition Both -ReShadeInclude $include -OfflineSetup $setup
+python tests/packaging/verify_mpv_editions.py 0.3.4
 ./tests/packaging/Verify-MpvDiagnostics.ps1 -Package $package -MpvDirectory $original -AssetDirectory $assets
 ./tests/packaging/Verify-MpvManager.ps1 -Package $package -MpvDirectory $original
 # Alternatively, build just the two Lite packages without offline assets.
-./scripts/publish-mpv.ps1 -Version 0.3.3 -Product All -Edition Lite -ReShadeInclude $include
+./scripts/publish-mpv.ps1 -Version 0.3.4 -Product All -Edition Lite -ReShadeInclude $include
 python probes/Mpv/verify_history.py out/mpv-test <clip-a> <clip-b> --policy
 ./tests/packaging/Verify-MpvLifecycle.ps1 -MpvDirectory $original -Standard $standard -Studio $studio -AssetDirectory $assets
 ./tests/packaging/Verify-MpvUpdates.ps1 -Package $studio

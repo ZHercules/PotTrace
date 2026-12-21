@@ -5,6 +5,17 @@ using PotTrace.BeautyPreview;
 public class PreviewTests
 {
     [Theory]
+    [InlineData(false, true, "F5", "Direct3D 11")]
+    [InlineData(false, false, "F5", "EVR")]
+    [InlineData(true, true, "mpv.conf", "gpu-next")]
+    public void StudioGuidanceNamesTheConfigurationPath(bool mpv, bool modern, string path, string target)
+    {
+        var message = PotTrace.Localization.StudioGuidance.For(mpv, modern);
+        Assert.Contains(path, message);
+        Assert.Contains(target, message);
+    }
+
+    [Theory]
     [InlineData(true, false, 15, true)]
     [InlineData(true, false, 1, false)]
     [InlineData(true, true, 15, false)]

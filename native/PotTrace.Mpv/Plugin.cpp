@@ -20,6 +20,11 @@ std::string property(mpv_handle* h,const char* key) {
     mpv_free(raw);
     return result;
 }
+bool studioOptions(mpv_handle* h) {
+    return property(h,"options/vo")=="gpu-next" && property(h,"options/gpu-api")=="d3d11"
+        && property(h,"options/gpu-context")=="d3d11" && property(h,"options/d3d11-output-mode")=="window"
+        && property(h,"options/d3d11-output-format")=="rgba8" && property(h,"options/d3d11-output-csp")=="srgb";
+}
 bool flag(mpv_handle* h,const char* key) {
     int value=0;
     return mpv_get_property(h,key,MPV_FORMAT_FLAG,&value)>=0 && value!=0;
@@ -158,6 +163,7 @@ public:
     Playback(mpv_handle* handle,Transport& sender,Surface* view,const fs::path& root)
         :h(handle),wire(sender),surface(view),policy((root/L"Data/capture-policy.json").wstring()){}
     void run() {
+        if (surface) mpv_observe_property(h,2,"current-vo",MPV_FORMAT_NONE);
         for (auto key:{"pause","speed","paused-for-cache"})
             mpv_observe_property(h,1,key,MPV_FORMAT_NONE);
         emit(wire,"InstanceStarted",now(),utc());
@@ -168,6 +174,15 @@ public:
                 event->event_id==MPV_EVENT_FILE_LOADED || event->event_id==MPV_EVENT_SHUTDOWN ||
                 event->event_id==MPV_EVENT_QUEUE_OVERFLOW) loaded=false;
             checkPolicy(now());
+            if (surface && (event->event_id==MPV_EVENT_VIDEO_RECONFIG ||
+                    event->event_id==MPV_EVENT_PLAYBACK_RESTART ||
+                    (event->event_id==MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata==2))) {
+                // During window creation current-vo is temporarily unavailable.
+                // Keep the startup decision until mpv reports a real output.
+                const auto output=property(h,"current-vo");
+                if (!output.empty()) InterlockedExchange(&surface->rendererReady,
+                    output=="gpu-next" && studioOptions(h));
+            }
             switch(event->event_id) {
                 case MPV_EVENT_SHUTDOWN: close(); return;
                 case MPV_EVENT_START_FILE:
@@ -239,9 +254,13 @@ extern "C" __declspec(dllexport) int mpv_open_cplugin(mpv_handle *h) try {
     SurfaceLink link(true);
     Surface* surface=nullptr;
     if (link.view && fs::is_regular_file(root/L"PotTraceFace.addon64") &&
-        fs::is_regular_file(root/L"ReShade.ini") && fs::is_regular_file(app/L"PotTrace.BeautyPreview.exe") &&
-        LoadLibraryExW((app/L"ReShade64.dll").c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32)) {
-        surface=link.view;
+        fs::is_regular_file(root/L"ReShade.ini") && fs::is_regular_file(app/L"PotTrace.BeautyPreview.exe")) {
+        // Keep the guidance listener available even with a different --vo.
+        if (studioOptions(h) && LoadLibraryExW((app/L"ReShade64.dll").c_str(),nullptr,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+            surface=link.view;
+            InterlockedExchange(&surface->rendererReady,1);
+        }
         startPanel(root);
     }
     std::thread sender([&]{ try { transport(&wire); } catch (...) { wire.stop=true; } });

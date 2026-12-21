@@ -229,7 +229,7 @@ void previewFrame(api::swapchain* chain,const api::rect* src,const api::rect* de
 #ifdef POTTRACE_MPV
     static pottrace::mpv::SurfaceLink media(false);
     const auto view=media.view;
-    if (!view || !view->bound || std::abs(view->current)!=view->bound) {
+    if (!view || !view->rendererReady || !view->bound || std::abs(view->current)!=view->bound) {
         if (gpu->source) *gpu={};
         return;
     }

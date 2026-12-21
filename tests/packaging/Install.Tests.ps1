@@ -14,7 +14,7 @@ Describe 'Windows PowerShell entry points' {
         {& $verifier -SourceDirectory $source -ManifestPath $manifest} | Should Throw
     }
     It 'parses installer and publishing scripts without encoding errors' {
-        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','packaging\Components.ps1','packaging\Compatibility.ps1','packaging\RendererRepair.ps1','packaging\Manager.ps1','packaging\QuickSetup.ps1','packaging\Rollback.ps1','scripts\publish.ps1','packaging\PackageResources.ps1','packaging\mpv\Install.ps1','scripts\publish-mpv.ps1')) {
+        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','packaging\Components.ps1','packaging\Environment.ps1','packaging\Compatibility.ps1','packaging\RendererRepair.ps1','packaging\Manager.ps1','packaging\QuickSetup.ps1','packaging\Rollback.ps1','scripts\publish.ps1','packaging\PackageResources.ps1','packaging\mpv\Install.ps1','scripts\publish-mpv.ps1')) {
             $tokens=$null;$parseErrors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repo $relative),[ref]$tokens,[ref]$parseErrors)
             @($parseErrors).Count | Should Be 0
@@ -29,6 +29,12 @@ Describe 'Windows PowerShell entry points' {
         $output=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $checkout 'scripts\dotnet.ps1') powershell.exe 2>&1
         $LASTEXITCODE | Should Be 0
         ($output -join "`n") | Should Match 'WindowsPowerShell.*powershell.exe'
+    }
+}
+Describe 'Player compatibility' {
+    It 'admits untested x64 releases while preserving player identity, file and handshake checks' {
+        $log=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$repo\tests\packaging\Verify-PlayerVersions.ps1" -TestRoot $TestDrive 2>&1
+        if($LASTEXITCODE){throw ($log -join [Environment]::NewLine)}
     }
 }
 Describe 'PotTrace package version check' {
@@ -117,7 +123,8 @@ Describe 'PotTrace owned installation' {
         $failure=$null
         try{& $installer -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data}catch{$failure=$_.Exception.Message}
         $failure | Should Match 'Lite'
-        $failure | Should Match 'Full'
+        $failure | Should Match 'Win32 (193|216)\b'
+        $failure | Should Not Match 'Desktop Runtime x64'
         (Get-FileHash $record).Hash | Should Be $before
         Get-Content (Join-Path $data 'pottrace.db') | Should Be 'user history'
     }
@@ -153,7 +160,14 @@ Describe 'PotTrace owned installation' {
         $manifest | Add-Member NoteProperty CaptureBackend DirectShow
         $manifest.Files+=@{Path='plugin/PotTrace.Collector.ax';Sha256=(Get-FileHash $ax).Hash}
         $manifest | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $package manifest.json)
-        Mock Get-Item { @{VersionInfo=@{FileVersion='1, 7, 22859, 0'}} } -ParameterFilter {$LiteralPath -like '*PotPlayer64.dll'}
+        # Use inert x64 PE fixtures to exercise the real metadata and hash checks.
+        $source=Join-Path $player 'fixture.cs'
+        Set-Content $source 'using System.Reflection;[assembly:AssemblyProduct("PotPlayer")][assembly:AssemblyFileVersion("1.7.24001.0")] class Fixture { static void Main(){} }'
+        $compiler="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+        & $compiler /nologo /target:library /platform:x64 "/out:$player\PotPlayer64.dll" $source
+        $LASTEXITCODE | Should Be 0
+        & $compiler /nologo /target:exe /platform:x64 "/out:$player\PotPlayerMini64.exe" $source
+        $LASTEXITCODE | Should Be 0
         $registration.IsReadOnly=$true
         try{
             $failure=$null
@@ -172,17 +186,25 @@ Describe 'PotTrace owned installation' {
         $failure | Should Match '校验失败'
         Test-Path (Join-Path $player 'Extension\Playback\Statistics\PotTrace.Bridge.dll') | Should Be $false
     }
-    It 'removes owned recovery copies only when history removal is explicit' {
+    It 'refuses cleanup when data predates this installation' {
+        & "$repo\packaging\Install.ps1" -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data
+        { & "$repo\packaging\Uninstall.ps1" -PotPlayerPath $player -RemoveHistory } | Should Throw
+        Get-Content "$data\pottrace.db" | Should Be 'user history'
+    }
+    It 'keeps recovery-like files without a verified receipt even when removal is explicit' {
+        $data=Join-Path $caseRoot 'New Data'
         & (Join-Path $repo 'packaging\Install.ps1') -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data
         $recovery=Join-Path $data ('pottrace.db.before-restore-'+[Guid]::NewGuid().ToString('N'))
-        Set-Content $recovery 'owned recovery'
+        Set-Content $recovery 'personal recovery'
+        Set-Content "$data\pottrace.db" 'disposable'
         $migration=Join-Path $data ('pottrace.db.before-v2-'+[Guid]::NewGuid().ToString('N'))
         Set-Content $migration 'owned migration backup'
         $unrelated=Join-Path $data 'pottrace.db.before-restore-my-notes.txt'
         Set-Content $unrelated 'keep'
         & (Join-Path $repo 'packaging\Uninstall.ps1') -PotPlayerPath $player -RemoveHistory
-        Test-Path $recovery | Should Be $false
-        Test-Path $migration | Should Be $false
+        Test-Path "$data\pottrace.db" | Should Be $false
+        Test-Path $recovery | Should Be $true
+        Test-Path $migration | Should Be $true
         Get-Content $unrelated | Should Be 'keep'
     }
     It 'rolls back an upgrade when a plugin file is read-only' {
@@ -223,6 +245,31 @@ Describe 'DirectShow private filter configuration' {
             Remove-RegistryCollectorList $tempKey $ax
             $tempKey.SubKeyCount | Should Be 0
         }finally{$tempKey.Dispose();$owner.DeleteSubKeyTree($testKey)}
+    }
+    It 'classifies third party lists without editing them, including duplicate paths and absent terminators' {
+        $testKey='Software\PotTrace-LayoutTest-'+[guid]::NewGuid().ToString('N')
+        $owner=[Microsoft.Win32.Registry]::CurrentUser
+        $tempKey=$owner.CreateSubKey($testKey)
+        try {
+            (Get-RegistryFilterLayout $tempKey $ax) | Should Be Absent
+            $other=$tempKey.CreateSubKey('Override\0000')
+            $other.SetValue('Type',1)
+            $other.SetValue('Custom','kept')
+            (Get-RegistryFilterLayout $tempKey $ax) | Should Be Existing
+            $end=$tempKey.CreateSubKey('Override\0001')
+            $end.SetValue('Type',-2)
+            (Get-RegistryFilterLayout $tempKey $ax) | Should Be Terminated
+            $other.SetValue('Path',$ax)
+            (Get-RegistryFilterLayout $tempKey $ax) | Should Be Duplicate
+            $other.DeleteValue('Path')
+            $end.SetValue('Type','-2')
+            (Get-RegistryFilterLayout $tempKey $ax) | Should Be Invalid
+            $other.GetValue('Custom')|Should Be kept
+        }finally{if($end){$end.Dispose()};if($other){$other.Dispose()};$tempKey.Dispose();$owner.DeleteSubKeyTree($testKey)}
+    }
+    It 'rejects an existing INI registration with the same path and a different CLSID' {
+        $before="[Override\0000]`nType=1`nPath=$ax`n[Override\0001]`nType=-2`n"
+        {Add-CollectorOverride $before $ax}|Should Throw
     }
     It 'restores existing numbered filters and preserves unrelated settings changes' {
         $before="[Settings]`r`nVolume=30`r`n[Override\0000]`r`nType=1`r`nName=Existing`r`n[Override\0001]`r`nType=-2`r`n[Other]`r`nKey=value`r`n"
@@ -283,5 +330,151 @@ Describe 'Setup language' {
             (Get-SetupFailure Install ([Exception]::new('Filter rollback failed'))).Id | Should Be 'Setup.Recovery'
         } finally { Set-SetupLanguage 'zh-CN' }
         (Get-InstallVersionPlan '0.3.2' @{Version='0.3.1'}).Message | Should Match '升级'
+    }
+}
+
+Describe 'Desktop runtime diagnostics' {
+    . "$repo\packaging\Components.ps1"
+    $stub="$TestDrive\private-name"
+    [void][IO.Directory]::CreateDirectory($stub)
+    # Exercise real process exit codes and the watchdog without a dependency on .NET 10.
+    [IO.File]::WriteAllText("$stub\test.cs", @"
+using System;
+using System.IO;
+class Probe {
+    static int Main(string[] args) {
+        if (args.Length != 1 || args[0] != "--check-runtime" ||
+            Environment.GetEnvironmentVariable("DOTNET_DISABLE_GUI_ERRORS") != "1") return 11;
+        string mode = File.ReadAllText("mode.txt").Trim();
+        if (mode == "sleep") System.Threading.Thread.Sleep(30000);
+        if (mode == "cet" || mode == "other-clr") {
+            Console.Error.WriteLine(@"C:\private-name\secret.mp4");
+            Console.Error.WriteLine(mode == "cet" ? "Your Windows doesn't fully support CET. Please install all available Windows updates." : "Internal CLR error.");
+            Console.Error.WriteLine(new string('x', 131072));
+            return unchecked((int)0x80131506);
+        }
+        return int.Parse(mode);
+    }
+}
+"@)
+    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$stub\PotTrace.exe" "$stub\test.cs"
+    if($LASTEXITCODE){throw 'Failed to compile runtime fixture'}
+
+    It 'distinguishes a Win32 start failure from a nonzero exit and redacts the path' {
+        $folder="$stub\missing-host"
+        [void][IO.Directory]::CreateDirectory($folder)
+        $check=Get-DesktopRuntimeCheck $folder Full
+        $check.Status | Should Be 'Fail'
+        $check.Probe.Stage | Should Be 'Start'
+        $check.Probe.CodeKind | Should Be 'Win32'
+        $check.Probe.Code | Should Be 2
+        $check.Message | Should Match 'Win32 2\b'
+        ($check|ConvertTo-Json -Depth 4) | Should Not Match 'private-name|missing-host|Desktop Runtime x64'
+    }
+
+    It 'records normal startup and preserves signed exit codes in the exported report' {
+        [IO.File]::WriteAllText("$stub\mode.txt",'0')
+        $pass=Get-DesktopRuntimeCheck $stub Full
+        $pass.Status | Should Be 'Pass'
+        $pass.Probe.Code | Should Be 0
+        [IO.File]::WriteAllText("$stub\mode.txt",'-1073741515')
+        $failure=Get-DesktopRuntimeCheck $stub Full
+        $failure.Status | Should Be 'Fail'
+        $failure.Message | Should Match '0xC0000135'
+        $failure.Advice | Should Match 'DLL'
+        $path="$TestDrive\report.json"
+        Export-CompatibilityReport ([pscustomobject]@{Checks=@($failure)}) $path
+        $json=[IO.File]::ReadAllText($path)
+        $json | Should Not Match 'private-name|mode\.txt|重新解压|Desktop Runtime x64'
+        $probe=($json|ConvertFrom-Json).Checks[0].Probe
+        $probe.Stage | Should Be 'Exit'
+        $probe.CodeKind | Should Be 'ExitCode'
+        $probe.Code | Should Be -1073741515
+        $probe.HexCode | Should Be '0xC0000135'
+        $probe.ElapsedMs | Should BeGreaterThan 0
+        $probe.TimeoutMs | Should Be 15000
+    }
+
+    It 'probes a verified Full package only after all hashes pass' {
+        $stage="$TestDrive\staging"
+        [void][IO.Directory]::CreateDirectory("$stage\app")
+        foreach($file in 'Environment.ps1','CommonDiagnostics.ps1','Maintenance.ps1','Compatibility.ps1'){
+            Copy-Item -LiteralPath "$repo\packaging\$file" -Destination $stage
+        }
+        . "$stage\Compatibility.ps1"
+        Copy-Item -LiteralPath "$stub\PotTrace.exe" -Destination "$stage\app"
+        [IO.File]::WriteAllText("$stage\app\mode.txt",'42')
+        foreach($file in 'PotTrace.dll','PotTrace.deps.json','PotTrace.runtimeconfig.json'){
+            [IO.File]::WriteAllText("$stage\app\$file",'fixture')
+        }
+        $files=Get-ChildItem "$stage\app" -File | ForEach-Object {
+            [pscustomobject]@{Path="app/$($_.Name)";Sha256=(Get-FileHash -LiteralPath $_.FullName).Hash}
+        }
+        $manifest=[pscustomobject]@{Edition='Full';Files=@($files)}
+        $checks=[Collections.Generic.List[object]]::new()
+        Test-PlayerBundle $manifest
+        ($checks.Id -join ',') | Should Be 'Bundle,Runtime'
+        $checks[0].Status | Should Be 'Pass'
+        $checks[1].Status | Should Be 'Fail'
+        $checks[1].Probe.Code | Should Be 42
+        $checks.Clear()
+        [IO.File]::WriteAllText("$stage\app\mode.txt",'0')
+        Test-PlayerBundle $manifest
+        ($checks.Id -join ',') | Should Be 'Bundle'
+        $checks[0].Status | Should Be 'Fail'
+    }
+
+    It 'requires the CLR diagnostic before attributing 0x80131506 to Windows CET support' {
+        [IO.File]::WriteAllText("$stub\mode.txt",'other-clr')
+        $other=Get-DesktopRuntimeCheck $stub Full
+        $other.Probe.HexCode | Should Be '0x80131506'
+        ($other|ConvertTo-Json -Depth 4) | Should Not Match 'CET|secret\.mp4|private-name'
+
+        [IO.File]::WriteAllText("$stub\mode.txt",'cet')
+        try{
+            foreach($language in 'zh-CN','en-US'){
+                Set-SetupLanguage $language
+                $check=Get-DesktopRuntimeCheck $stub Full
+                $check.Status | Should Be 'Fail'
+                $check.Probe.Cause | Should Be 'WindowsCET'
+                $check.Probe.HexCode | Should Be '0x80131506'
+                $check.Advice | Should Match 'CET'
+                $check.Advice | Should Match '更新|update'
+                $json=$check | ConvertTo-Json -Depth 4
+                $json | Should Not Match 'secret\.mp4|private-name|xxxxxxxx|fully support CET|Desktop Runtime x64'
+                if($language -eq 'en-US'){$json | Should Not Match '[一-龥]'}
+            }
+        }finally{Set-SetupLanguage zh-CN}
+    }
+
+    It 'distinguishes timeouts from return codes and stops the test child' {
+        [IO.File]::WriteAllText("$stub\mode.txt",'sleep')
+        $check=Get-DesktopRuntimeCheck $stub Full -TimeoutMs 200
+        $check.Status | Should Be 'Fail'
+        $check.Probe.Stage | Should Be 'Timeout'
+        $check.Probe.Code | Should BeNullOrEmpty
+        $check.Message | Should Match '超时.*200'
+        @(Get-Process -Name PotTrace -ErrorAction SilentlyContinue | Where-Object Path -eq "$stub\PotTrace.exe").Count | Should Be 0
+    }
+
+    It 'localizes .NET host guidance by edition and keeps setup failures actionable' {
+        try{
+            Set-SetupLanguage en-US
+            [IO.File]::WriteAllText("$stub\mode.txt",'-2147450730')
+            $lite=Get-DesktopRuntimeCheck $stub Lite
+            $lite.Message | Should Match '0x80008096'
+            $lite.Advice | Should Match 'Desktop Runtime x64.*Full'
+            $full=Get-DesktopRuntimeCheck $stub Full
+            $full.Advice | Should Not Match 'Desktop Runtime x64'
+            ($full.Message+$full.Advice+$lite.Message+$lite.Advice) | Should Not Match '[一-龥]'
+            [IO.File]::WriteAllText("$stub\mode.txt",'42')
+            $failure=$null
+            try {Assert-DesktopRuntime $stub Full} catch {$failure=Get-SetupFailure Install $_.Exception}
+            $failure.Id | Should Be 'Setup.Runtime'
+            $failure.Message | Should Match '0x0000002A'
+            $failure.Probe.Code | Should Be 42
+            $failure.Advice | Should Match 'Event Viewer'
+            ($failure|ConvertTo-Json -Depth 4) | Should Not Match 'private-name|[一-龥]'
+        }finally{Set-SetupLanguage zh-CN}
     }
 }

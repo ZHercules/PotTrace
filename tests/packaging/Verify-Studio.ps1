@@ -81,28 +81,59 @@ if($Registry){
 }
 Set-Content "$data\pottrace.db" 'original'
 Set-Content "$data\settings.json" 'original'
-Set-Content "$player\ReShade.ini" 'user-owned'
 & "$Standard\Install.ps1" -PotPlayerPath $player -InstallRoot $root -DataRoot $data
 # Returning to Core activates the current package's statistics extension.
 $stats=(Get-FileHash "$Studio\plugin\PlaybackStatistics - PotTrace.as").Hash
 Assert-Result ((Get-FileHash "$plugin\PlaybackStatistics - PotTrace.as").Hash -eq
  (Get-FileHash "$Standard\plugin\PlaybackStatistics - PotTrace.as").Hash) 'Original statistics extension mismatch'
+function Install-PendingStudio {
+ $wrongText=if(!$Registry){Remove-CollectorOverride (Read-PlayerIni $ini) "$plugin\PotTrace.Collector.ax" ([bool](Read-State).HadTerminator)}
+ $priorRenderer=if($Registry){$settings.GetValue('VideoRen2')}else{(Get-FileHash $ini).Hash}
+ Install-Components 'Beauty'
+ $d=Get-PlayerCompatibility $player $manifest
+ Assert-Result ($d.CoreReady -and $d.StudioInstallable -and !$d.StudioReady -and (Read-State).Components -contains 'Beauty') 'Pending Studio was not installed'
+ $currentRenderer=if($Registry){$settings.GetValue('VideoRen2')}else{(Get-FileHash $ini).Hash}
+ Assert-Result ($priorRenderer -eq $currentRenderer) 'Renderer silently changed'
+ Install-Components 'Core'
+ $savedPrefs=[IO.File]::ReadAllBytes("$data\settings.json")
+ [IO.File]::Delete("$data\settings.json")
+ & "$Studio\Install.ps1" -PotPlayerPath $player -InstallRoot $root -DataRoot $data -Components Beauty -AssetDirectory $Assets -ConfigureEnvironment
+ Assert-Result ((Get-PlayerCompatibility $player $manifest).StudioReady) 'One-click renderer setup failed'
+ Assert-Result ((Get-Content "$data\settings.json" -Raw|ConvertFrom-Json).Mode -eq 1) 'Missing detail mode'
+ if($Registry){
+  $selection=$fixtureProfile.OpenSubKey('ExtensionSection')
+  try{Assert-Result ($selection.GetValue('PlaybackStatistics') -eq 'PlaybackStatistics - PotTrace.as') 'Extension not selected'}finally{$selection.Dispose()}
+ }
+ & "$Studio\QuickSetup.ps1" -Action RestoreEnvironment -PotPlayerPath $player
+ Assert-Result (!(Test-Path "$data\pottrace-environment.json") -and !(Test-Path "$data\capture-policy.json")) 'One-click restore did not finish'
+ Assert-Result (!(Get-PlayerCompatibility $player $manifest).StudioReady -and (Read-State).Components -contains 'Beauty') 'Restore must retain installed components and recheck renderer'
+ & "$Studio\Install.ps1" -PotPlayerPath $player -InstallRoot $root -DataRoot $data -Components Beauty -AssetDirectory $Assets -ConfigureEnvironment
+ & "$Studio\Uninstall.ps1" -PotPlayerPath $player
+ Assert-Result (!(Test-Path "$data\capture-policy.json")) 'Uninstall retained enabled policy'
+ if($Registry){
+  Assert-Result ($settings.GetValue('VideoRen2') -eq $priorRenderer) 'Did not restore registry'
+  Assert-Result (!$fixtureProfile.OpenSubKey('ExtensionSection') -and !$fixtureProfile.OpenSubKey('ExtensionInfoList')) 'Empty keys retained'
+ }else{Assert-Result ((Read-PlayerIni $ini) -ceq $wrongText) 'Failed INI restoration'}
+ [IO.File]::WriteAllBytes("$data\settings.json",$savedPrefs)
+ & "$Standard\Install.ps1" -PotPlayerPath $player -InstallRoot $root -DataRoot $data
+}
 if($Registry){
  $settings.SetValue('VideoRen2',1)
- Assert-Rejected {Install-Components 'Body'} 'D3D11'
+ Install-PendingStudio
  $settings.SetValue('VideoRen2',15)
 }elseif($D3D11Ini){
  $saved=[IO.File]::ReadAllText($ini)
  [IO.File]::WriteAllText($ini,$saved.Replace('VideoRen2=15','VideoRen2=1'),[Text.Encoding]::Unicode)
- Assert-Rejected {Install-Components 'Body'} 'D3D11'
+ Install-PendingStudio
  [IO.File]::WriteAllText($ini,$saved,[Text.Encoding]::Unicode)
 }else{
  $saved=Read-PlayerIni $ini
  $wrong=$saved.Replace('[Settings]','[Settings]'+[Environment]::NewLine+'VideoRen2=15')
  [IO.File]::WriteAllText($ini,$wrong,[Text.Encoding]::Unicode)
- Assert-Rejected {Install-Components 'Body'} 'EVR'
+ Install-PendingStudio
  [IO.File]::WriteAllText($ini,$saved,[Text.Encoding]::Unicode)
 }
+Set-Content "$player\ReShade.ini" 'user-owned'
 Assert-Rejected {Install-Components 'Body'} 'ReShade'
 Assert-Result ((Get-Content "$player\ReShade.ini") -eq 'user-owned') 'Changed foreign config'
 [IO.File]::Delete("$player\ReShade.ini")

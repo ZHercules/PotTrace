@@ -53,7 +53,9 @@ $hash=(Get-FileHash $ini).Hash
 $first=Diagnose
 Check (($first.Checks | Where-Object {$_.Id -eq 'Library'}).Message -match '[0-9a-f]{12}') 'Missing build fingerprint'
 $d=Diagnose
-Check ($d.CoreReady -and !$d.StudioReady -and $d.CanFix -and $d.Backend -eq 'INI') 'Renderer mismatch should only affect Studio'
+Check ($d.CoreReady -and $d.StudioInstallable -and !$d.StudioReady -and $d.CanFix -and $d.Backend -eq 'INI') 'Renderer mismatch should only affect Studio'
+Assert-StudioPlayer $player
+Check (($d.Checks | Where-Object Id -eq Renderer).Advice -match 'F5') 'Missing renderer path'
 Check ($d.Checks.Id -contains 'GPU' -and $d.Checks.Id -contains 'Live') 'Missing renderer diagnostics'
 $private=[UnauthorizedAccessException]::new("denied $player\private.mp4")
 $fail=Get-SetupFailure Install $private
@@ -80,7 +82,7 @@ Check ((Read-PlayerIni $ini) -ceq $original.Replace('49','43')) 'Undo overwrote 
 foreach($bad in 'VideoRen2=bad',("VideoRen2=15"+$nl+"VideoRen2=2"),'[Settings]',('[Preset]'+$nl+'VideoRen2=15')){
  Save-Ini $original.Replace('Volume',$bad+$nl+'Volume')
  $d=Diagnose
- Check (!$d.CanFix -and !$d.StudioReady) "Unsafe INI accepted $bad"
+ Check (!$d.CanFix -and !$d.StudioInstallable -and !$d.StudioReady) "Unsafe INI accepted $bad"
  Denied {Assert-StudioPlayer $player}
 }
 [IO.File]::WriteAllText($ini,$original)

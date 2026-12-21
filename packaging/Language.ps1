@@ -13,6 +13,14 @@ function Set-SetupLanguage([ValidateSet('zh-CN','en-US','auto')][string]$Code){
 }
 function Get-SetupText([string]$Key){
  $template=$Key
+ if($potTraceSetupLocale.Pairs -is [hashtable]){
+  $translation=$potTraceSetupLocale.English.PSObject.Properties[$Key]
+  if($translation){
+   $left=$Key;$right=$translation.Value
+   if($args.Count){$left=$left -f $args;$right=$right -f $args}
+   $potTraceSetupLocale.Pairs[$left]=$right
+  }
+ }
  if($potTraceSetupLocale.Code -eq 'en-US'){
   $translation=$potTraceSetupLocale.English.PSObject.Properties[$Key]
   if($translation){$template=$translation.Value}
