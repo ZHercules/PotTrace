@@ -36,7 +36,7 @@ try {
         & "$PSScriptRoot\dotnet.ps1" -Arguments $arguments
         if($LASTEXITCODE){throw "Publish failed: $project"}
     }
-    & $cmake -S native/PotTrace.Mpv -B out/mpv-build -G 'Visual Studio 18 2026' -A x64
+    & $cmake -S native/PotTrace.Mpv -B out/mpv-build -G 'Visual Studio 18 2026' -A x64 -DPOTTRACE_MPV_STOP_PROBE=OFF
     if($LASTEXITCODE){throw 'mpv configure failed'}
     & $cmake --build out/mpv-build --config Release
     if($LASTEXITCODE){throw 'mpv build failed'}
@@ -59,19 +59,28 @@ try {
         & python scripts/studio-assets.py @catalogArgs
         if($LASTEXITCODE){throw 'Studio assets failed'}
     }
+    # A newer timestamp in an old publish can leave a different SQLite
+    # provider in place even when deps.json references the correct one.
+    $publishRoot="mpv-publish-$([guid]::NewGuid().ToString('N'))"
+    $scratch=New-Item -ItemType Directory -Path (Join-Path $repo "out\$publishRoot")
     foreach($kind in $editions){
-        # Never reuse the directory of a self-contained publish for a Lite package.
         $full=$kind -eq 'Full'
-        Publish-MpvProgram 'src/PotTrace.App' "mpv-host-$kind" $full
+        Publish-MpvProgram 'src/PotTrace.App' "$publishRoot\mpv-host-$kind" $full
         if('Studio' -in $products){
-            Publish-MpvProgram 'probes/BeautyProbe/Preview' "mpv-panel-$kind" $full
+            Publish-MpvProgram 'probes/BeautyProbe/Preview' "$publishRoot\mpv-panel-$kind" $full
         }
         foreach($name in $products){
             $path=Get-PackagePath $name $kind
-            $parameters=@($path,'--product',$name,'--edition',$kind,'--version',$Version)
+            $parameters=@($path,'--published',"$repo\out\$publishRoot",'--product',$name,'--edition',$kind,'--version',$Version)
             if($name -eq 'Studio'){$parameters+=@('--assets',$assets)}
             & python scripts/stage-mpv.py @parameters
             if($LASTEXITCODE){throw "Package failed: $name $kind"}
         }
+    }
+    # Only the freshly allocated, successfully staged copy can be discarded.
+    $expected=[IO.Path]::GetFullPath((Join-Path $repo "out\$publishRoot"))
+    $actual=Get-Item -LiteralPath $scratch.FullName
+    if($actual.FullName -eq $expected -and !($actual.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        Remove-Item -LiteralPath $actual.FullName -Recurse -Force
     }
 }finally{Pop-Location}

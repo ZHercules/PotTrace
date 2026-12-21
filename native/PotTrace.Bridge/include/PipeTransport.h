@@ -91,7 +91,7 @@ bool refreshPolicy(Transport& s){
  if(s.rules->matches(next))return false;
  auto rules=std::make_shared<CaptureRules>(std::move(next));
  if(rules->trusted())s.highestRevision=rules->revision();
- if(s.graphMode&&s.collectorMode&&rules->protectedInstall()&&rules->capture()){
+ if(s.graphMode&&rules->protectedInstall()&&rules->capture()){
   // A transient incomplete pair of policy files cannot clear the latch.
   if(!s.conceal||s.conceal->revision!=rules->revision())
    s.conceal=std::make_shared<ConcealSignal>(wide(s.instance),rules->revision());

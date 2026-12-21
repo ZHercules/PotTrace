@@ -67,6 +67,30 @@ public sealed class ProtectedCaptureTests
     }
 
     [Fact]
+    public async Task BriefPolicyReaderCannotLeaveConcealmentHalfInstalled()
+    {
+        var root=Directory.CreateTempSubdirectory();
+        try
+        {
+            var path=Path.Combine(root.FullName,"capture-policy.json");
+            var store=new CapturePolicyStore(path);
+            await store.UpdateAsync(true,false,default);
+            using var reader=File.OpenRead(path); // Third-party reader without FILE_SHARE_DELETE.
+            var publish=Task.Factory.StartNew(()=>ProtectedCapture.Install(root.FullName,true,
+                id=>[.. "PTC1"u8,..BitConverter.GetBytes(id),..new byte[36]]),
+                CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+            Assert.True(SpinWait.SpinUntil(()=>File.Exists(Path.Combine(root.FullName,"privacy.capture")),
+                TimeSpan.FromSeconds(3)));
+            Thread.Sleep(35);
+            reader.Dispose();
+            var revision=await publish;
+            Assert.Equal(new CapturePolicy(true,true,revision),await store.LoadAsync(default));
+            Assert.Empty(root.GetFiles("*.tmp"));
+        }
+        finally {root.Delete(true);}
+    }
+
+    [Fact]
     public async Task ProtectedCaptureReplacesBothRevisionsAndScrubsTemporaryMaterial()
     {
         var root = Directory.CreateTempSubdirectory();

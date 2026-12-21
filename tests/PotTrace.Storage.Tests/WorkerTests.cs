@@ -23,7 +23,23 @@ public sealed class WorkerTests
 
     public static async Task<int> Main(string[] args)
     {
-        if (args is ["--privacy-worker",var name]) return PrivacyService.RunWorker(name);
+        if (args is ["--privacy-worker",var name])
+        {
+            // Pause only this test child inside publication staging. Its host must
+            // be able to revoke the lease without waiting for the RPC to return.
+            if (Environment.GetEnvironmentVariable("POTTRACE_TEST_STAGE") is {} marker)
+                DiskSpace.Probe.Value=path=>
+                {
+                    if(path.Contains(Path.DirectorySeparatorChar+"public"+Path.DirectorySeparatorChar) && File.Exists(marker))
+                    {
+                        File.WriteAllText(marker+".ready","");
+                        if(!SpinWait.SpinUntil(()=>!File.Exists(marker),TimeSpan.FromSeconds(10)))
+                            throw new TimeoutException();
+                    }
+                    return long.MaxValue;
+                };
+            return PrivacyService.RunWorker(name);
+        }
         if (args is ["--history-scale"]) return await HistoryScaleProbe.Run();
         if (args is ["--privacy-contention"]) return await HistoryScaleProbe.Run(contention: true);
         if (args is not ["--probe"]) return 2;
@@ -80,11 +96,27 @@ public sealed class WorkerTests
             Assert.Equal(item.Session.SourcePath, projected.Session.SourcePath);
             var summary=Assert.Single(check.Movies(new()));
             Assert.Equal(item,Assert.Single(check.MovieSessions(new(MovieKey:summary.Key))));
+            var id=item.Session.SessionId;
+            Assert.Equal(id,Assert.Single(check.Read(new(Visibility:RecordVisibility.Automatic)).Rows).Session.SessionId);
+            Assert.Equal(1,check.Edit(new(RecordAction.Favorite,MovieKey:summary.Key)).Changed);
+            Assert.Equal(summary.Key,Assert.Single(check.Favorites()));
+            var list=check.Edit(new(RecordAction.CreateCollection,Name:"Local watchlist")).Folder;
+            check.Edit(new(RecordAction.Add,[id],list));
+            Assert.Equal(id,Assert.Single(check.Select(new(Favorites:true,Collection:list)).Ids));
+            Assert.Equal(1,check.ReviewDelete([id],new(Favorites:true)).Collections["Local watchlist"]);
+            var plan=check.PreviewGrants(new([id],GrantAction.MakePrivate));
+            Assert.Equal(1,plan.Withdrawn);
+            Assert.Single(service.Guest());
             Assert.Equal(item.Session.SessionId,Assert.Single(check.SelectExport(new()).SessionIds));
             Assert.NotEmpty(check.Details(item.Session.SessionId).Segments);
             var source=Assert.Single(check.Sources());
             check.Rename(source.MovieKey,"Private name");
             Assert.Equal("Private name",Assert.Single(check.Sources()).DisplayName);
+            check.Rename(source.MovieKey,"第一部《试播》 🎥");
+            Assert.Equal(summary with { Name="第一部《试播》 🎥" },Assert.Single(check.Movies(new())));
+            Assert.Empty(check.Movies(new(Search:"No match")));
+            Assert.Equal("Shared",Assert.Single(service.Guest()).Name);
+            check.Rename(source.MovieKey,"Private name");
             string export = folder.FullName + ".json";
             try
             {
@@ -104,12 +136,19 @@ public sealed class WorkerTests
             epoch=Guid.NewGuid();
             Observe(15500);
             Observe(27500);
-            check.Delete(Assert.Single(check.Current()).Session.SessionId);
+            var current=Assert.Single(check.Current()).Session;
+            var playing=check.ReviewPlaying(current.InstanceId,current.MediaEpoch,current.SessionId);
+            check.Rename(source.MovieKey,"Renamed during confirmation");
+            Assert.Throws<InvalidOperationException>(()=>check.DeletePlaying(instance,epoch,playing));
+            Assert.False(service.AnyTimingBlock(instance));
+            playing=check.ReviewPlaying(instance,epoch,current.SessionId);
+            Observe(28000);
+            Assert.Equal(RemovalResult.Deleted,check.DeletePlaying(instance,epoch,playing));
             Assert.Empty(check.Current());
             Assert.Single(check.History());
             Assert.True(service.AnyTimingBlock(instance));
             Assert.Equal(1,check.ReviewRules([]).Withdrawn);
-            check.Revoke(item.Session.SessionId);
+            check.ApplyGrants(check.PreviewGrants(new([id],GrantAction.MakePrivate)).Token);
             Assert.Empty(service.Guest());
             Assert.True(Assert.Single(check.History()).ExplicitPrivate);
             check.Share(true,[]);
@@ -137,11 +176,31 @@ public sealed class WorkerTests
             Assert.Throws<CryptographicException>(()=>service.Unlock(replacement));
             service.Reset(replacement,false,password,PrivacyVault.NewRecoveryCode());
             Assert.True(service.Paused && !service.NeedsRescue);
+            var marker=Path.Combine(root,"test-stage");
+            Environment.SetEnvironmentVariable("POTTRACE_TEST_STAGE",marker);
             using var recovered=service.Unlock(password);
+            Environment.SetEnvironmentVariable("POTTRACE_TEST_STAGE",null);
             Assert.Single(recovered.History());
             Assert.True(recovered.PendingRescue().PendingBatches>0);
             recovered.ConfirmRescue();
             Assert.Equal(2,recovered.History().Count);
+            Assert.Empty(service.Guest());
+            Assert.Equal(RemovalResult.Deleted,recovered.DeleteReviewed(recovered.ReviewDelete([id])));
+            Assert.NotEqual(id,Assert.Single(recovered.History()).Session.SessionId);
+            Assert.Empty(recovered.Select(new(Collection:list)).Ids);
+            var last=Assert.Single(recovered.History()).Session.SessionId;
+            recovered.Share(false,[]);
+            var publish=recovered.PreviewGrants(new([last],GrantAction.AuthorizeOne,"Must not publish",VisibleFields.Count));
+            Assert.Equal(1,publish.Changed);
+            File.WriteAllText(marker,"");
+            var saving=Task.Run(()=>recovered.ApplyGrants(publish.Token));
+            Assert.True(SpinWait.SpinUntil(()=>File.Exists(marker+".ready"),TimeSpan.FromSeconds(8)));
+            var locking=service.ConcealAsync();
+            File.Delete(marker);
+            Assert.NotNull(await Record.ExceptionAsync(()=>saving));
+            await locking;
+            using var afterLock=service.Unlock(password);
+            Assert.Equal(0,afterLock.SelectedCount());
             Assert.Empty(service.Guest());
             return 0;
         }

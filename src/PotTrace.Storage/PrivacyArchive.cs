@@ -6,7 +6,12 @@ using System.Text.Json.Serialization;
 
 namespace PotTrace.Storage;
 
-internal sealed record ProtectedPreferences(PrivacySettings Settings, string[] Excluded);
+internal sealed record ProtectedPreferences(PrivacySettings Settings, string[] Excluded)
+{
+    // Kept in the same encrypted revision as the individual grants. Older
+    // preferences had no group limits.
+    public Dictionary<string, VisibleFields> GroupLimits { get; init; } = [];
+}
 internal sealed record Authorization(PrivacyGrant? Grant, bool ExplicitPrivate, bool Automatic);
 // Session is already JSON in the archive. Forward it as a validated JSON
 // value in the normal PrivacyHistory wire format. Only the receiver needs
@@ -38,6 +43,7 @@ internal sealed partial class PrivacyArchive(Database db, Guid revision)
     internal void Initialize()
     {
         using var c = db.Open();
+        RecordLibrary.Install(c);
         using var cmd = Database.Command(c,null,"""
             CREATE TABLE IF NOT EXISTS OwnerPreferences(Revision TEXT PRIMARY KEY,Payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS Authorization(Revision TEXT,Id TEXT,Payload TEXT NOT NULL,
@@ -45,7 +51,6 @@ internal sealed partial class PrivacyArchive(Database db, Guid revision)
             CREATE TABLE IF NOT EXISTS Imported(Batch TEXT PRIMARY KEY,Digest BLOB);
             CREATE TABLE IF NOT EXISTS PendingSession(Id TEXT PRIMARY KEY REFERENCES Session(Id) ON DELETE CASCADE,
                 Observed TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS IX_OwnerSummary ON Session(SourceId,StartedUtc,OpenedDate,PlayedMs) WHERE Valid=1;
             CREATE INDEX IF NOT EXISTS IX_OwnerEditor ON Session(StartedUtc DESC,Id,SourceId,PlayedMs,
                 json_extract(Payload,'$.EndedUtc'),json_extract(Payload,'$.Mode'),
                 json_extract(Payload,'$.TimeZoneId')) WHERE Valid=1;

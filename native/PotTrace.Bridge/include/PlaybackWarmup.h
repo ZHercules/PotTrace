@@ -4,7 +4,8 @@
 namespace pottrace {
 // A Time callback names a file and a media position, but its delivery time
 // is unrelated to presentation. Keep measured graph clocks until two named
-// positions corroborate one uninterrupted traversal of that same file.
+// positions corroborate the same traversal. A confirmed stationary pause
+// can straddle a missing heartbeat, which remains an explicit interruption.
 class PlaybackWarmup {
  std::vector<GraphFact> pending;
  uint64_t epoch=0,matchedAt=0,pausedAt=0,lastReady=0;
@@ -12,7 +13,16 @@ class PlaybackWarmup {
  bool namedStart=false;
 
  void forwardConfirmed(std::vector<GraphFact>& out){
-  for(auto& fact:pending)if(fact.identityEpoch)out.push_back(std::move(fact));
+  // A fallback can start after the interruption. Do not silently turn it
+  // into a clean, publishable open when earlier clocks cannot be credited.
+  bool interrupted=false;uint64_t last=0;
+  for(auto& fact:pending){
+   if(last && fact.at>last+1500)interrupted=true;
+   last=fact.at;
+   if(!fact.identityEpoch)continue;
+   fact.openingGap=interrupted;
+   out.push_back(std::move(fact));
+  }
   reset();
  }
  static void withdraw(const GraphFact& f,std::vector<GraphFact>& out){
@@ -21,14 +31,27 @@ class PlaybackWarmup {
  }
  bool recover(const GraphFact& confirmation,std::vector<GraphFact>& out){
   if(confirmation.witnessFirst<0||confirmation.witnessNext-confirmation.witnessFirst<250)return false;
-  size_t first=pending.size();int64_t nearest=66;bool second=false;const GraphFact* previous=nullptr;
+  size_t first=pending.size(),lastOutage=0;int64_t nearest=66;bool second=false;const GraphFact* previous=nullptr;
   for(size_t i=0;i<pending.size();++i){
    const auto& f=pending[i];
    if(f.kind!=GraphFactKind::Sample)continue;
    if(!f.position||!f.duration||std::abs(*f.duration-confirmation.witnessDuration)>50)return false;
    const auto position=*f.position;
    if(previous){
-    if(f.at<previous->at||f.at-previous->at>150||f.positionDiscontinuity)return false;
+    if(f.at<previous->at||f.positionDiscontinuity)return false;
+    if(f.at-previous->at>150){
+     // A paused graph may have been suspended before the player named it.
+     // Require the same stationary clock AND a real heartbeat gap. Replay
+     // both sides with their original timestamps so GraphTimeline emits Gap.
+     if(previous->state!=GraphState::Paused||f.state!=GraphState::Paused||
+        f.generation!=previous->generation||f.position!=previous->position||
+        confirmation.witnessStartDuration!=confirmation.witnessDuration)return false;
+     bool missing=false;
+     for(size_t j=i;j>0 && pending[j].at>=previous->at;--j){
+      if(pending[j].at>pending[j-1].at+1500){missing=true;lastOutage=j;break;}
+     }
+     if(!missing)return false;
+    }
     const auto delta=position-*previous->position;
     if(previous->state==GraphState::Paused&&f.state==GraphState::Playing){
      // The renderer can correct its clock slightly at resume. A seek
@@ -54,6 +77,7 @@ class PlaybackWarmup {
    }
   }
   auto open=pending[first];open.kind=GraphFactKind::Ready;open.identityEpoch=epoch;
+  open.openingGap=lastOutage && first>=lastOutage;
   out.push_back(std::move(open));
   for(size_t j=first;j<pending.size();++j){pending[j].identityEpoch=epoch;out.push_back(std::move(pending[j]));}
   reset();return true;

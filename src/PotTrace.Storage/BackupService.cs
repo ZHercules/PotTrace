@@ -33,6 +33,7 @@ public sealed class BackupService(Database database,IngestionWriter writer)
         if(version is not (1 or 2))throw new InvalidDataException("Unsupported backup schema");
         await ValidateSchemaAsync(staged,version,ct);
         if(version==1)await Database.MigrateAsync(staged,version,ct);
+        else RecordLibrary.Install(staged,restoring:true);
         using(var checkpoint=Database.Command(staged,null,"SELECT Value FROM Metadata WHERE Key='tracker'"))
             if(await checkpoint.ExecuteScalarAsync(ct) is string json)new SessionTracker().ImportCheckpoint(json);
         await ValidateFactsAsync(staged,ct);
@@ -45,6 +46,7 @@ public sealed class BackupService(Database database,IngestionWriter writer)
             Database.BackupTo(target,recovery,ct);
             ct.ThrowIfCancellationRequested();
             staged.BackupDatabase(target);
+            RecordLibrary.ForgetUndo(database);
             try{writer.ReloadCheckpoint(target);writer.PublishActivity();}
             catch
             {
@@ -119,6 +121,36 @@ public sealed class BackupService(Database database,IngestionWriter writer)
         {
             await RejectRows("SELECT 1 FROM MediaSource m LEFT JOIN SourceGroup sg ON sg.SourceId=m.Id LEFT JOIN LibraryGroup g ON g.GroupId=sg.GroupId WHERE g.GroupId IS NULL LIMIT 1");
             await RejectRows("SELECT 1 FROM SourceGroup WHERE Fingerprint IS NOT NULL AND (length(Fingerprint)<>64 OR Fingerprint GLOB '*[^0-9A-Fa-f]*') LIMIT 1");
+            if(RecordLibrary.HasTables(c))
+            {
+                await RejectRows("""
+                    SELECT 1 FROM RecordMember m LEFT JOIN Session s ON m.SessionId=s.Id
+                    LEFT JOIN RecordFolder f ON f.Id=m.FolderId
+                    WHERE f.Id IS NULL OR s.Valid IS NOT 1 OR json_extract(s.Payload,'$.EndedUtc') IS NULL
+                       OR typeof(m.Position)<>'integer' OR m.Position<=0 LIMIT 1
+                    """);
+                await RejectRows("""
+                    SELECT 1 FROM RecordReview r LEFT JOIN Session a ON a.Id=r.A LEFT JOIN Session b ON b.Id=r.B
+                    WHERE a.Valid IS NOT 1 OR b.Valid IS NOT 1 OR r.Reason NOT BETWEEN 1 AND 4
+                       OR json_extract(a.Payload,'$.EndedUtc') IS NULL OR json_extract(b.Payload,'$.EndedUtc') IS NULL
+                       OR (r.Reason=4 AND r.A>=r.B) OR (r.Reason<>4 AND r.A<>r.B)
+                       OR length(r.Evidence)<>64 OR r.Evidence GLOB '*[^0-9A-F]*' LIMIT 1
+                    """);
+                await RejectRows("""
+                    SELECT 1 FROM RecordFavorite f LEFT JOIN LibraryGroup g ON g.GroupId=f.GroupId
+                    WHERE g.GroupId IS NULL LIMIT 1
+                    """);
+                using var folders=Database.Command(c,null,"SELECT Id,Name,NameKey,IsCollection,Revision FROM RecordFolder");
+                using var rows=await folders.ExecuteReaderAsync(ct);
+                while(await rows.ReadAsync(ct))
+                {
+                    var name=rows.GetString(1);
+                    if(!Guid.TryParseExact(rows.GetString(0),"D",out _) || !Guid.TryParse(rows.GetString(4),out _)
+                        || rows.GetInt32(3) is not (0 or 1) || !RecordLibrary.ValidName(name)
+                        || rows.GetString(2)!=name.ToUpperInvariant())
+                        throw new InvalidDataException("Invalid record folder");
+                }
+            }
         }
 
         async Task RejectRows(string sql)

@@ -40,11 +40,19 @@ public partial class MainWindow:Window
     public MainWindow(App host)
     {
         this.host=host;repository=new(host.Database);library=new(host.Database);vm=new((scope,ct)=>Task.Run(()=>repository.GetMoviesAsync(scope,ct),ct),host.Settings.Mode);InitializeComponent();
+        FavoriteSlot.Content=favoriteNotice;
+        Movies.Columns.Insert(0,FavoriteNotice.Star<MovieRow>(ToggleMovie));
+        Movies.MouseDoubleClick+=(_,e)=>
+        {
+            if(e.OriginalSource is DependencyObject hit &&
+                ItemsControl.ContainerFromElement(Movies,hit) is DataGridRow &&
+                Movies.CurrentColumn!=Movies.Columns[0] && SelectedScope() is {} scope)OpenRecords(scope);
+        };
         WindowSizing.Fit(this);
         UpdateLanguageMenu();
         ShowProduct();
         PrivacyWindow.AttachEntry(this,ProductBadge,
-            ()=>listPanel==null && !libraryDialogOpen && host.Privacy==null && Movies.ContextMenu?.IsOpen!=true,
+            ()=>listPanel==null && plainRecords==null && !libraryDialogOpen && host.Privacy==null && Movies.ContextMenu?.IsOpen!=true,
             ()=>PrivacyWindow.Setup(this,host));
         PreviewKeyDown+=(_,e)=>
         {
@@ -59,13 +67,13 @@ public partial class MainWindow:Window
         var statusTimer=new DispatcherTimer(TimeSpan.FromSeconds(1),DispatcherPriority.Background,(_,_)=>UpdateStatus(),Dispatcher);statusTimer.Start();
         bool hadPlayer=false;
         var refreshTimer=new DispatcherTimer(TimeSpan.FromSeconds(5),DispatcherPriority.Background,async (_,_)=>{
-            if(!IsVisible || refreshing || Overview.IsBuilding || listPanel!=null || libraryDialogOpen || Movies.SelectedItems.Count>1 || Movies.ContextMenu?.IsOpen==true)return;
+            if(!IsVisible || refreshing || Overview.IsBuilding || listPanel!=null || plainRecords!=null || libraryDialogOpen || Movies.SelectedItems.Count>1 || Movies.ContextMenu?.IsOpen==true)return;
             bool active=host.PlayerCount>0;
             if(active || hadPlayer)await Run(RefreshAsync);
             hadPlayer=active;
         },Dispatcher);refreshTimer.Start();
         IsVisibleChanged+=async (_,_)=>{if(IsLoaded && IsVisible)await Run(RefreshAsync);};
-        Closed+=(_,_)=>{statusTimer.Stop();refreshTimer.Stop();detailRead?.Cancel();};
+        Closed+=(_,_)=>{statusTimer.Stop();refreshTimer.Stop();detailRead?.Cancel();plainRecords?.Dispose();};
     }
     private async Task Run(Func<Task> operation)
     {try{await operation();}
@@ -88,13 +96,14 @@ public partial class MainWindow:Window
             {Sort=layout.Sort,Descending=layout.Descending};
         var initialSelection=Movies.SelectedItem as MovieRow;
         await vm.RefreshAsync(filter,default);
+        var favorites=host.Privacy==null ? await Task.Run(()=>new RecordLibrary(host.Database).Favorites().ToHashSet()) : [];
         if(libraryDialogOpen || Movies.ContextMenu?.IsOpen==true)return;
         var keep=Movies.SelectedItems.Cast<MovieRow>().Select(x=>x.MovieKey).ToHashSet();
         if(!ReferenceEquals(initialSelection,Movies.SelectedItem))selected=(Movies.SelectedItem as MovieRow)?.MovieKey;
         preserveSelection=true;
         try
         {
-            Movies.ItemsSource=vm.Movies.Select(x=>new MovieRow(x)).ToArray();
+            Movies.ItemsSource=vm.Movies.Select(x=>new MovieRow(x,favorites.Contains(x.MovieKey))).ToArray();
             Movies.SelectedItem=Movies.Items.Cast<MovieRow>().FirstOrDefault(x=>x.MovieKey==selected)??Movies.Items.Cast<MovieRow>().FirstOrDefault();
             if(keep.Count>1)foreach(var row in Movies.Items.Cast<MovieRow>().Where(x=>keep.Contains(x.MovieKey)))
                 if(!Movies.SelectedItems.Contains(row))Movies.SelectedItems.Add(row);
@@ -335,34 +344,29 @@ public partial class MainWindow:Window
     private async Task ManageListAsync()
     {
         var source=listPanel;
-        async Task<PrivacyMovie[]> Rows(PrivacyLayout choice)
+        Task<PrivacyMovie[]> Rows(PrivacyLayout choice)
         {
-            var scope=filter with {Sort=choice.Sort,Descending=choice.Descending,Limit=5000,Offset=0};
-            var rows=new List<PrivacyMovie>();
-            do
+            var scope=filter with {Sort=choice.Sort,Descending=choice.Descending};
+            return Task.Run(async () =>
             {
-                var batch=await Task.Run(()=>repository.GetMoviesAsync(scope,default));
-                if(!IsVisible || listPanel!=source)return [];
-                rows.AddRange(batch.Select(x=>new PrivacyMovie(x.MovieKey,x.FileName,checked((int)x.OpenCount),
-                    x.PlayedMs,x.LastOpened.LocalDateTime)));
-                if(batch.Count<scope.Limit)break;
-                scope=scope with {Offset=rows.Count};
-            }while(true);
-            return rows.ToArray();
+                var movies=await repository.GetAllMoviesAsync(scope,default);
+                return movies.Select(x=>new PrivacyMovie(x.MovieKey,x.FileName,checked((int)x.OpenCount),
+                    x.PlayedMs,x.LastOpened.LocalDateTime)).ToArray();
+            });
         }
         var items=await Rows(layout);
         if(!IsVisible || listPanel!=source)return;
         async Task Apply(PrivacyLayout choice,string? key)
         {
-            var sorted=await Rows(choice);
+            var sorted=key==null ? [] : await Rows(choice);
             if(!IsVisible || listPanel!=source)return;
             layout=choice;
             page=Math.Max(0,Array.FindIndex(sorted,x=>x.Key==key))/100;
             requestedMovie=key;
             Movies.RowHeight=layout.Compact?29:37;
-            Movies.Columns[1].Visibility=layout.Count?Visibility.Visible:Visibility.Collapsed;
-            Movies.Columns[2].Visibility=layout.Played?Visibility.Visible:Visibility.Collapsed;
-            Movies.Columns[3].Visibility=layout.Last?Visibility.Visible:Visibility.Collapsed;
+            Movies.Columns[2].Visibility=layout.Count?Visibility.Visible:Visibility.Collapsed;
+            Movies.Columns[3].Visibility=layout.Played?Visibility.Visible:Visibility.Collapsed;
+            Movies.Columns[4].Visibility=layout.Last?Visibility.Visible:Visibility.Collapsed;
             ClosePanel();
             await RefreshAsync();
         }
@@ -410,20 +414,8 @@ public partial class MainWindow:Window
         if(MessageBox.Show(this,L.T("将用所选备份替换当前历史，并暂停统计。当前数据库会保留恢复前副本。继续？"),L.T("恢复备份"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         await Run(async ()=>{await host.SaveSettingsAsync(host.Settings with{RecordingPaused=true});await new BackupService(host.Database,host.Writer).RestoreAsync(dialog.FileName,default);await host.Writer.SetCaptureEnabledAsync(false,default);await RefreshAsync();});
     }
-    private async void DeleteClick(object sender,RoutedEventArgs e)
-    {
-        if(SelectedScope() is not {} scope || Movies.SelectedItem is not MovieRow movie)return;
-        await Run(async ()=>
-        {
-            var sources=await library.GetSourcesAsync(scope,default);
-            var message=L.F($"删除「{movie.FileName}」当前筛选中的 {sources.Count} 个来源、{sources.Sum(x=>x.OpenCount)} 次有效会话及明细？");
-            if(MessageBox.Show(this,message,L.T("删除记录"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
-            await new HistoryMaintenance(host.Database,host.Writer).DeleteAsync(scope,default);
-            await RefreshAsync();
-        });
-    }
     public static string Duration(long ms){var t=TimeSpan.FromMilliseconds(ms);return $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}";}
-    private sealed record MovieRow(MovieSummary Record){public string MovieKey=>Record.MovieKey;public string FileName=>Record.FileName;public long OpenCount=>Record.OpenCount;public string Played=>Duration(Record.PlayedMs);public string Last=>Record.LastOpened.LocalDateTime.ToString("yyyy-MM-dd HH:mm");}
+    private sealed record MovieRow(MovieSummary Record,bool Favorite){public string Star=>Favorite?"★":"☆";public string StarName=>L.T(Favorite?"取消收藏影片":"收藏影片");public string MovieKey=>Record.MovieKey;public string FileName=>Record.FileName;public long OpenCount=>Record.OpenCount;public string Played=>Duration(Record.PlayedMs);public string Last=>Record.LastOpened.LocalDateTime.ToString("yyyy-MM-dd HH:mm");}
     private sealed record SessionRow(SessionRecord Record){public string Started=>Record.StartedUtc.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss");public string Played=>Duration(Record.PlayedMs);public string Mode=>Record.Mode==CaptureMode.Simple?L.T("精简"):L.T("详细");}
     private sealed record SourceRow(Guid? Id,string Path){public string Label=>Id is {} id?$"{Path} [{id.ToString()[..8]}]":Path;}
     private sealed record SegmentRow(SegmentRecord Record){public string WallStart=>Record.StartedUtc.LocalDateTime.ToString("MM-dd HH:mm:ss.fff");public string MediaRange=>$"{TimelineControl.Media(Record.StartMs)} — {TimelineControl.Media(Record.EndMs)}";public string Played=>L.F($"{Record.PlayedMs/1000d:0.000} 秒");public string Reason=>Record.EndReason;}

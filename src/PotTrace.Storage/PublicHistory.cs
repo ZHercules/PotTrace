@@ -9,6 +9,23 @@ namespace PotTrace.Storage;
 // path, private identifier, raw start time or serialized observation field.
 internal static class PublicHistory
 {
+    internal static string Name(PrivacyGrant grant) => grant.Alias.Length > 0
+        ? grant.Alias : "· " + grant.PublicId.ToString("N")[..12];
+
+    internal static PrivacyMovie Restrict(PrivacyMovie row, IReadOnlyDictionary<string,VisibleFields> limits)
+    {
+        if (!limits.TryGetValue(row.Name, out var fields)) return row;
+        var date = fields.HasFlag(VisibleFields.Date);
+        return row with
+        {
+            Count = fields.HasFlag(VisibleFields.Count) ? row.Count : null,
+            PlayedMs = fields.HasFlag(VisibleFields.Played) ? row.PlayedMs : null,
+            Last = date ? row.Last : null,
+            Details = !fields.HasFlag(VisibleFields.Details) ? null : date ? row.Details :
+                row.Details?.Select(d=>d with { Day=null }).OrderBy(d=>d.PlayedMs).ToArray()
+        };
+    }
+
     internal static PrivacyMovie Project(SessionRecord session, PrivacyGrant grant, IEnumerable<SegmentRecord> segments)
     {
         if (grant.SessionId != session.SessionId || !session.IsValid || session.EndedUtc == null)
@@ -23,7 +40,7 @@ internal static class PublicHistory
             var heat = HeatmapBuilder.Build(segments.Where(s=>s.SessionId == session.SessionId));
             details = [new(session.PlayedMs,day,heat.Select(h=>new PrivacyInterval(h.StartMs,h.EndMs,h.Count)).ToArray())];
         }
-        return new PrivacyMovie(key, grant.Alias.Length > 0 ? grant.Alias : "· " + key[..12],
+        return new PrivacyMovie(key, Name(grant),
             grant.Fields.HasFlag(VisibleFields.Count) ? 1 : null,
             grant.Fields.HasFlag(VisibleFields.Played) ? session.PlayedMs : null,
             day) { Details=details };

@@ -29,10 +29,12 @@
     <TextBlock Text="{loc:Tr '影片名称'}" Margin="2,0,4,0"/><TextBox x:Name="Search" Width="175" AutomationProperties.Name="{loc:Tr '搜索影片名称或原始文件名'}" ToolTip="{loc:Tr '搜索影片名称或原始文件名，按回车应用'}" KeyDown="SearchKey"/>
     <TextBlock Text="{loc:Tr '打开日期'}" Margin="12,0,6,0"/><DatePicker x:Name="FromDate" Width="132" AutomationProperties.Name="{loc:Tr '开始日期'}"/><TextBlock Text="{loc:Tr '至'}" Margin="6,0"/><DatePicker x:Name="ToDate" Width="132" AutomationProperties.Name="{loc:Tr '结束日期'}"/>
     <Button Content="{loc:Tr '筛选 / 刷新'}" Click="RefreshClick" Margin="12,2,0,2"/>
+    <Button Content="{loc:Tr '按次观看'}" Click="RecordsClick" Margin="6,2,0,2"/>
    </WrapPanel>
   </Border>
   <DockPanel DockPanel.Dock="Bottom" Margin="2,10,0,0">
    <Button DockPanel.Dock="Right" x:Name="PauseButton" Content="{loc:Tr '暂停统计'}" Click="PauseClick" VerticalAlignment="Center"/>
+   <ContentControl x:Name="FavoriteSlot" DockPanel.Dock="Right"/>
    <StackPanel><TextBlock x:Name="StatusText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock x:Name="CurrentText" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/></StackPanel>
   </DockPanel>
   <Grid><Grid.ColumnDefinitions><ColumnDefinition x:Name="MovieColumn" Width="*"/><ColumnDefinition x:Name="DetailColumn" Width="0"/></Grid.ColumnDefinitions>
@@ -44,9 +46,13 @@
       </Border>
       <StackPanel><TextBlock Text="{loc:Tr '影片记录'}" Style="{StaticResource SectionTitle}"/><TextBlock x:Name="SummaryText" Foreground="{DynamicResource MutedBrush}" Margin="0,2,0,0"/></StackPanel>
      </DockPanel>
-     <WrapPanel DockPanel.Dock="Bottom" Margin="0,7,0,0"><Button Content="{loc:Tr '上一页'}" Click="PreviousClick"/><TextBlock x:Name="PageText" Margin="6,0"/><Button Content="{loc:Tr '下一页'}" Click="NextClick"/><Button Content="{loc:Tr '删除所选影片记录…'}" Click="DeleteClick"/></WrapPanel>
+     <WrapPanel DockPanel.Dock="Bottom" Margin="0,7,0,0"><Button Content="{loc:Tr '上一页'}" Click="PreviousClick"/><TextBlock x:Name="PageText" Margin="6,0"/><Button Content="{loc:Tr '下一页'}" Click="NextClick"/><Button Content="{loc:Tr '查看这些观看'}" Click="MovieRecordsClick"/><Button Content="{loc:Tr '删除所选影片记录…'}" Click="DeleteClick"/></WrapPanel>
     <Grid><DataGrid x:Name="Movies" SelectionChanged="MovieSelected" SelectionMode="Extended" SelectionUnit="FullRow" PreviewKeyDown="MoviesKeyDown" PreviewMouseRightButtonDown="MoviesRightButtonDown">
       <DataGrid.ContextMenu><ContextMenu Opened="MovieMenuOpened">
+       <MenuItem Header="{loc:Tr '查看这些观看'}" Click="MovieRecordsClick"/>
+       <MenuItem Header="{loc:Tr '将筛选内的观看加入清单…'}" Click="AddMovieToList"/>
+       <MenuItem x:Name="FavoriteItem" Header="{loc:Tr '收藏影片'}" Click="FavoriteClick"/>
+       <Separator/>
        <MenuItem Header="{loc:Tr '重命名…'}" InputGestureText="F2" Click="RenameClick"/>
        <MenuItem Header="{loc:Tr '恢复原始名称'}" Click="ResetNameClick"/>
        <Separator/>

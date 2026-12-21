@@ -43,6 +43,11 @@ public sealed partial class PrivacyWindow
     private void SettingsPage(int tab, PrivacyHistory? select = null)
     {
         if (access == null) return;
+        if (tab == 1 && select == null && historyPending && edits?.HasChanges(settings)!=true)
+        {
+            BrowseVisibility();
+            return;
+        }
         if ((tab == 1 || select != null) && LoadForEditing(() => SettingsPage(tab, select))) return;
         var draft = edits ??= new(settings);
         if (!historyPending) draft.Loaded ??= new(history, settings.Hidden, settings.FieldLimit);

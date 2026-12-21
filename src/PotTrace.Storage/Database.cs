@@ -42,6 +42,7 @@ public sealed class Database
             throw new InvalidOperationException("Protected history cannot be opened as a legacy database.");
         var c=new SqliteConnection(new SqliteConnectionStringBuilder {
             DataSource=Path,ForeignKeys=key is null ? true : null,DefaultTimeout=3,Pooling=key is null,
+            RecursiveTriggers=true, // REPLACE must also account for the displaced session.
             Mode=create ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite
         }.ToString());
         try
@@ -106,6 +107,7 @@ public sealed class Database
         }
         using(var wal=Command(c,null,"PRAGMA journal_mode=WAL"))await wal.ExecuteNonQueryAsync();
         if(version<2)await MigrateAsync(c,version,default);
+        else RecordLibrary.Install(c);
         return db;
     }
     internal static int Version(SqliteConnection c)
@@ -150,6 +152,7 @@ public sealed class Database
         using var tx=c.BeginTransaction();
         if(version==0)await Run("001_initial.sql");
         await Run("002_movie_library.sql");
+        RecordLibrary.Install(c,tx);
         ct.ThrowIfCancellationRequested();
         tx.Commit();
 

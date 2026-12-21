@@ -22,7 +22,7 @@ public sealed partial class PrivacyWindow
         public override string ToString() => $"{Mark} {Name} {Date} {State}";
     }
 
-    private static UIElement Fields(VisibleFields fields, Action<VisibleFields> change,
+    internal static UIElement Fields(VisibleFields fields, Action<VisibleFields> change,
         VisibleFields limit = VisibleFields.Summary | VisibleFields.Details)
     {
         fields &= limit;
@@ -53,6 +53,7 @@ public sealed partial class PrivacyWindow
         if (draft.Selection.Get(id) is not { } grant) return;
         var alias = Input("公开别名", grant.Alias);
         alias.MaxLength = 96;
+        alias.IsReadOnly = item.Automatic;
         var fields = grant.Fields;
         void Apply()
         {
@@ -62,7 +63,8 @@ public sealed partial class PrivacyWindow
         }
         Dialog(Stack(Heading("编辑展示字段"), Note("公开别名"), alias,
             Note("留空则匿名。相同别名将合并展示，仅保留所有记录都允许的字段。"),
-            Fields(fields, value => fields = value, settings.FieldLimit), Bar(new Border(), Command("取消", () => Dismiss()), Command("应用", Apply, true))),
+            item.Automatic ? Note("自动公开只能收窄字段。改别名前，请在按次观看中转为手动授权。") : null,
+            Fields(fields, value => fields = value, item.Automatic ? settings.FieldLimit & grant.Fields : settings.FieldLimit), Bar(new Border(), Command("取消", () => Dismiss()), Command("应用", Apply, true))),
             540, focus: alias);
     }
 

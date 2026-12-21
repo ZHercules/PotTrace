@@ -107,6 +107,28 @@ int main(){try{
   check(boundaries.size()==3&&boundaries[0].at==1000&&boundaries[1].at==3000&&boundaries[2].at==5000,
         "early pause expired the opening or lost pause boundaries");
  }
+ // Confirmation was held until after a four-second suspension during an
+ // early pause. Keep the observed opening and the hole, never fill the gap.
+ for(bool stable:{false,true}){
+  warm.reset();GraphTimeline timeline;std::vector<GraphTransition> events;
+  for(int ms=0;ms<=11000;ms+=25){
+   if(ms>=3000&&ms<7000)continue;
+   bool pausedNow=ms>=2000&&ms<8000;
+   auto p=ready(8,"D:/film.mp4",1000+ms,pausedNow?GraphState::Paused:GraphState::Playing);
+   p.opening=42;p.generation=ms<2000?7:ms<8000?9:11;
+   p.confirmationRequired=true;p.foregroundStart=ms==0;
+   if(ms>=8250){p.identityEpoch=2;p.witnessFirst=2225;p.witnessDuration=p.witnessStartDuration=14966;}
+   if(ms>=9250)p.witnessNext=3225;
+   auto append=[&]{for(auto& f:warm.accept(p))for(auto& e:timeline.apply(f))events.push_back(e);};
+   append();p.kind=GraphFactKind::Sample;p.duration=14966;
+   p.position=(ms<2000?ms:pausedNow?2000:ms-6000)+(!stable&&ms>=7000?600:0);append();
+  }
+  auto closed=ready(8,"D:/film.mp4",12100);closed.kind=GraphFactKind::Closed;
+  for(auto& f:warm.accept(closed))for(auto& e:timeline.apply(f))events.push_back(e);
+  check(!events.empty()&&std::any_of(events.begin(),events.end(),[](const auto& e){return e.gap;}),
+        "confirmation after suspension allowed publication");
+  check(stable?events.front().at==1000:events.front().at>=9250,"unconfirmed early playback or missing verified start");
+ }
  for(int first:{375,1375,5375})for(bool foreground:{false,true})for(bool started:{false,true}){
   warm.reset();
   std::vector<GraphFact> result;

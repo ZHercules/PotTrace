@@ -4,6 +4,7 @@ using PotTrace.Storage;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Input;
 
 public sealed record PrivacyLayout(string Sort = "Last", bool Descending = true, bool Count = true,
@@ -37,42 +38,56 @@ public sealed record PrivacyLayout(string Sort = "Last", bool Descending = true,
 
 public sealed partial class PrivacyWindow
 {
-    private sealed class MovieLine(PrivacyMovie movie)
+    private sealed class MovieLine(PrivacyMovie movie, bool favorite=false)
     {
         internal PrivacyMovie Movie => movie;
         public string Name => movie.Name;
+        public string Star => favorite ? "★" : "☆";
+        public string StarName => L.T(favorite ? "取消收藏影片" : "收藏影片");
         public string Count => movie.Count?.ToString() ?? "—";
         public string PlayedMs => TimeText(movie.PlayedMs);
         public string Last => movie.Last?.ToString("yyyy-MM-dd") ?? "—";
         public override string ToString() => Name;
     }
 
-    private static void SetMovies(DataGrid grid, IEnumerable<PrivacyMovie> rows, PrivacyLayout layout, string? selected)
+    private static void SetMovies(DataGrid grid, IEnumerable<PrivacyMovie> rows, PrivacyLayout layout, string? selected, HashSet<string>? favorites=null, Action<string>? toggle=null)
     {
         grid.Columns.Clear();
         grid.RowHeight = layout.Compact ? 29 : 37;
-        Column(grid, "影片名称", "Name");
-        if (layout.Count) Column(grid, "次数", "Count", 73);
-        if (layout.Played) Column(grid, "累计播放", "PlayedMs", 104);
-        if (layout.Last) Column(grid, "最近观看", "Last", 136);
+        if (toggle!=null) grid.Columns.Add(FavoriteNotice.Star<MovieLine>(row=>toggle(row.Movie.Key)));
+        // Immutable movie rows are replaced on refresh. Listening for
+        // property changes would root them through WPF's descriptor cache.
+        Column(grid, "影片名称", "Name", mode: BindingMode.OneTime);
+        if (layout.Count) Column(grid, "次数", "Count", 73, BindingMode.OneTime);
+        if (layout.Played) Column(grid, "累计播放", "PlayedMs", 104, BindingMode.OneTime);
+        if (layout.Last) Column(grid, "最近观看", "Last", 136, BindingMode.OneTime);
         foreach (var column in grid.Columns)
             if (column.SortMemberPath == layout.Sort)
                 column.SortDirection = layout.Descending ? ListSortDirection.Descending : ListSortDirection.Ascending;
 
-        var items = rows.Select(x => new MovieLine(x)).ToArray();
-        grid.ItemsSource = items;
+        var items = rows.Select(x => new MovieLine(x, favorites?.Contains(x.Key)==true)).ToArray();
+        // A default WPF view of an array can outlive the page and retain
+        // every movie, even after a filter change or a privacy lock.
+        grid.ItemsSource = new ListCollectionView(items);
         grid.SelectedItem = items.FirstOrDefault(x => x.Movie.Key == selected);
     }
 
     private static bool Matches(PrivacyMovie movie, string query)
-        => movie.Name.Contains(query.Trim(), StringComparison.CurrentCultureIgnoreCase);
+        => movie.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase);
 
     // Both the ordinary statistics window and protected installations use the
     // same control. Its input contains only the rows in the applied filter.
     internal static FrameworkElement ManagerContents(IReadOnlyList<PrivacyMovie> movies, PrivacyLayout initial,
         Action<PrivacyLayout, string?> apply, Action<bool?> finish, out TextBox input)
     {
+        HistoryViewStartup.Begin();
         var layout = initial.Available(movies);
+        // This input is a snapshot of the current public list. Sort it while
+        // constructing the controls, without reading UI state on the worker.
+        var firstOrder = layout;
+        var ordering = Task.Run(() => firstOrder.Order(movies).ToArray());
+        var message = new StackPanel();
+        var list = new Grid { Children = { message } };
         var allowed = new PrivacyLayout().Available(movies);
         var columns = new List<(string Key, string Label)> { ("Name", "影片名称") };
         if (allowed.Count) columns.Add(("Count", "次数"));
@@ -83,25 +98,33 @@ public sealed partial class PrivacyWindow
             orders.Select(x => L.T(x.Label) + (x.Desc ? " ↓" : " ↑")).ToArray());
         var search = input = Input("查找影片名称", width: 220);
         var grid = Table("影片记录");
+        UseRecordRows(grid);
         grid.Height = 232;
+        list.Children.Insert(0, grid);
         var empty = Note("暂无可显示的记录");
         var resetQuery = Link("清除筛选", search.Clear);
-        var message = Stack(empty, resetQuery);
+        message.Children.Add(empty);
+        message.Children.Add(resetQuery);
         message.HorizontalAlignment = HorizontalAlignment.Center;
         message.VerticalAlignment = VerticalAlignment.Center;
         var chooser = new ContentControl();
+        // Filtering and column/density changes preserve the current ordering.
+        var sorted = ordering.GetAwaiter().GetResult();
         void Update()
         {
-            var items = layout.Order(movies.Where(x => Matches(x, search.Text))).ToArray();
+            var query = search.Text.Trim();
+            var items = query.Length == 0 ? sorted : sorted.Where(x => Matches(x, query)).ToArray();
             var selected = (grid.SelectedItem as MovieLine)?.Movie.Key;
             SetMovies(grid, items, layout, selected);
             message.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            var active = search.Text.Trim().Length > 0;
+            var active = query.Length > 0;
             empty.Text = L.T(active ? "当前筛选无匹配记录" : "暂无可显示的记录");
             resetQuery.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         }
         void Change(PrivacyLayout value)
         {
+            if (layout.Sort != value.Sort || layout.Descending != value.Descending)
+                sorted = value.Order(movies).ToArray();
             layout = value;
             Update();
         }
@@ -139,7 +162,7 @@ public sealed partial class PrivacyWindow
         return Stack(
             Bar(Row(Link("←", () => finish(false)), Text(L.T("管理记录"), 20, strong: true)), Link("×", () => finish(null))),
             Gap(Bar(Row(Text(L.T("查找影片名称")), search), Text(L.T("排序")), sort), 10, 4),
-            new Grid { Children = { grid, message } },
+            list,
             Bar(Heading("列表显示"), Link("重置显示", Reset)), chooser,
             Gap(Bar(Note("仅调整当前窗口的列表。"), Command("取消", () => finish(false)), Command("应用", Apply, true)), 12));
     }

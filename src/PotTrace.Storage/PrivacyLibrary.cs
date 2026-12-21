@@ -10,7 +10,7 @@ public sealed partial class PrivacyAccess
     // database, repository or library reference that it could retain on lock.
     private MovieLibrary Library => new(Owner.Database);
 
-    public PrivacyMovie[] Movies(HistoryFilter filter) => Worker != null ? Remote<PrivacyMovie[]>(Operation.Movies, filter)
+    public PrivacyMovie[] Movies(HistoryFilter filter) => Worker != null ? Remote<OwnerMovieRows>(Operation.Movies, filter).Rows
         : service.Use(this, archive => archive.Movies(filter), true);
 
     public PrivacyHistory[] MovieSessions(HistoryFilter filter)
@@ -29,7 +29,12 @@ public sealed partial class PrivacyAccess
         return true;
     });
 
-    public string Merge(Guid[] sources, Guid primary, string name) => Worker != null ? Remote<string>(Operation.Merge,new MergeRequest(sources,primary,name)) : service.Use(this, _ =>
+    public MovieFavoritePreview PreviewFavorites(Guid[] sources) => Worker != null
+        ? Remote<MovieFavoritePreview>(Operation.PreviewFavorites,sources)
+        : service.Use(this,_=>Library.PreviewFavorites(sources),true);
+
+    public string Merge(Guid[] sources, Guid primary, string name, bool? favorite=null, string? expected=null) =>
+        Worker != null ? Remote<string>(Operation.Merge,new MergeRequest(sources,primary,name,favorite,expected)) : service.Use(this, _ =>
     {
         // Changing display membership does not invalidate a previously
         // verified fingerprint. Never re-open private media for this edit.
@@ -39,11 +44,12 @@ public sealed partial class PrivacyAccess
         if (selected.Length != ids.Count) throw new InvalidOperationException("Selection changed");
         var fingerprints = selected.Where(s => s.Fingerprint != null)
             .ToDictionary(s => s.SourceId, s => s.Fingerprint!);
-        return Library.MergeAsync(sources, primary, name, fingerprints, default).GetAwaiter().GetResult();
+        return Library.MergeAsync(sources, primary, name, fingerprints, default, favorite, expected).GetAwaiter().GetResult();
     }, true);
 
-    public string Detach(Guid source) => Worker != null ? Remote<string>(Operation.Detach,source) : service.Use(this, _ =>
-        Library.DetachAsync(source, default).GetAwaiter().GetResult());
+    public string Detach(Guid source, bool? favorite=null, string? expected=null) =>
+        Worker != null ? Remote<string>(Operation.Detach,new DetachRequest(source,favorite,expected)) : service.Use(this, _ =>
+        Library.DetachAsync(source, default, favorite, expected).GetAwaiter().GetResult());
 
     public void SetPrimary(string key, Guid source) => _ = Worker != null ? Remote<bool>(Operation.Primary,new PrimaryRequest(key,source)) : service.Use(this, _ =>
     {

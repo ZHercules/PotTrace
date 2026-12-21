@@ -5,6 +5,9 @@
 
 // Drive the real mpv event loop with an in-memory player and isolated files.
 struct mpv_handle {
+    void (*wake)(void*)=nullptr;
+    void* context=nullptr;
+    double timeout=0;
     std::string path;
     mpv_event event{};
     unsigned step=0,pathQueries=0,clockQueries=0;
@@ -34,7 +37,8 @@ int main() try {
         return 0;
     };
     mpv_free=[](void* data){std::free(data);};
-    mpv_wait_event=[](mpv_handle* h,double){
+    mpv_wait_event=[](mpv_handle* h,double timeout){
+        h->timeout=timeout;
         h->event.event_id=h->next();
         return &h->event;
     };
@@ -100,6 +104,41 @@ int main() try {
     };
     Playback(&h,wire,&view,f.root).run();
     require(view.current==0,"studio still bound after shutdown");
+
+    // A foreground shortcut must break an idle event wait before the next
+    // file poll. No update on disk is needed to stop the current revision.
+    Transport immediate;
+    immediate.graphMode=true;
+    immediate.connection=1;
+    h={};
+    h.path=utf8(f.ordinary.native());
+    mpv_set_wakeup_callback=[](mpv_handle* client,void (*notify)(void*),void* arg){
+        client->wake=notify;client->context=arg;
+    };
+    h.next=[&]{
+        switch(++h.step){
+        case 1:return MPV_EVENT_FILE_LOADED;
+        case 2:{
+            require(!immediate.path.empty(),"test movie not captured");
+            auto name=wide("Local\\PotTrace.Conceal."+immediate.instance+".5");
+            auto signal=OpenEventW(EVENT_MODIFY_STATE,FALSE,name.c_str());
+            require(signal!=nullptr,"mpv did not bind the revision stop event");
+            SetEvent(signal);
+            CloseHandle(signal);
+            require(h.wake && h.timeout==0,"mpv client still sleeps in the event queue");
+            return MPV_EVENT_NONE;
+        }
+        case 3:
+            require(immediate.path.empty() && !immediate.rules->capture(),"stop still sampling");
+            f.protect(6,{});f.update(6);Sleep(60);return MPV_EVENT_NONE;
+        default:
+            require(!immediate.path.empty() && immediate.rules->capture(),"authorized resume failed");
+            return MPV_EVENT_SHUTDOWN;
+        }
+    };
+    Playback(&h,immediate,nullptr,f.root).run();
+    require(!h.wake && !h.context,"wakeup callback survived shutdown");
+    mpv_set_wakeup_callback=nullptr;
 
     // Exercise the real memory-only subscription without Studio or a host.
     f.protect(6,{{129,{}}});f.update(6,true);

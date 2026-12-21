@@ -16,9 +16,21 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
 
     internal static PrivacyPolicy Default(bool paused) => new(Guid.NewGuid(), new(), paused, [], [], []);
     internal bool Stopped => Paused || (Options.Active && !Options.Record);
-    internal byte[] Encode() => JsonSerializer.SerializeToUtf8Bytes(this);
-    internal static PrivacyPolicy Decode(byte[] data) =>
-        JsonSerializer.Deserialize<PrivacyPolicy>(data) ?? throw new InvalidDataException();
+    // A JSON-only reader must reject an installation whose display limits
+    // it would drop on the next rebuild. The limits themselves stay encrypted.
+    internal bool RequiresGroupLimits { get; init; }
+    internal byte[] Encode()
+    {
+        var json = JsonSerializer.SerializeToUtf8Bytes(this);
+        return RequiresGroupLimits ? [.. "PTP2"u8, .. json] : json;
+    }
+    internal static PrivacyPolicy Decode(byte[] data)
+    {
+        bool marked = data.AsSpan().StartsWith("PTP2"u8);
+        var policy = JsonSerializer.Deserialize<PrivacyPolicy>(data.AsSpan(marked ? 4 : 0))
+            ?? throw new InvalidDataException();
+        return policy with { RequiresGroupLimits = marked };
+    }
 
     internal static PrivacyPolicy Compile(PrivacySettings options, bool paused, string[] excluded, byte[] key)
     {
@@ -95,18 +107,22 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
 
     internal bool HidesExisting(string path, byte[] key)
     {
+        if (Folders.Length == 0) return false;
         try { return Matching(Parents(path, key, false)).Any(d => d.HideExisting); }
-        catch (ArgumentException) { return Folders.Any(f=>f.Rule.HideExisting); }
+        catch (Exception e) when (e is IOException or ArgumentException or NotSupportedException)
+        { return Folders.Any(f=>f.Rule.HideExisting); }
     }
 
-    internal Decision Decide(string path, byte[] key)
+    internal Decision Decide(string path, byte[] key, bool archived=false)
     {
         var denied = new Decision(true, false, true, false, []);
-        if (Stopped) return denied;
+        // Recording exclusions govern new observations. Recheck old grants
+        // against their saved source without requiring the file to still exist.
+        if (!archived && Stopped) return denied;
         try
         {
-            var parents = Parents(path, key, true);
-            if (parents.Any(Excluded.Contains)) return denied;
+            var parents = Parents(path, key, checkLinks:!archived);
+            if (!archived && parents.Any(Excluded.Contains)) return denied;
             var matched = Matching(parents).ToArray();
             return new(matched.Any(d=>!d.Record), matched.Any(d=>d.Lock), Options.Active || matched.Length > 0,
                 matched.All(d=>d.AllowPublish && !d.HideExisting), parents,
@@ -116,15 +132,41 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
         { return denied; }
     }
 
-    internal PrivacyGrant? Authorize(SessionRecord session, Decision decision)
+    private IEnumerable<AutoToken> MatchingRules(SessionRecord session, Decision decision)
     {
-        if (!decision.Publish || decision.Deny) return null;
         var opened = TimeZoneInfo.ConvertTime(session.StartedUtc, TimeZoneInfo.FindSystemTimeZoneById(session.TimeZoneId)).DateTime;
-        var matches = Rules.Where(item => (item.Rule.FileSource ? item.Token==decision.File :
+        return Rules.Where(item => (item.Rule.FileSource ? item.Token==decision.File :
                 item.Rule.Recursive ? decision.Ancestors.Contains(item.Token) :
                 decision.Ancestors.FirstOrDefault() == item.Token) &&
                 item.Rule.Matches(session.Mode,opened) &&
-                (!decision.Protect || item.Rule.IncludePrivacy)).Select(x=>x.Rule).ToArray();
+                (!decision.Protect || item.Rule.IncludePrivacy));
+    }
+
+    internal PrivacyGrant? RecheckAutomatic(SessionRecord session, PrivacyPolicy previous, byte[] key)
+    {
+        var decision = Decide(session.SourcePath,key,archived:true);
+        if (!decision.Publish || decision.Deny) return null;
+        // Legacy rules have no independent ID. Keep all matching conditions
+        // and their multiplicities so an overlapping rule cannot inherit the
+        // removed rule's authority. Only field changes retain that identity.
+        var original = decision with
+        {
+            Protect = previous.Options.Active || previous.Matching(decision.Ancestors).Any(),
+            File = decision.File ?? Token(session.SourcePath,key)
+        };
+        static AutoToken Identity(AutoToken entry) =>
+            entry with { Rule=entry.Rule with { Fields=VisibleFields.None } };
+        var remaining = MatchingRules(session,decision).CountBy(Identity).ToDictionary();
+        var prior = previous.MatchingRules(session,original).CountBy(Identity).ToArray();
+        if (prior.Length==0 || prior.Any(x=>remaining.GetValueOrDefault(x.Key)<x.Value))
+            return null;
+        return Authorize(session,decision);
+    }
+
+    internal PrivacyGrant? Authorize(SessionRecord session, Decision decision)
+    {
+        if (!decision.Publish || decision.Deny) return null;
+        var matches = MatchingRules(session,decision).Select(x=>x.Rule).ToArray();
         if (matches.Length == 0 || matches.Any(x=>x.Alias != matches[0].Alias)) return null;
         var fields = matches.Aggregate(Options.FieldLimit, (f, r) => f & r.Fields);
         if (matches[0].Alias.Length == 0 && !fields.HasFlag(VisibleFields.Count)) return null;

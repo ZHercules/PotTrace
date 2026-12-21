@@ -49,13 +49,14 @@ public sealed partial class PrivacyService
     {
         if (policy.Options.Hidden) return;
         var history=archive.AuthorizationHistory();
+        var preferences=GrantPreferences(archive);
         var grants=history.Select(x=>x.Grant).OfType<PrivacyGrant>().ToArray();
         var sessions=history.ToDictionary(x=>x.Session.SessionId,x=>x.Session);
         var rows=grants.Select(g=>PublicHistory.Project(sessions[g.SessionId],g,
             g.Fields.HasFlag(VisibleFields.Details) ? archive.Segments(g.SessionId) : [])).ToArray();
         try
         {
-            if (PublicationLedger.Matches(root,vault,policy.Revision,rows,lease.Owner))
+            if (PublicationLedger.Matches(root,vault,policy.Revision,rows,lease.Owner,preferences.GroupLimits))
             {
                 if (unavailable) { unavailable=false; GuestChanged?.Invoke(); }
                 return;
@@ -64,7 +65,11 @@ public sealed partial class PrivacyService
         catch (Exception e) when (Recoverable(e)) { /* Rebuild from owner data alone. */ }
         unavailable=true;
         GuestChanged?.Invoke();
-        try { Commit(lease,archive.Preferences(),policy.Paused,Changes(history,grants),PublicHistory.Summarize(rows)); }
+        try
+        {
+            var visible=PublicHistory.Summarize(rows.Select(row=>PublicHistory.Restrict(row,preferences.GroupLimits)));
+            Commit(lease,preferences,policy.Paused,CurrentGrants(history),visible);
+        }
         catch (Exception e) when (Recoverable(e)) { unavailable=true; }
     }
 }

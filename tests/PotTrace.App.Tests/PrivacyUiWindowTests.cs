@@ -47,6 +47,7 @@ public sealed class PrivacyUiWindowTests
             var previous = UiLanguage.Current.Code;
             try
             {
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 UiLanguage.SetLanguage(language);
                 // Skip Application startup, which would open the user's installation.
                 var host = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
@@ -94,6 +95,7 @@ public sealed class PrivacyUiWindowTests
                     Assert.True(window.IsGuest);
                     Assert.Empty(Descendants(root).OfType<PasswordBox>());
                     string[] blocked = ["隐私设置", "本人验证", "使用离线恢复码", "立即上锁", "本次播放", "统计预览",
+                        "按次观看", "标签", "清单", "收藏影片", "整理", "调整可见范围", "待核对",
                         "恢复本机绑定", "核对恢复数据", "仅导入到本人历史", "隔离保留", "恢复后",
                         "窗口快捷键", "进入本人视图", "隐藏历史、暂停统计并上锁"];
                     foreach (var node in Descendants(root))
@@ -245,9 +247,70 @@ public sealed class PrivacyUiWindowTests
                         Invoke("Dismiss",false);
                     }
                 }
+                Invoke("OwnerHome");
+                if (concealed)
+                {
+                    var key=Assert.Single(owner.Movies(new())).Key;
+                    Invoke("ToggleFavorite",key);
+                    WaitFor(()=>Has("撤销"));
+                    Assert.Equal(key,Assert.Single(owner.Favorites()));
+                    Act("撤销");
+                    WaitFor(()=>!Has("撤销") && owner.Favorites().Length==0);
+                    Assert.Empty(service.Guest());
+                }
+                pending.SetValue(window,true);
+                Invoke("SettingsPage",1,null);
+                Layout();
+                Assert.True((bool)pending.GetValue(window)!);
+                var settingsBrowser=Assert.Single(Descendants(root).OfType<RecordBrowser>());
+                Invoke("OwnerHome");
+                Assert.Null(settingsBrowser.Content);
+                Assert.Single(Descendants(root).OfType<Button>(),x=>Equals(x.Content,UiLanguage.T("按次观看")))
+                    .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var browser=Assert.Single(Descendants(root).OfType<RecordBrowser>());
+                void WaitFor(Func<bool> condition)
+                {
+                    var waiting=System.Diagnostics.Stopwatch.StartNew();
+                    while(!condition() && waiting.Elapsed<TimeSpan.FromSeconds(5))
+                    {
+                        window.Dispatcher.Invoke(()=>{},DispatcherPriority.Background);
+                        Thread.Sleep(5);
+                    }
+                    Assert.True(condition());
+                }
+                bool Has(string label)=>Descendants(root).OfType<Button>().Any(b=>Equals(b.Content,UiLanguage.T(label)));
+                void Act(string label)=>Assert.Single(Descendants(root).OfType<Button>(),b=>
+                    b.IsEnabled && Equals(b.Content,UiLanguage.T(label))).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                ListBox? removalRows=null;
+                if(concealed)
+                {
+                    WaitFor(()=>Has(UiLanguage.F($"勾选本页 {1} 次")));
+                    Act(UiLanguage.F($"勾选本页 {1} 次"));
+                    Act("调整可见范围");
+                    var operation=Assert.Single(Descendants(root).OfType<ComboBox>(),b=>
+                        System.Windows.Automation.AutomationProperties.GetName(b)==UiLanguage.T("调整可见范围"));
+                    operation.SelectedIndex=1;
+                    Act("预览访客变化");
+                    WaitFor(()=>Has("返回修改"));
+                    Layout();
+                    Act("返回修改");
+                    Act("取消");
+                    Act("删除所选…");
+                    WaitFor(()=>Has("展开核对所选记录"));
+                    Act("展开核对所选记录");
+                    WaitFor(()=>Descendants(root).OfType<ListBox>().Any(b=>b.Items.Count==1));
+                    Layout();
+                    removalRows=Assert.Single(Descendants(root).OfType<ListBox>());
+                    Assert.Contains("preview-only.mp4",Assert.IsType<string>(removalRows.Items[0]));
+                    Assert.Single(owner.History());
+                    Assert.Empty(service.Guest());
+                }
                 Power(PowerModes.StatusChange);
                 Assert.False(owner.Revoked);
                 Power(transition);
+                Assert.Null(browser.Content);
+                if(removalRows!=null)Assert.Empty(removalRows.Items);
+                Assert.Empty(Descendants(root).OfType<RecordBrowser>());
                 Assert.True(owner.Revoked);
                 CheckGuest();
                 Assert.Null(typeof(PrivacyWindow).GetField("edits", Private)!.GetValue(window));

@@ -11,6 +11,30 @@ public sealed class PrivacyServiceTests : IDisposable
     private long seq;
     public PrivacyServiceTests() => PrivacyVault.BindingDirectory.Value = Path.Combine(root,"test-binding");
     private string Media => Path.Combine(root, "unique_private_test_name.mp4");
+
+    [Fact]
+    public async Task LockedSnapshotsStaySmallWithoutCoalescingOrDroppingConfirmedObservations()
+    {
+        var svc=await Create();
+        var epoch=Guid.NewGuid();
+        for(int i=0;i<=60;i++)
+            Assert.Equal(i+1,Observe(svc,epoch,i*250));
+        var vault=PrivacyVault.Open(root);
+        using(var owner=vault.Unlock(Password))
+        {
+            var observations=vault.PendingObservations(owner);
+            Assert.Equal(61,observations.Count);
+            Assert.Equal(DateTimeOffset.UnixEpoch.AddSeconds(15),observations.Latest);
+        }
+        var sealedBytes=Directory.GetFiles(root,"*.sealed",SearchOption.AllDirectories).Sum(f=>new FileInfo(f).Length);
+        Assert.InRange(sealedBytes,1,61*940);
+        // Simulate the next process starting without a close event.
+        using var recovered=PrivacyService.Open(root).Unlock(Password);
+        var session=Assert.Single(recovered.History()).Session;
+        Assert.Equal(15000,session.PlayedMs);
+        Assert.Equal("Interrupted",session.EndReason);
+        Assert.Equal(Media,session.SourcePath);
+    }
     private async Task<PrivacyService> Create()
     {
         var db = await Database.CreateAsync(Path.Combine(root,"pottrace.db"));
@@ -303,6 +327,7 @@ public sealed class PrivacyServiceTests : IDisposable
         Assert.Throws<ObjectDisposedException>(() => other.PreviewAfterResume());
         Assert.Equal("Public", Assert.Single(access.PreviewAfterResume()).Name);
         var row = Assert.Single(access.History(), item => item.Grant != null);
+        access.ApplyGrants(access.PreviewGrants(new([row.Session.SessionId],GrantAction.Transfer)).Token);
         var grant = new PrivacyGrant(row.Session.SessionId, "Approved", VisibleFields.Count);
         var preview = Assert.Single(access.Preview(false, [grant]));
         Assert.Equal("Approved", preview.Name);
@@ -498,7 +523,8 @@ public sealed class PrivacyServiceTests : IDisposable
         using var owner = svc.Unlock(Password);
         var rows = owner.History();
         Assert.Equal(2, rows.Count);
-        Assert.Single(rows,x=>x.Automatic);
+        var automatic = Assert.Single(rows,x=>x.Automatic);
+        owner.ApplyGrants(owner.PreviewGrants(new([automatic.Session.SessionId],GrantAction.Transfer)).Token);
         var grants = rows.Select(x=>new PrivacyGrant(x.Session.SessionId, "Example")).ToArray();
         var preview = Assert.Single(owner.Preview(false, grants));
         Assert.Equal(2, preview.Count);
@@ -798,11 +824,83 @@ public sealed class PrivacyServiceTests : IDisposable
         using var owner=svc.Unlock(Password);
         var item=Assert.Single(owner.History());
         Assert.Equal(row,Assert.Single(svc.Guest()));
+        owner.ApplyGrants(owner.PreviewGrants(new([item.Session.SessionId],GrantAction.Transfer)).Token);
         var grant=new PrivacyGrant(item.Session.SessionId,"Edited");
         Assert.Null(Assert.Single(owner.Preview(false,[grant])).PlayedMs);
         owner.Share(false,[grant]);
         Assert.Null(Assert.Single(svc.Guest()).PlayedMs);
         Assert.Equal(VisibleFields.Count,Assert.Single(owner.History()).Grant!.Fields);
+    }
+
+    [Fact]
+    public async Task HostRevocationDuringRecordEditRollsBackTheStagedChange()
+    {
+        var service=await Create();
+        using var owner=service.Unlock(Password);
+        int checks=0;
+        var folder=Path.GetDirectoryName(owner.Owner.Database.Path);
+        DiskSpace.Probe.Value=path=>
+        {
+            if(path==folder && ++checks==2) owner.HostRevoked=()=>true;
+            return long.MaxValue;
+        };
+        Assert.Throws<ObjectDisposedException>(()=>owner.Edit(new(RecordAction.CreateTag,Name:"Expired")));
+        Assert.True(owner.Revoked);
+        DiskSpace.Probe.Value=null;
+        using var next=service.Unlock(Password);
+        Assert.Empty(next.Read(new()).Folders);
+    }
+
+    [Fact]
+    public async Task StaleLiveReviewCannotStopRecordingOrDeleteAnEndedSession()
+    {
+        var service=await Create();
+        var epoch=Guid.NewGuid();
+        Observe(service,epoch,0);
+        Observe(service,epoch,12000);
+        using var owner=service.Unlock(Password);
+        var row=Assert.Single(owner.Read(new()).Rows);
+        var id=row.Session.SessionId;
+        var review=owner.ReviewPlaying(instance,epoch,id);
+        owner.Rename(row.MovieKey,"Renamed");
+        Assert.Throws<InvalidOperationException>(()=>owner.DeletePlaying(instance,epoch,review));
+        Assert.False(service.AnyTimingBlock(instance));
+        Assert.Equal(id,Assert.Single(owner.Current()).Session.SessionId);
+        review=owner.ReviewPlaying(instance,epoch,id);
+        owner.KeepPrivate(instance,id);
+        Assert.Throws<InvalidOperationException>(()=>owner.DeletePlaying(instance,epoch,review));
+        Assert.False(service.AnyTimingBlock(instance));
+        review=owner.ReviewPlaying(instance,epoch,id);
+        Observe(service,epoch,14000,true);
+        Observe(service,Guid.NewGuid(),15000);
+        Assert.Throws<InvalidOperationException>(()=>owner.DeletePlaying(instance,epoch,review));
+        Assert.NotEqual(id,Assert.Single(owner.Current()).Session.SessionId);
+        Assert.Equal(id,Assert.Single(owner.History()).Session.SessionId);
+    }
+
+    [Fact]
+    public async Task FailedLiveDeletionReportsTheDurableStopAndKeepsTheHistory()
+    {
+        var service=await Create();
+        var epoch=Guid.NewGuid();
+        Observe(service,epoch,0);
+        Observe(service,epoch,12000);
+        using var owner=service.Unlock(Password);
+        var id=Assert.Single(owner.Current()).Session.SessionId;
+        var review=owner.ReviewPlaying(instance,epoch,id);
+        Observe(service,epoch,14000);
+        using(var c=owner.Owner.Database.Open())
+        using(var fail=Database.Command(c,null,"CREATE TRIGGER fail BEFORE DELETE ON Session BEGIN SELECT RAISE(ABORT,'failed'); END"))
+            fail.ExecuteNonQuery();
+        Assert.Equal(RemovalResult.StoppedOnly,owner.DeletePlaying(instance,epoch,review));
+        Assert.True(service.AnyTimingBlock(instance));
+        Observe(service,epoch,16000);
+        Assert.Empty(owner.Current());
+        var stopped=Assert.Single(owner.History());
+        Assert.Equal(id,stopped.Session.SessionId);
+        Assert.NotNull(stopped.Session.EndedUtc);
+        Assert.Equal(14000,stopped.Session.PlayedMs);
+        Assert.True(stopped.ExplicitPrivate);
     }
 
     [Fact]

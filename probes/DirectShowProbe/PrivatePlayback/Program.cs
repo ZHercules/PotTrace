@@ -8,7 +8,7 @@ using PotTrace.Storage;
 
 if (args is ["--privacy-worker",var nonce]) return PrivacyService.RunWorker(nonce);
 var fixture=Path.GetFullPath(args[0]);
-var root=Path.Combine(fixture,"data");
+var root=Path.Combine(fixture,File.Exists(Path.Combine(fixture,"app","mpv.id"))?"Data":"data");
 var writer=Path.Combine(root,".pottrace.writer");
 if (Path.GetDirectoryName(fixture)!=Path.Combine(Environment.CurrentDirectory,"out") ||
     !Path.GetFileName(fixture).StartsWith("pp-private-",StringComparison.Ordinal) ||
@@ -35,12 +35,12 @@ try
     var folder=Directory.CreateDirectory(Path.Combine(fixture,"私密 目录")).FullName;
     int count=0;
     Require(args.Length>1,"Select a playback scenario");
-    foreach (var mode in args.Skip(1))
+    foreach (var mode in args.Skip(1).Where(mode=>mode!="records"))
     {
         bool studio=mode is "beauty" or "original" or "originalFolder";
         bool load=mode is "concealLoad" or "concealBusy" or "concealFour" or "concealCustom";
         bool conceal=load || mode is "conceal" or "concealEarly" or "concealPaused" or "concealDual" or "concealLate";
-        Require(studio || conceal || mode is "locked" or "approve" or "disabled" or "folder" or "deny" or "outside" or "mixed" or "resume" or "soak" or "cycles" or "delayed" or "timeout","Unknown scenario");
+        Require(studio || conceal || mode is "locked" or "idle" or "approve" or "disabled" or "folder" or "deny" or "outside" or "mixed" or "resume" or "soak" or "cycles" or "delayed" or "timeout","Unknown scenario");
         bool active=mode is not ("folder" or "deny" or "outside" or "mixed" or "originalFolder");
         bool recorded=mode is not ("deny" or "disabled" or "concealEarly");
         service.BindCapture((stop,_,encode,prepared)=>ProtectedCapture.Install(root,stop,encode,prepared));
@@ -102,7 +102,18 @@ try
         if (mode=="approve")
             Require(guest.Count==1 && guest[0] is {Name:"Allowed",Count:1,PlayedMs:null,Last:null,Details:null},
                 "Locked publication failed or exceeded its field limit");
-        else Require(guest.Count==0,"Unauthorized guest record");
+        else if(guest.Count!=0)
+        {
+            using var audit=service.Unlock(password);
+            foreach(var entry in audit.History().Where(x=>x.Session.SourcePath==media))
+            {
+                var session=entry.Session;
+                Console.WriteLine($"Unexpected publication: played={session.PlayedMs} stay={session.StayMs} interruptions={session.Interruptions} ended={session.EndReason}");
+                Console.WriteLine(string.Join(", ",audit.Details(session.SessionId).Timeline.Take(20)
+                    .Select(t=>$"{t.Kind}@{t.PositionMs}+{(t.AtUtc-session.StartedUtc).TotalMilliseconds:F0}ms")));
+            }
+            throw new InvalidDataException("Unauthorized guest record");
+        }
         DateTimeOffset key=default;
         double? latest=null;
         if (conceal)
@@ -157,15 +168,24 @@ try
             Console.WriteLine("  events "+string.Join(", ",details.Timeline.Take(25).Select(t=>$"#{t.Sequence} {t.Kind}@{t.PositionMs}+{(t.AtUtc-session.StartedUtc).TotalMilliseconds:F0}ms")));
             foreach(var gap in session.Quality?.Breaks ?? [])
                 Console.WriteLine($"  {gap.Reason} at {(gap.StartUtc-session.StartedUtc).TotalMilliseconds:F0}ms for {(gap.EndUtc-gap.StartUtc)?.TotalMilliseconds:F0}ms");
+            if(mode=="idle")
+            {
+                Require(session.IsValid && session.StayMs>10000 && session.PlayedMs==0 && session.EndedUtc!=null &&
+                    details.Segments.Length==0 && check.Select(new(Review:ReviewReason.Idle)).Ids.Contains(session.SessionId),
+                    "An initially paused movie should appear in the idle review without a played interval");
+                Console.WriteLine($"idle PASS owner={count} guest=0 sealed={pending} bytes");
+                continue;
+            }
             var played=mode=="soak" ? session.PlayedMs is >177000 and <181500 : session.PlayedMs is >12000 and <16500;
             Require(session.IsValid && played && session.EndedUtc!=null &&
                 session.EndReason is "Completed" or "MediaClosed" or "Stopped","Incomplete playback");
             // One full traversal at 1x. Pause time must not affect the result.
-            if (mode is not ("resume" or "timeout"))
+            // The suspend probe pauses the player before suspending its process.
+            if (mode != "timeout")
             {
                 long error=session.PlayedMs-duration;
                 Console.WriteLine($"  player={duration} ms error={error:+0;-0;0} ms");
-                Require(Math.Abs(error)<=500,"Playback differs from PotPlayer by more than 500 ms");
+                Require(Math.Abs(error)<=500,"Playback differs from the player by more than 500 ms");
             }
             if (mode=="resume")
                 Require(session.Interruptions==1 && session.Quality?.Breaks is [var interruption] &&
@@ -191,6 +211,7 @@ try
         }
         Console.WriteLine($"{mode} PASS   owner={count} guest={guest.Count} sealed={pending} bytes unlock={watch.ElapsedMilliseconds} ms");
     }
+    if(args[^1]=="records") RecordPlayback.Verify(fixture,root,password);
     return 0;
 }
 catch (Exception e)
@@ -234,7 +255,8 @@ static async Task<long> Play(string fixture,string media,string mode)
 {
     var start=new ProcessStartInfo("python") { UseShellExecute=false,CreateNoWindow=true,
         WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true };
-    foreach (string arg in new[]{"-u","probes/DirectShowProbe/private_player.py",fixture,media,mode})
+    var driver=File.Exists(Path.Combine(fixture,"app","mpv.id"))?"private_mpv.py":"private_player.py";
+    foreach (string arg in new[]{"-u","probes/DirectShowProbe/"+driver,fixture,media,mode})
         start.ArgumentList.Add(arg);
     using var proc=Process.Start(start)!;
     var output=proc.StandardOutput.ReadToEndAsync();

@@ -9,7 +9,7 @@ using System.Windows.Media;
 
 public sealed partial class PrivacyWindow
 {
-    private static TextBlock Text(string text, int size = 14, string brush = "TextBrush", bool strong = false)
+    internal static TextBlock Text(string text, int size = 14, string brush = "TextBrush", bool strong = false)
     {
         var block = new TextBlock
         {
@@ -21,11 +21,11 @@ public sealed partial class PrivacyWindow
         return block;
     }
 
-    private static TextBlock Heading(string key) => Text(L.T(key), 16, strong: true);
-    private static TextBlock Note(string key) => Text(L.T(key), 13, "MutedBrush");
-    private static TextBlock Accent(string key) => Text(L.T(key), 15, "AccentBrush", true);
+    internal static TextBlock Heading(string key) => Text(L.T(key), 16, strong: true);
+    internal static TextBlock Note(string key) => Text(L.T(key), 13, "MutedBrush");
+    internal static TextBlock Accent(string key) => Text(L.T(key), 15, "AccentBrush", true);
 
-    private static Button Command(string key, Action run, bool primary = false)
+    internal static Button Command(string key, Action run, bool primary = false)
     {
         var button = new Button { Content = L.T(key), MinHeight = 33, Padding = new Thickness(12, 5, 12, 5) };
         if (primary)
@@ -38,7 +38,7 @@ public sealed partial class PrivacyWindow
         return button;
     }
 
-    private static Button Link(string key, Action run)
+    internal static Button Link(string key, Action run)
     {
         var button = Command(key, run);
         button.BorderBrush = button.Background = Brushes.Transparent;
@@ -47,7 +47,7 @@ public sealed partial class PrivacyWindow
         return button;
     }
 
-    private static Button Choice(string key, bool selected, Action run)
+    internal static Button Choice(string key, bool selected, Action run)
     {
         var button = Command(key, run);
         button.BorderBrush = Brushes.Transparent;
@@ -57,35 +57,35 @@ public sealed partial class PrivacyWindow
         return button;
     }
 
-    private static TextBox Input(string key, string value = "", double width = double.NaN)
+    internal static TextBox Input(string key, string value = "", double width = double.NaN)
     {
         var field = new TextBox { Text = value, Width = width, MinHeight = 33, IsUndoEnabled = false };
         AutomationProperties.SetName(field, L.T(key));
         return field;
     }
 
-    private static ComboBox Options(string key, int selected, params string[] items)
+    internal static ComboBox Options(string key, int selected, params string[] items)
     {
         var box = new ComboBox { ItemsSource = items.Select(L.T).ToArray(), SelectedIndex = selected, MinHeight = 32, MinWidth = 145 };
         AutomationProperties.SetName(box, L.T(key));
         return box;
     }
 
-    private static DatePicker Calendar(string key, DateTime? date = null)
+    internal static DatePicker Calendar(string key, DateTime? date = null)
     {
         var box = new DatePicker { Width = 148, SelectedDate = date, Margin = new Thickness(3), MinHeight = 32 };
         AutomationProperties.SetName(box, L.T(key));
         return box;
     }
 
-    private static CheckBox Check(string key, bool value, Action<bool>? onChange = null)
+    internal static CheckBox Check(string key, bool value, Action<bool>? onChange = null)
     {
         var box = new CheckBox { Content = L.T(key), IsChecked = value, Margin = new Thickness(5, 7, 9, 7) };
         if (onChange != null) box.Click += (_, _) => onChange(box.IsChecked == true);
         return box;
     }
 
-    private static DataGrid Table(string key)
+    internal static DataGrid Table(string key)
     {
         var table = new DataGrid
         {
@@ -98,7 +98,16 @@ public sealed partial class PrivacyWindow
         return table;
     }
 
-    private static void Column(DataGrid table, string label, string property, double width = 0)
+    internal static void UseRecordRows(DataGrid table)
+    {
+        // Few, fixed columns. Keep row recycling and native selection/keyboard
+        // navigation, without creating row headers and detail presenters.
+        table.EnableColumnVirtualization = false;
+        table.SetResourceReference(DataGrid.RowStyleProperty, "RecordRow");
+    }
+
+    internal static void Column(DataGrid table, string label, string property, double width = 0,
+        BindingMode mode = BindingMode.Default)
     {
         // The regular TableText style adds a tooltip with the entire value.
         // Avoid creating extra popup windows that could survive a lock.
@@ -108,13 +117,13 @@ public sealed partial class PrivacyWindow
         style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
         table.Columns.Add(new DataGridTextColumn
         {
-            Header = L.T(label), Binding = new Binding(property), SortMemberPath = property,
+            Header = L.T(label), Binding = new Binding(property) { Mode = mode }, SortMemberPath = property,
             Width = width > 0 ? new DataGridLength(width) : new DataGridLength(1, DataGridLengthUnitType.Star),
             MinWidth = width > 0 ? 44 : 105, ElementStyle = style
         });
     }
 
-    private static Border Card(UIElement child, double padding = 16)
+    internal static Border Card(UIElement child, double padding = 16)
     {
         var panel = new Border { Child = child, Padding = new Thickness(padding) };
         panel.SetResourceReference(StyleProperty, "Surface");
@@ -136,21 +145,21 @@ public sealed partial class PrivacyWindow
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 0, 4, 0)
     };
 
-    private static WrapPanel Row(params UIElement?[] elements)
+    internal static WrapPanel Row(params UIElement?[] elements)
     {
         var row = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
         foreach (var element in elements) if (element != null) row.Children.Add(element);
         return row;
     }
 
-    private static StackPanel Stack(params UIElement?[] elements)
+    internal static StackPanel Stack(params UIElement?[] elements)
     {
         var panel = new StackPanel();
         foreach (var element in elements) if (element != null) panel.Children.Add(element);
         return panel;
     }
 
-    private static DockPanel Layout(UIElement body, UIElement? top = null, UIElement? bottom = null,
+    internal static DockPanel Layout(UIElement body, UIElement? top = null, UIElement? bottom = null,
         UIElement? left = null, UIElement? right = null)
     {
         var panel = new DockPanel();
@@ -171,7 +180,7 @@ public sealed partial class PrivacyWindow
     private static DockPanel Bar(UIElement start, params UIElement?[] end)
         => Layout(start, right: Row(end));
 
-    private static FrameworkElement Gap(FrameworkElement content, int top = 0, int bottom = 0)
+    internal static FrameworkElement Gap(FrameworkElement content, int top = 0, int bottom = 0)
     {
         content.Margin = new Thickness(0, top, 0, bottom);
         return content;

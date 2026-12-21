@@ -88,7 +88,7 @@ public sealed partial class PrivacyAccess
                 Check();
                 service.CheckBulkSpace(path,bytes);
             });
-            try { WriteExport(stage, request, visible, Check, progress); }
+            try { WriteExport(stage, request, visible, Check, progress, ReadExport); }
             finally
             {
                 if (request.SessionIds != null)
@@ -109,14 +109,14 @@ public sealed partial class PrivacyAccess
         finally { service.BulkOperation.Release(); }
     }
 
-    private void WriteExport(ExportStage stage, PrivacyExport request,
-        IReadOnlyList<PrivacyMovie> visible, Action check, IProgress<int>? progress)
+    internal static void WriteExport(ExportStage stage, PrivacyExport request,
+        IReadOnlyList<PrivacyMovie> visible, Action check, IProgress<int>? progress, Func<ExportRead,ExportBatch> read)
     {
-        ExportBatch? batch = request.SessionIds == null ? null : ReadExport(new(request.SessionIds, request.Csv));
+        ExportBatch? batch = request.SessionIds == null ? null : read(new(request.SessionIds, request.Csv));
         while (batch?.Preparing==true)
         {
             check();
-            batch=ReadExport(new());
+            batch=read(new());
         }
         var total = batch?.Total ?? visible.Count;
         long done = 0;
@@ -127,7 +127,7 @@ public sealed partial class PrivacyAccess
             {
                 foreach (var row in rows) yield return row;
                 check();
-                batch = ReadExport(new());
+                batch = read(new());
             }
         }
         void Advance()
@@ -207,7 +207,7 @@ public sealed partial class PrivacyAccess
 
     // Only ciphertext is staged during generation. The random key is unique
     // to this export and the ordered chunk lengths never leave memory.
-    private sealed class ExportStage : IDisposable
+    internal sealed class ExportStage : IDisposable
     {
         private readonly string file;
         private readonly Action<long> check;

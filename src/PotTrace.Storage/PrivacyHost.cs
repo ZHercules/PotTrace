@@ -6,6 +6,14 @@ namespace PotTrace.Storage;
 public sealed partial class PrivacyService
 {
     private bool isolated;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<PrivacyWorker,byte> ownerWorkers=new();
+
+    private void RevokeWorkers()
+    {
+        // Do not wait on the gate: another thread may own it while awaiting IPC.
+        Interlocked.Increment(ref lockVersion);
+        foreach(var worker in ownerWorkers) worker.Key.Revoke();
+    }
     public bool NeedsRescue => vault == null;
 
     public static int RunWorker(string nonce) => PrivacyWorker.Serve(nonce);
@@ -71,9 +79,10 @@ public sealed partial class PrivacyService
         var worker = new PrivacyWorker(root);
         try
         {
-            try { worker.Call<bool>(Operation.Unlock,new Authentication(password,live.ToArray())); }
+            try { worker.Call<bool>(Operation.Unlock,new Authentication(password,live.ToArray(),worker.PrepareRevocation())); }
             finally { Synchronize(null); }
             var lease = new PrivacyAccess(this,worker);
+            ownerWorkers.TryAdd(worker,0);
             access.Add(lease);
             return lease;
         }
@@ -101,7 +110,7 @@ public sealed partial class PrivacyService
             finally
             {
                 if (restore || operation is Operation.Save or Operation.Share or Operation.Delete or Operation.Revoke
-                    or Operation.SetExclusions or Operation.Resume || !worker.Alive)
+                    or Operation.ApplyGrants or Operation.DeleteReviewed or Operation.SetExclusions or Operation.Resume || !worker.Alive)
                     Synchronize(lease,reset:restore,resume:operation==Operation.Resume);
                 if (!worker.Alive) Release(lease);
             }

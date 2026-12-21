@@ -4,7 +4,7 @@ using System.Globalization;
 using System.Text.Json;
 namespace PotTrace.Storage;
 
-public sealed class HistoryRepository(Database database)
+public sealed partial class HistoryRepository(Database database)
 {
     // Leave the user's prior file intact on cancellation or low disk.
     public async Task SaveExportAsync(string path,string text,bool bom,CancellationToken ct)
@@ -65,9 +65,11 @@ public sealed class HistoryRepository(Database database)
             {Membership} {source} WHERE {group} AND {search}
             """;
     }
-    internal static string MovieTotals(HistoryFilter filter) => $"""
+    internal static string MovieTotals(HistoryFilter filter, bool installed=true) => $"""
         SELECT m.GroupId,m.DisplayName,sum(s.Opens),sum(s.PlayedMs),max(s.StartedUtc),s.OpenedDate
-        {SourceTotals(filter)} GROUP BY m.GroupId
+        {(installed && filter is { OpenedFrom:null, OpenedTo:null, MovieKey:null, SourceId:null }
+            && string.IsNullOrEmpty(filter.Search) ? "FROM MovieSourceTotal s "+Membership : SourceTotals(filter))}
+        GROUP BY m.GroupId
         """;
     internal static void Filter(SqliteCommand command,HistoryFilter filter)
     {
@@ -78,7 +80,15 @@ public sealed class HistoryRepository(Database database)
         command.Parameters.AddWithValue("$movie",(object?)filter.MovieKey??DBNull.Value);
         command.Parameters.AddWithValue("$limit",Math.Clamp(filter.Limit,1,100000));command.Parameters.AddWithValue("$offset",Math.Max(0,filter.Offset));
     }
-    public async Task<IReadOnlyList<MovieSummary>> GetMoviesAsync(HistoryFilter filter,CancellationToken ct)
+    public Task<IReadOnlyList<MovieSummary>> GetMoviesAsync(HistoryFilter filter,CancellationToken ct)
+        => MoviesAsync(filter,true,ct);
+
+    // The manager needs the complete filtered order, including the position of
+    // a selected film. Repeating the aggregate for each page also mixes snapshots.
+    public Task<IReadOnlyList<MovieSummary>> GetAllMoviesAsync(HistoryFilter filter,CancellationToken ct)
+        => MoviesAsync(filter,false,ct);
+
+    private async Task<IReadOnlyList<MovieSummary>> MoviesAsync(HistoryFilter filter,bool paged,CancellationToken ct)
     {
         using var c=database.Open();
         var order=filter.Sort switch
@@ -90,7 +100,7 @@ public sealed class HistoryRepository(Database database)
         };
         var direction=filter.Descending?"DESC":"ASC";
         using var cmd=Database.Command(c,null,$"""
-            {MovieTotals(filter)} ORDER BY {order} {direction},m.GroupId LIMIT $limit OFFSET $offset
+            {MovieTotals(filter,RecordLibrary.HasMovieTotals(c))} ORDER BY {order} {direction},m.GroupId{(paged ? " LIMIT $limit OFFSET $offset" : "")}
             """);
         Filter(cmd,filter);
         using var r=await cmd.ExecuteReaderAsync(ct);var result=new List<MovieSummary>();
@@ -230,7 +240,9 @@ public sealed class HistoryRepository(Database database)
                 """).Chunk(256))
                 yield return new(total, new([], [], [], rows));
         }
-        tx.Commit();
+        // ExportOrder is temporary connection state. Roll back the read snapshot
+        // so a pooled ordinary connection is also clean on its next export.
+        tx.Rollback();
     }
     private const string Sessions="SELECT s.Payload FROM Session s";
     private const string Segments="SELECT g.Payload FROM Segment g JOIN Session s ON s.Id=g.SessionId";

@@ -1,6 +1,6 @@
 using PotTrace.Core;
 namespace PotTrace.Storage;
-public sealed class HistoryMaintenance
+public sealed partial class HistoryMaintenance
 {
     private readonly Database database;
     private readonly IngestionWriter writer;

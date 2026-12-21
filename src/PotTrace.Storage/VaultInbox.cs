@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -42,10 +44,10 @@ internal sealed class VaultInbox(string folder,VaultIdentity id)
             : VaultPosition.First();
     }
 
-    private byte[] Header(VaultPosition before,Guid request,int size)
+    private byte[] Header(VaultPosition before,Guid request,int size,bool compressed)
     {
         var bytes=new byte[HeaderSize];
-        "PTQ1"u8.CopyTo(bytes);
+        (compressed ? "PTQ2"u8 : "PTQ1"u8).CopyTo(bytes);
         id.Library.TryWriteBytes(bytes.AsSpan(4));
         id.Generation.TryWriteBytes(bytes.AsSpan(20));
         BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(36),checked(before.Sequence+1));
@@ -64,10 +66,33 @@ internal sealed class VaultInbox(string folder,VaultIdentity id)
     internal VaultPosition Append(VaultPosition tail,byte[] writerSeed,byte[] plaintext)
     {
         if(plaintext.Length is <= 0 or > MaxBatch) throw new InvalidDataException("Invalid encrypted batch size.");
-        var header=Header(tail,Guid.NewGuid(),plaintext.Length);
-        byte[] inner=[..header,..plaintext];
+        // Compress each observation independently. Acknowledgements, receipts and
+        // recovery boundaries stay one-to-one even across a crash or key rotation.
+        byte[] header;
         byte[] ciphertext;
-        try { ciphertext=SealedPublicKeyBox.Create(inner,id.Recipient); }
+        var inner=new byte[HeaderSize+plaintext.Length];
+        try
+        {
+            // PTQ2 keeps the original length inside the box. Leave small or
+            // incompressible payloads in the original PTQ1 format.
+            var payload=inner.AsSpan(HeaderSize);
+            if(plaintext.Length>=256 && BrotliEncoder.TryCompress(plaintext,payload[4..^1],
+                out int written,quality:4,window:18))
+            {
+                BinaryPrimitives.WriteInt32LittleEndian(payload,plaintext.Length);
+                var packed=inner.AsSpan(0,HeaderSize+4+written).ToArray();
+                CryptographicOperations.ZeroMemory(inner);
+                inner=packed;
+                header=Header(tail,Guid.NewGuid(),4+written,true);
+            }
+            else
+            {
+                plaintext.CopyTo(payload);
+                header=Header(tail,Guid.NewGuid(),plaintext.Length,false);
+            }
+            header.CopyTo(inner,0);
+            ciphertext=SealedPublicKeyBox.Create(inner,id.Recipient);
+        }
         finally { CryptographicOperations.ZeroMemory(inner); }
 
         using var writer=PublicKeyAuth.GenerateKeyPair(writerSeed);
@@ -119,7 +144,8 @@ internal sealed class VaultInbox(string folder,VaultIdentity id)
                 stream.ReadExactly(start);
                 var header=start.AsSpan(SignatureSize);
                 int size=BinaryPrimitives.ReadInt32LittleEndian(header[92..]);
-                if(size is <= 0 or > MaxBatch || !header.SequenceEqual(Header(cursor,new Guid(header[76..92]),size)))
+                bool compressed=header.StartsWith("PTQ2"u8);
+                if(size is <= 0 or > MaxBatch || !header.SequenceEqual(Header(cursor,new Guid(header[76..92]),size,compressed)))
                     throw new InvalidDataException("Invalid sealed batch.");
                 var frame=new byte[start.Length+HeaderSize+size+BoxOverhead];
                 start.CopyTo(frame,0);
@@ -135,12 +161,35 @@ internal sealed class VaultInbox(string folder,VaultIdentity id)
                 try
                 {
                     if(!inner.AsSpan(0,HeaderSize).SequenceEqual(header)) throw new CryptographicException();
-                    var payload=inner[HeaderSize..];
+                    var payload=compressed ? Expand(inner.AsSpan(HeaderSize)) : inner[HeaderSize..];
                     try { consume!(payload,cursor); }
                     finally { CryptographicOperations.ZeroMemory(payload); }
                 }
                 finally { CryptographicOperations.ZeroMemory(inner); }
             }
+        }
+    }
+
+    // Only reached after signature, chain, box and inner header verification.
+    // Reject partial output, trailing bytes and any expansion beyond MaxBatch.
+    private static byte[] Expand(ReadOnlySpan<byte> packed)
+    {
+        if(packed.Length<=4) throw new InvalidDataException("Truncated compressed batch.");
+        int length=BinaryPrimitives.ReadInt32LittleEndian(packed);
+        if(length<=packed.Length || length>MaxBatch) throw new InvalidDataException("Invalid expanded size.");
+        var result=new byte[length];
+        try
+        {
+            using var decoder=new BrotliDecoder();
+            if(decoder.Decompress(packed[4..],result,out int read,out int written)!=OperationStatus.Done ||
+                read!=packed.Length-4 || written!=length)
+                throw new InvalidDataException("Invalid compressed batch.");
+            return result;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(result);
+            throw;
         }
     }
 

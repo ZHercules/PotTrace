@@ -80,7 +80,10 @@ internal static class VaultMigration
             // active owner needs the acceleration index and can rebuild it.
             if (forBackup)
             {
-                using var drop = Database.Command(source, null, "DROP INDEX IF EXISTS vault_copy.IX_OwnerEditor");
+                using var drop = Database.Command(source, null, """
+                    DROP INDEX IF EXISTS vault_copy.IX_OwnerEditor;
+                    DROP INDEX IF EXISTS vault_copy.IX_RecordActive;
+                    """);
                 drop.ExecuteNonQuery();
             }
             using var tables=Database.Command(source,null,
@@ -154,8 +157,10 @@ internal static class VaultMigration
             using var target=db.Open();
             Database.MigrateAsync(target,0,default).GetAwaiter().GetResult();
             using var tx=target.BeginTransaction();
-            foreach(string table in new[]{"Movie","MediaSource","Session","SessionDay","Segment","TimelineEvent",
-                "DeletionTombstone","LibraryGroup","SourceGroup","SourcePathRule","SourceHistory"})
+            string[] history=["Movie","MediaSource","Session","SessionDay","Segment","TimelineEvent",
+                "DeletionTombstone","LibraryGroup","SourceGroup","SourcePathRule","SourceHistory"];
+            var tables=RecordLibrary.HasTables(source) ? history.Concat(RecordLibrary.Tables) : history;
+            foreach(string table in tables)
             {
                 using var query=Database.Command(source,null,$"SELECT * FROM {table} ORDER BY rowid");
                 using var rows=query.ExecuteReader();

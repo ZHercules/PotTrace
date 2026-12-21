@@ -18,6 +18,22 @@ public sealed class VaultTests : IDisposable
 
     public VaultTests() => PrivacyVault.BindingDirectory.Value = Path.Combine(root, "local");
 
+    [Fact]
+    public async Task CompactInboxRetainsEveryPayloadAcrossReopenAndMixedSizes()
+    {
+        var vault=await Create();
+        byte[][] data=[[7], new byte[256*1024],RandomNumberGenerator.GetBytes(4096),[8,9]];
+        foreach(var item in data) vault.Append(item);
+        Assert.Throws<InvalidDataException>(()=>vault.Append(new byte[256*1024+1]));
+        var file=Assert.Single(Directory.GetFiles(DirectoryPath,"*.sealed",SearchOption.AllDirectories));
+        Assert.InRange(new FileInfo(file).Length,4096,8192);
+        var reopened=PrivacyVault.Open(DirectoryPath);
+        using var owner=reopened.Unlock(Password);
+        int count=0;
+        reopened.Drain(owner,bytes=>Assert.Equal(data[count++],bytes));
+        Assert.Equal(data.Length,count);
+    }
+
     private async Task<PrivacyVault> Create()
     {
         var db = await Database.CreateAsync(LegacyPath);

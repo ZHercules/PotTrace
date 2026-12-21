@@ -55,9 +55,21 @@ public partial class App
     protected override async void OnStartup(StartupEventArgs e)
     {
         if (e.Args is ["--privacy-worker", var nonce]) { Shutdown(PrivacyService.RunWorker(nonce)); return; }
-        // The installer only needs to prove that the x64 apphost can load WPF.
-        // Never open the database or contact an existing statistics process here.
-        if (e.Args is ["--check-runtime"]) { Shutdown(0); return; }
+        // Test the actual provider shipped with this host. A WPF-only test
+        // misses a mismatched SQLite bootstrap assembly. Never touch history.
+        if (e.Args is ["--check-runtime"] or ["--check-mpv", ..])
+        {
+            try
+            {
+                using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:;Pooling=False");
+                connection.Open();
+                using var command = connection.CreateCommand();
+                command.CommandText = "PRAGMA cipher_version";
+                if (command.ExecuteScalar() is not string { Length: > 0 }) { Shutdown(20); return; }
+            }
+            catch (Exception) { Shutdown(20); return; }
+            if (e.Args is ["--check-runtime"]) { Shutdown(0); return; }
+        }
         if (e.Args is ["--check-mpv", ..])
         {
             Shutdown(IsMpv && e.Args is [_, var player, var product]
@@ -296,6 +308,7 @@ public partial class App
     public void ShowHistory()
     {
         if(migrating)return;
+        Views.HistoryViewStartup.Begin();
         if(Privacy!=null)
         {
             var guest=Windows.OfType<Views.PrivacyWindow>().FirstOrDefault(w=>w.IsGuest && w.WindowState!=WindowState.Minimized);

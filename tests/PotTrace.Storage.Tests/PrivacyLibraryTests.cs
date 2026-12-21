@@ -42,6 +42,33 @@ public sealed class PrivacyLibraryTests : IDisposable
     }
 
     [Fact]
+    public async Task DeletingPrivateRecordsRequiresCurrentOrganizationAndGrantsAndKeepsSiblings()
+    {
+        var service=await Create(2);
+        using var owner=service.Unlock(Password);
+        var ids=owner.History().Where(x=>x.Session.SourcePath.Contains("owner-only"))
+            .Select(x=>x.Session.SessionId).ToArray();
+        owner.Share(false,ids.Select(id=>new PrivacyGrant(id,"Public",VisibleFields.Count)).ToArray());
+        var removal=owner.ReviewDelete([ids[0]]);
+        var tag=owner.Edit(new(RecordAction.CreateTag,Name:"Never publish")).Folder;
+        owner.Edit(new(RecordAction.Add,ids,tag));
+        Assert.Throws<InvalidOperationException>(()=>owner.DeleteReviewed(removal));
+        removal=owner.ReviewDelete([ids[0]]);
+        owner.Revoke(ids[1]);
+        Assert.Throws<InvalidOperationException>(()=>owner.DeleteReviewed(removal));
+        Assert.Equal(1,Assert.Single(service.Guest()).Count);
+        var current=owner.ReviewDelete([ids[0]]);
+        Assert.Equal(1,current.Tagged);
+        Assert.Equal(1,current.Grants);
+        Assert.Equal(RemovalResult.Deleted,owner.DeleteReviewed(current));
+        Assert.Empty(service.Guest());
+        Assert.Equal(ids[1],Assert.Single(owner.Select(new(Tags:[tag!.Value])).Ids));
+        Assert.Equal(2,owner.History().Count);
+        service.Lock();
+        Assert.Throws<ObjectDisposedException>(()=>owner.Read(new()));
+    }
+
+    [Fact]
     public async Task LibraryEditsKeepFactsAndGrantsIndependentAndRequireALiveOwner()
     {
         var service = await Create();

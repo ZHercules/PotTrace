@@ -70,7 +70,7 @@ public partial class App
     {
         var service = Privacy ?? throw new InvalidOperationException();
         service.StopRequested += ProtectedCapture.SignalStop;
-        if (!IsMpv) service.ConcealRequested += revision => ProtectedCapture.SignalConceal(ConnectedPlayers,revision);
+        service.ConcealRequested += revision => ProtectedCapture.SignalConceal(ConnectedPlayers,revision);
         var marker = Path.Combine(dataDirectory,"privacy.enabled");
         if (!File.Exists(marker)) File.WriteAllBytes(marker, "PTC1"u8.ToArray());
         Settings = Settings with { ExcludedDirectories=null };
@@ -189,7 +189,19 @@ public static class ProtectedCapture
                 file.Write(contents);
                 file.Flush(true);
             }
-            File.Move(stage,path,true);
+            // A brief reader without FILE_SHARE_DELETE can block either swap.
+            // Keep the same flushed bytes and revision. A mismatched pair
+            // continues to deny capture until the second rename succeeds.
+            for (int attempt = 0; ; attempt++)
+            {
+                try { File.Move(stage,path,true); break; }
+                catch (Exception ex) when (attempt < 7 &&
+                    ex is IOException or UnauthorizedAccessException &&
+                    (ex.HResult & 0xffff) is 5 or 32 or 33)
+                {
+                    Thread.Sleep(2 << attempt);
+                }
+            }
         }
         finally { if(File.Exists(stage))File.Delete(stage); }
     }

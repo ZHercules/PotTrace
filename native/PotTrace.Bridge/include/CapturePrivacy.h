@@ -64,6 +64,7 @@ public:
         :event(CreateEventW(nullptr,TRUE,FALSE,
             (L"Local\\PotTrace.Conceal."+instance+L"."+std::to_wstring(version)).c_str()),CloseHandle),
          revision(version){}
+    HANDLE handle() const noexcept { return event.get(); }
     bool requested(DWORD timeout=0) noexcept{
         if(latched.load())return true;
         if(!event){if(timeout)Sleep(timeout);return false;}

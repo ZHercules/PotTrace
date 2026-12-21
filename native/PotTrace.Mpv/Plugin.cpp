@@ -54,8 +54,36 @@ void startPanel(const fs::path& root) {
     }
 }
 
-// A separate mpv script thread owns sampling. Writes and startup retries run
-// on the bounded pipe sender so a cold WPF start cannot delay playback.
+// Wait for player events and a revision-specific stop on the same client
+// thread. Neither the UI dispatcher nor a thread-pool callback is needed to
+// wake sampling. The mpv callback may run inside libmpv, so only set an event.
+class ClientWait {
+    mpv_handle* client;
+    std::unique_ptr<void,decltype(&CloseHandle)> ready{nullptr,CloseHandle};
+    static void wake(void* event) { SetEvent(event); }
+public:
+    explicit ClientWait(mpv_handle* h):client(h){}
+    ~ClientWait(){ if(ready)mpv_set_wakeup_callback(client,nullptr,nullptr); }
+    mpv_event* next(const std::shared_ptr<ConcealSignal>& stop,DWORD interval) {
+        if(stop && stop->handle() && mpv_set_wakeup_callback) {
+            if(!ready){
+                ready.reset(CreateEventW(nullptr,FALSE,FALSE,nullptr));
+                if(ready)mpv_set_wakeup_callback(client,wake,ready.get());
+            }
+            if(ready){
+                auto event=mpv_wait_event(client,0);
+                if(event->event_id!=MPV_EVENT_NONE)return event;
+                HANDLE handles[]={stop->handle(),ready.get()};
+                auto result=WaitForMultipleObjects(2,handles,FALSE,interval);
+                if(result==WAIT_OBJECT_0+1)return mpv_wait_event(client,0);
+                if(result!=WAIT_FAILED)return event;
+            }
+        }
+        return mpv_wait_event(client,interval/1000.0);
+    }
+};
+
+// Sampling belongs to mpv's client thread. Startup and writes use the pipe sender.
 class Playback {
     mpv_handle* h;
     Transport& wire;
@@ -84,10 +112,13 @@ class Playback {
         wire.duration=wire.pos=0; wire.rate=1;
     }
     void checkPolicy(long long at) {
-        if (at<nextPolicy && !wire.suppressed) return;
+        const bool urgent=capturing && wire.rules->concealed();
+        if (!urgent && at<nextPolicy && !wire.suppressed) return;
         nextPolicy=at+50;
         auto old=wire.rules;
-        auto changed=refreshPolicy(wire);
+        // The event can only withdraw a grant. Wait for an authorized new
+        // revision on disk to resume, even if its files are being replaced.
+        auto changed=!urgent && refreshPolicy(wire);
         if(changed){
             timing.reset();
             decided=decided && wire.rules->sameDirectories(*old);
@@ -100,9 +131,26 @@ class Playback {
         }
         bool enabled=!wire.suppressed && wire.rules->capture();
         if (!changed && enabled==capturing) return;
+#ifdef POTTRACE_MPV_STOP_PROBE
+        const bool wasCapturing=capturing;
+#endif
         capturing=enabled;
         forget();
-        if (wire.suppressed) {
+#ifdef POTTRACE_MPV_STOP_PROBE
+        // Test-only timing. The requesting process owns an anonymous-data
+        // mapping for this fixture PID. Never write a diagnostic file.
+        if(wasCapturing && !capturing) {
+            LARGE_INTEGER tick{};
+            QueryPerformanceCounter(&tick);
+            auto name=L"Local\\PotTrace.MpvStopTest."+std::to_wstring(GetCurrentProcessId());
+            if(auto mapping=OpenFileMappingW(FILE_MAP_WRITE,FALSE,name.c_str())){
+                auto dest=static_cast<LONG64*>(MapViewOfFile(mapping,FILE_MAP_WRITE,0,0,8));
+                if(dest){InterlockedCompareExchange64(dest,tick.QuadPart,0);UnmapViewOfFile(dest);}
+                CloseHandle(mapping);
+            }
+        }
+#endif
+        if (wire.suppressed || urgent) {
             std::lock_guard lock(wire.outGate);
             discardQueue(wire);
         }
@@ -248,8 +296,9 @@ public:
             mpv_observe_property(h,1,key,MPV_FORMAT_NONE);
         checkPolicy(now());
         emit(wire,"InstanceStarted",now(),utc());
+        ClientWait wait(h);
         for (;;) {
-            auto event=mpv_wait_event(h,surface?0.025:0.05);
+            auto event=wait.next(capturing?wire.conceal:nullptr,surface?25:50);
             // Never resume an old epoch on the incoming file's path.
             if (event->event_id==MPV_EVENT_START_FILE || event->event_id==MPV_EVENT_END_FILE ||
                 event->event_id==MPV_EVENT_FILE_LOADED || event->event_id==MPV_EVENT_SHUTDOWN ||

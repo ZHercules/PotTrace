@@ -25,7 +25,7 @@ struct GraphFact {
  bool estimatedRate=false,rateKnown=true,rateChange=false;uint64_t rateWindowFrom=0;
  bool positionDiscontinuity=false;
  uint64_t opening=0;
- bool privacyLock=false;
+ bool privacyLock=false,openingGap=false;
 };
 struct GraphTransition {
  uint64_t epoch=0,at=0;std::string path,kind,state;
@@ -129,7 +129,7 @@ public:
    }
    if(!active){
     binding=f.binding;generation=f.generation;active=true;lastFact=lastState=lastHealth=f.at;healthKnown=true;
-    current={++epoch,f.at,f.path,"MediaOpened",name(f.state),streamOrigin,std::nullopt,1,false};
+    current={++epoch,f.at,f.path,"MediaOpened",name(f.state),streamOrigin,std::nullopt,1,f.openingGap};
     current.opening=f.opening;current.privacyLock=f.privacyLock;
     current.estimatedRate=f.estimatedRate;current.rateKnown=!f.estimatedRate&&f.rateKnown;
     publishedAt=f.at;out.push_back(current);return out;

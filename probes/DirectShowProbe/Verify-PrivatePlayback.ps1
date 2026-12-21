@@ -5,12 +5,13 @@ param(
     [Parameter(Mandatory)][string]$PlayerDirectory,
     [Parameter(Mandatory)][string]$Package,
     [switch]$ShortcutTest,
+    [switch]$CheckRecords,
     [switch]$Mpv,
     [switch]$AcceptMetrics,
     [switch]$MatchRegisteredPlayer,
     [ValidateRange(0,10000)][int]$DelayConfirmationMs=0,
     [ValidateSet('Together','SkipFirst','BatchSecond')][string]$ConfirmationDelivery='Together',
-    [ValidateSet('locked','approve','disabled','folder','deny','outside','mixed','resume','soak','beauty','original','originalFolder','cycles','delayed','timeout','conceal','concealEarly','concealPaused','concealDual','concealLoad','concealBusy','concealFour','concealCustom','concealLate')]
+    [ValidateSet('locked','approve','disabled','folder','deny','outside','idle','mixed','resume','soak','beauty','original','originalFolder','cycles','delayed','timeout','conceal','concealEarly','concealPaused','concealDual','concealLoad','concealBusy','concealFour','concealCustom','concealLate')]
     [string[]]$Scenario=@('locked','approve','disabled','folder','deny','outside')
 )
 $ErrorActionPreference='Stop'
@@ -24,7 +25,19 @@ $priorLocal=$env:LOCALAPPDATA
 $priorRuntime=$env:DOTNET_ROOT
 Push-Location $repo
 try {
-    if($Mpv -and (!$ShortcutTest -or $MatchRegisteredPlayer)){throw 'mpv requires the isolated shortcut test'}
+    if(!$Mpv -and $Scenario -contains 'idle'){throw 'The paused-at-open probe requires mpv'}
+    if($Mpv -and ($MatchRegisteredPlayer -or $DelayConfirmationMs -or $ConfirmationDelivery -ne 'Together')){
+        throw 'The registry and delayed confirmation options are for PotPlayer only'
+    }
+    if($Mpv -and !$ShortcutTest -and ($Scenario | Where-Object {$_ -notin 'locked','approve','disabled','folder','deny','outside','idle','conceal','concealEarly','concealPaused','concealFour','concealCustom','concealBusy','concealLoad'})){
+        throw 'Unsupported mpv playback scenario'
+    }
+    if($CheckRecords -and ($ShortcutTest -or $Scenario[-1] -ne 'approve')){
+        throw 'Finish with an approved playback for the record checks'
+    }
+    if(($Scenario -like 'conceal*' -or $Mpv) -and (Get-Process -Name PotPlayerMini64,mpv,PotTrace -ErrorAction SilentlyContinue)){
+        throw 'Another player or host is running'
+    }
     if($ShortcutTest){
         if(!$AcceptMetrics){throw 'The shortcut test uses the bundled face model. Review the MediaPipe metrics notice first.'}
         if(Get-Process -Name PotPlayerMini64,mpv,PotTrace,PotTrace.BeautyPreview -ErrorAction SilentlyContinue){throw 'Exit other players and statistics hosts first'}
@@ -51,7 +64,21 @@ try {
     if(Test-Path -LiteralPath "$repo\.tools\dotnet\dotnet.exe"){$env:DOTNET_ROOT="$repo\.tools\dotnet"}
     if(Get-Process -Name PotPlayerMini64 -ErrorAction SilentlyContinue){throw 'Another PotPlayer is already running'}
     if($Mpv){
-        & "$bundle\Install.ps1" -MpvDirectory $source -Destination $case -Components Beauty,Face -ConfigureEnvironment -AcceptMetrics
+        if ($ShortcutTest) {
+            & "$bundle\Install.ps1" -MpvDirectory $source -Destination $case -Components Beauty,Face -ConfigureEnvironment -AcceptMetrics
+        } else {
+            & "$bundle\Install.ps1" -MpvDirectory $source -Destination $case -ConfigureEnvironment
+        }
+        if (!$ShortcutTest -and ($Scenario -like 'conceal*')) {
+            # Instrument only this fresh fixture. Release builds contain no QPC reporting code.
+            $cmake=& "$repo\scripts\find-cmake-tool.ps1" cmake
+            $timed=Join-Path $repo 'out/records-mpv-probe'
+            & $cmake -S native/PotTrace.Mpv -B $timed -G 'Visual Studio 18 2026' -A x64 -DPOTTRACE_MPV_STOP_PROBE=ON
+            if($LASTEXITCODE){throw 'Timing probe configure failed'}
+            & $cmake --build $timed --config Release --target PotTraceMpv
+            if($LASTEXITCODE){throw 'Timing probe build failed'}
+            Copy-Item -LiteralPath "$timed/Release/PotTrace.dll" -Destination "$case/portable_config/scripts/PotTrace.dll" -Force
+        }
         $null=New-Item -ItemType Directory -Path "$case\Local"
         $env:LOCALAPPDATA="$case\Local"
     }else{
@@ -154,7 +181,10 @@ void PlaybackResume(const string &in path) { if (!pendingOpen) Send("Resume",pat
         & $ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i 'testsrc2=s=320x180:r=30:d=180' -c:v libx264 -preset ultrafast -pix_fmt yuv420p -an "$case\long.mp4"
         if($LASTEXITCODE){throw 'Long clip generation failed'}
     }
-    & "$PSScriptRoot\PrivatePlayback\bin\Release\net10.0-windows\PrivatePlayback.exe" $case @Scenario
+    Write-Output "Isolated playback $case"
+    $playbackArgs=@($Scenario)
+    if($CheckRecords){$playbackArgs+=@('records')}
+    & "$PSScriptRoot\PrivatePlayback\bin\Release\net10.0-windows\PrivatePlayback.exe" $case @playbackArgs
     if($LASTEXITCODE){throw 'Private playback probe failed'}
 }finally{
     $env:LOCALAPPDATA=$priorLocal

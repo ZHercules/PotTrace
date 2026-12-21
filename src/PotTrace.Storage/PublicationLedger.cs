@@ -188,14 +188,17 @@ internal static class PublicationLedger
     // The owner reconstructs each grant from its encrypted original. Compare
     // values, allowing only the order-dependent random key of an alias group
     // to differ. A failed comparison needs a fresh signed projection.
-    internal static bool Matches(string root,PrivacyVault vault,Guid version,PrivacyMovie[] individual,VaultOwner owner)
+    internal static bool Matches(string root,PrivacyVault vault,Guid version,PrivacyMovie[] individual,VaultOwner owner,
+        IReadOnlyDictionary<string, VisibleFields> limits)
     {
         var key=PublicHistory.Key(vault,version);
         try
         {
             var actual=Read(root,vault,version);
             var state=Load(root,key,version);
-            var expected=PublicHistory.Summarize(individual);
+            // Receipts attest to each original grant. Only the combined guest
+            // projection is subject to the encrypted alias display limits.
+            var expected=PublicHistory.Summarize(individual.Select(row=>PublicHistory.Restrict(row, limits)));
             var byId=individual.ToDictionary(x=>Guid.ParseExact(x.Key,"N"));
             if (!state.Receipts.All(x=>byId.TryGetValue(x.Key,out var item) && x.Value.SequenceEqual(Hash(item))))
                 return false;

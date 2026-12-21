@@ -54,6 +54,21 @@
 
 Studio 场景需保持测试视频窗口无遮挡。仅从测试视频区域读取单点色值，不保存截图。故障注入前按路径和进程身份核对测试对象。不要在挂起测试进程期间强制终止脚本。
 
+#### 实播检查播放记录管理与整理
+
+`-CheckRecords` 只操作本次新建的隔离库。请至少安排两次可入库播放，将唯一一次 `approve` 放在最后。该项会在本人验证后检查按次查询、详情与总时长、收藏、标签、清单排序、撤销、待核对及恢复、选择性 CSV 和 JSON 导出、授权调整、上锁与精确删除。导出的临时文件只位于副本目录，核对后立即删除。导出内容和私密文件还会接受明文标记检查。
+
+```powershell
+$probe = './probes/DirectShowProbe/Verify-PrivatePlayback.ps1'
+& $probe -PlayerDirectory $playerDir -Package $standardDir -MatchRegisteredPlayer -Scenario resume,folder,approve -DelayConfirmationMs 1200 -ConfirmationDelivery SkipFirst -CheckRecords
+& $probe -PlayerDirectory $mpvDir -Package $mpvStandardDir -Mpv -Scenario idle,locked,folder,approve -CheckRecords
+& $probe -PlayerDirectory $mpvDir -Package $mpvStandardDir -Mpv -Scenario conceal,concealFour,concealCustom,concealPaused,approve -CheckRecords
+```
+
+mpv 使用安装副本和本地合成影片，通过独立 IPC 读取片长和进度。`idle` 在打开前设为暂停，检查停留超过十秒且实播为零。普通实播使用包内原始插件。仅 mpv 遮蔽用例会用本地源码临时构建带 `POTTRACE_MPV_STOP_PROBE` 的插件，替换隔离副本内的插件。请使用与测试包对应的工作树。这个探针只在测试进程预建的共享内存中写入首次停记的性能计数器值。计时从调用 Windows SendInput 前开始，到采集关闭且当前影片采样状态已清空为止。
+
+遮蔽测试会短暂置前统计窗口。先关闭其他播放器和统计窗口，测试时避免操作键盘。四窗口和改键用例将测试进程限制到两个逻辑处理器，增加短时负载并挂起测试窗口的界面线程 450 毫秒。脚本在发送前检查前台窗口与按键状态。播放器继续推进至少两秒后，核对密文哈希、待处理采样、入库时间线、片段截止时间、重启后停记状态和访客可见范围。
+
 #### 实播检查统计和 Studio 快捷键
 
 仅在明确允许前台输入的交互桌面上运行。先退出两款播放器、统计窗口、后台与 Studio。逐个运行下面的命令，期间不要使用键盘和鼠标。使用解压后的 Studio Full 测试包和本机已校验的公开测试图片 `.tools/beauty-runtime/astronaut.png`。精准面部依赖本机 MediaPipe，可能向 Google 发送使用和性能指标。确认接受后再使用 `-AcceptMetrics`。

@@ -3,6 +3,8 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using PotTrace.Core;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("RecordPageProbe")]
+
 namespace PotTrace.Storage.Tests;
 
 // Opt in via PotTrace.Storage.Tests.exe --history-scale. No installation path,
@@ -41,6 +43,17 @@ internal static class HistoryScaleProbe
             Measure("date + search", () => Assert.Equal(Movies,
                 owner.Movies(new(OpenedFrom: new(2024,2,1), Search: ".mp4")).Length));
             Measure("save", () => owner.Save(owner.Settings with { MouseEntry = !owner.Settings.MouseEntry }));
+            Measure("records first page", () =>
+            {
+                var page=owner.Read(new());
+                Assert.Equal((Sessions,Sessions,100),(page.Total,page.Eligible,page.Rows.Length));
+            });
+            Measure("records next page", () =>
+                Assert.Equal(100,owner.Read(new(Offset:100)).Rows.Length));
+            Measure("records date + movie + source", () =>
+                Assert.Equal(100,owner.Read(new(From:new(2024,2,1),Search:"sample-",Source:"合成影片")).Rows.Length));
+            Measure("records select all", () =>
+                Assert.Equal(Sessions,owner.Select(new()).Ids.Length));
             var selection = owner.SelectExport(new());
             Assert.Equal(Sessions, selection.SessionIds.Length);
             Assert.Equal(Sessions, selection.PrivateCount);
@@ -147,8 +160,9 @@ internal static class HistoryScaleProbe
             run();
             times[i] = clock.Elapsed.TotalMilliseconds;
         }
+        double first=times[0];
         Array.Sort(times);
-        Console.WriteLine($"{label} n={times.Length} p95={times[28]:F1} ms max={times[^1]:F1} ms");
+        Console.WriteLine($"{label} n={times.Length} first={first:F1} ms median={(times[14]+times[15])/2:F1} ms p95={times[28]:F1} ms max={times[^1]:F1} ms");
     }
 
     private static void VerifyJson(string path)
@@ -183,6 +197,20 @@ internal static class HistoryScaleProbe
         Console.WriteLine("Verified all four JSON sections.");
     }
 
+    internal static async Task SeedPages(string folder)
+    {
+        await Seed(Path.Combine(folder, "protected"));
+        var ordinary = await Database.CreateAsync(Path.Combine(folder, "ordinary.db"));
+        using var c = ordinary.Open();
+        Fill(c);
+    }
+
+    internal static void UseTemporaryBindings(string folder) =>
+        PrivacyVault.BindingDirectory.Value = Path.Combine(folder, "bindings");
+
+    internal static PrivacyAccess OpenPages(string folder) =>
+        PrivacyService.OpenHost(Path.Combine(folder, "protected")).Unlock(Password);
+
     private static async Task Seed(string root)
     {
         var legacy = await Database.CreateAsync(Path.Combine(root, "pottrace.db"));
@@ -190,6 +218,11 @@ internal static class HistoryScaleProbe
         using var owner = service.Unlock(Password);
         owner.Save(owner.Settings with { Hidden = false });
         using var c = owner.Owner.Database.Open();
+        Fill(c);
+    }
+
+    private static void Fill(SqliteConnection c)
+    {
         var instance = Guid.NewGuid();
         for (int batch = 0; batch < Sessions; batch += 10_000)
         {

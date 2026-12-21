@@ -23,17 +23,6 @@ public sealed partial class PrivacyWindow
             folder.StartsWith(path.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool Hides(string source, PrivacyDirectory[] directories)
-    {
-        foreach (var directory in directories.Where(x => MatchesFolder(source, x.Path, x.Recursive))
-                     .OrderByDescending(x => x.Path.Length))
-        {
-            if (directory.HideExisting) return true;
-            if (directory.Exception) break;
-        }
-        return false;
-    }
-
     private UIElement FolderRules(Edits draft)
     {
         var folders = draft.Options.Directories;
@@ -77,12 +66,15 @@ public sealed partial class PrivacyWindow
         if (folders.Length == 0) contents.Children.Add(Note("尚未添加目录。"));
         void Review()
         {
-            if (LoadForEditing(() => { SettingsPage(2); Review(); })) return;
-            int withdrawn = history.Count(x => x.Grant != null && Hides(x.Session.SourcePath, folders));
-            int exceptions = folders.Count(x => x.Record && x.Exception);
-            Confirm("检查影响", L.F($"匹配隐藏规则的授权 {withdrawn} 次，允许记录的子目录例外 {exceptions} 个。") +
-                "\n" + L.T("自动公开授权将重新核对，移除规则不会重新公开历史。"),
-                "保存设置", () => SaveOptions(settings with { Directories = folders }, 2));
+            RuleImpact impact = null!;
+            _ = OwnerAction(a=>impact=a.ReviewDirectories(folders), () =>
+            {
+                int exceptions = folders.Count(x => x.Record && x.Exception);
+                Confirm("检查影响", L.F($"将收回 {impact.Withdrawn} 次观看的授权，收窄 {impact.Narrowed} 次观看的字段。") +
+                    "\n" + L.F($"允许记录的子目录例外 {exceptions} 个。") +
+                    "\n" + L.T("自动公开授权将重新核对，移除规则不会重新公开历史。"),
+                    "保存设置", () => SaveOptions(settings with { Directories = folders }, 2, impact.Expected));
+            });
         }
         return Form(contents, "自动隐私目录", "仅在实际打开影片后应用。离开目录不会自动解锁。",
             Bar(Note("目录规则只作用于当前安装。"), Command("检查影响", Review, true)), Command("添加目录", Add));

@@ -238,6 +238,11 @@ public sealed partial class PrivacyWindow : Window
             if (popup != IntPtr.Zero && popup != owner && GetWindow(popup, 4) == owner)
                 PostMessage(popup, 0x10, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE on our own file picker
         }
+        favoriteNotice?.Clear();
+        favoriteNotice=null;
+        records?.Dispose();
+        records=null;
+        stars.Clear();
         page.Content = null;
         if (activeMenu != null) activeMenu.IsOpen = false;
         activeMenu = null;
@@ -308,6 +313,10 @@ public sealed partial class PrivacyWindow : Window
     private void ShowPage(UIElement body, Action? goBack = null, FrameworkElement? badge = null)
     {
         EndTemporaryTiming();
+        favoriteNotice?.Clear();
+        favoriteNotice=null;
+        records?.Dispose();
+        records=null;
         generation++;
         entry?.Dispose();
         entry = null;
@@ -320,7 +329,7 @@ public sealed partial class PrivacyWindow : Window
         page.Content = Layout(body, bottom: feedback);
         if (badge != null || access != null)
             entry = new EntryEvents(this, badge ?? page, () => modal == null && !editor && activeMenu?.IsOpen != true,
-                () => badge != null && service.MouseEntry, () => { if (access == null) Authenticate(); else ReturnHome(); },
+                () => badge != null && service.MouseEntry, () => { if (access == null) Authenticate(); else if (records!=null) ReloadOwner(); else ReturnHome(); },
                 () => service.Shortcuts.Entry);
     }
     private string titleLanguage = "";
@@ -429,12 +438,14 @@ public sealed partial class PrivacyWindow : Window
                 var data = full ? current.EditorSnapshot() :
                     (Rows: (IReadOnlyList<PrivacyHistory>)[], Sources: library ?
                         current.Sources().ToDictionary(x => x.SourceId) : []);
-                return (Settings: options, Movies: movies, History: data.Rows, data.Sources);
+                var favorites = full || library ? null : current.Favorites();
+                return (Settings: options, Movies: movies, History: data.Rows, data.Sources, Favorites: favorites);
             });
             if (access != current || generation != id || current.Revoked) return;
             settings = snapshot.Settings;
             idleMinutes = settings.IdleMinutes;
             summaries = snapshot.Movies;
+            if (snapshot.Favorites != null) stars = snapshot.Favorites.ToHashSet();
             historyPending = !full;
             sourcesPending = !(full || library);
             history = snapshot.History;

@@ -238,8 +238,7 @@ public sealed partial class PrivacyService
         var after=policy.Options;
         // Compare compiled rules separately. Empty raw arrays may have
         // different identities after crossing the worker boundary.
-        bool entryOnly=(before.IdleMinutes!=after.IdleMinutes || before.MouseEntry!=after.MouseEntry || before.Shortcuts!=after.Shortcuts)
-            && before with { IdleMinutes=after.IdleMinutes,MouseEntry=after.MouseEntry,Shortcuts=after.Shortcuts,
+        bool samePublishingPolicy=before with { IdleMinutes=after.IdleMinutes,MouseEntry=after.MouseEntry,Shortcuts=after.Shortcuts,
                 Directories=after.Directories,Rules=after.Rules } == after
             && previous.Paused==policy.Paused && previous.Folders.SequenceEqual(policy.Folders)
             && previous.Excluded.SequenceEqual(policy.Excluded) && previous.Rules.SequenceEqual(policy.Rules);
@@ -251,7 +250,7 @@ public sealed partial class PrivacyService
                 if (!policy.Stopped) blocked[id] = live.Now.Session.MediaEpoch;
                 Close(id);
             }
-            else if (!entryOnly) current[id] = live with { Permit=null,Now=live.Now with { MayPublish=false } };
+            else if (!samePublishingPolicy) current[id] = live with { Permit=null,Now=live.Now with { MayPublish=false } };
         }
     }
 

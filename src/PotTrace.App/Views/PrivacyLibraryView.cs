@@ -30,6 +30,9 @@ public sealed partial class PrivacyWindow
                 option.Click += (_, _) => action();
                 menu.Items.Add(option);
             }
+            Item("查看这些观看",()=>BrowseRecords(key));
+            Item("将筛选内的观看加入清单…",()=>BrowseRecords(key,collection:true));
+            Item(stars.Contains(key)?"取消收藏影片":"收藏影片",()=>ToggleFavorite(key));
             Item("重命名…", () => RenameMovie(key));
             Item("管理文件来源…", () => ManageSources(key));
             Item("导出所选影片…", () => Export(key));
@@ -66,6 +69,24 @@ public sealed partial class PrivacyWindow
         public override string ToString() => $"{Mark} {Name} {Path}";
     }
 
+    internal static StackPanel FavoritePanel(MovieFavoritePreview preview, bool merge, string summary,
+        Button cancel, Action<bool> commit)
+    {
+        string label = merge ? "确认合并" : "解除关联";
+        var favorite = Check(merge ? "收藏合并后的影片" : "收藏解除关联后的影片", preview.Suggested);
+        var groups = Stack();
+        foreach (var group in preview.Groups)
+            groups.Children.Add(Text((group.Favorite ? "★ " : "☆ ") + group.Name + " · " +
+                L.T(group.Favorite ? "已收藏" : "未收藏")));
+        var scroll = new ScrollViewer { Content = groups, MaxHeight = 145,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var destination = merge ? null : Text(preview.Returning ?
+            L.T("返回原分组") + " · " + preview.PreviousName : L.T("新建独立影片"));
+        return Stack(Heading(label), Text(summary), Heading("核对收藏状态"), scroll, destination,
+            merge ? Note("原分组的收藏状态保持不变。") : null, favorite,
+            Bar(new Border(), cancel, Command(label, () => commit(favorite.IsChecked == true), true)));
+    }
+
     private void ManageSources(string? key)
     {
         if (access == null || LoadForEditing(() => ManageSources(key), library: true)) return;
@@ -99,6 +120,24 @@ public sealed partial class PrivacyWindow
                 ReloadOwner();
             });
         }
+        async void ReviewFavorites(Guid[] ids,string summary,Func<PrivacyAccess,bool,string,string> commit)
+        {
+            if (access is not { Revoked:false } current) return;
+            var before = modal;
+            try
+            {
+                var preview = await Task.Run(() => current.PreviewFavorites(ids));
+                if (before != modal || current != access || current.Revoked) return;
+                var cancel = Command("取消", () => Dismiss());
+                Dialog(FavoritePanel(preview, ids.Length > 1, summary, cancel,
+                    favorite => Change(a => commit(a, favorite, preview.Stamp))), 570, focus: cancel);
+            }
+            catch
+            {
+                if (before == modal && current == access && !current.Revoked)
+                    totals.Text = L.T("选择的来源已变化，请重新核对。");
+            }
+        }
         var setPrimary = Command("设为当前影片主来源", () =>
         {
             if (table.SelectedItem is not SourceLine line) return;
@@ -108,8 +147,8 @@ public sealed partial class PrivacyWindow
         var detach = Command("解除关联", () =>
         {
             if (table.SelectedItem is not SourceLine line) return;
-            Confirm("解除关联", line.Path + "\n" + L.T("将此来源移回上一个分组或单独显示。访客权限不变。"),
-                "解除关联", () => Change(a => a.Detach(line.Source.SourceId)));
+            ReviewFavorites([line.Source.SourceId], line.Path + "\n" + L.T("将此来源移回上一个分组或单独显示。访客权限不变。"),
+                (a, favorite, stamp) => a.Detach(line.Source.SourceId, favorite, stamp));
         });
         var merge = Command("确认合并", () =>
         {
@@ -117,7 +156,7 @@ public sealed partial class PrivacyWindow
             var name = title.Text.Trim();
             var ids = selected.ToArray();
             var summary = totals.Text + "\n" + name + "\n" + source.Path + "\n" + L.T("不会更改公开别名或访客权限。");
-            Confirm("确认合并", summary, "确认合并", () => Change(a => a.Merge(ids, source.SourceId, name)));
+            ReviewFavorites(ids, summary, (a, favorite, stamp) => a.Merge(ids, source.SourceId, name, favorite, stamp));
         }, true);
         void Refresh()
         {
@@ -195,40 +234,45 @@ public sealed partial class PrivacyWindow
         {
             var details = await Task.Run(() => current.Details(session.SessionId));
             if (modal != dialog || access != current || current.Revoked) return;
-            var timeline = new TimelineControl { Height = 80 };
-            ToolTipService.SetIsEnabled(timeline, false);
-            timeline.SetSegments(details.Segments,session.Quality);
-            var heat = new HeatLineChart { Height = 145 };
-            ToolTipService.SetIsEnabled(heat, false);
-            heat.SetHeat(HeatmapBuilder.Build(details.Segments));
-            var segments = Table("播放片段");
-            segments.Height = 160;
-            Column(segments, "现实开始时间", "Start", 155);
-            Column(segments, "影片区间", "Range");
-            Column(segments, "实际播放", "Played", 129);
-            Column(segments, "结束原因", "Reason", 130);
-            segments.ItemsSource = details.Segments.Select(x => new
-            {
-                Start = x.StartedUtc.LocalDateTime.ToString("HH:mm:ss.fff"),
-                Range = $"{TimelineControl.Media(x.StartMs)} — {TimelineControl.Media(x.EndMs)}",
-                Played = TimelineControl.Media(x.PlayedMs), Reason = x.EndReason
-            }).ToArray();
-            var events = Table("播放事件");
-            events.Height = 160;
-            Column(events, "现实开始时间", "Time", 172);
-            Column(events, "播放事件", "Kind");
-            Column(events, "影片位置", "Position", 156);
-            events.ItemsSource = details.Timeline.Select(x => new
-            {
-                Time = x.AtUtc.LocalDateTime.ToString("HH:mm:ss.fff"), x.Kind,
-                Position = x.PositionMs is long value ? TimelineControl.Media(value) : "—"
-            }).ToArray();
-            var tabs = new TabControl();
-            tabs.Items.Add(new TabItem { Header = L.T("播放片段"), Content = segments });
-            tabs.Items.Add(new TabItem { Header = L.T("播放事件"), Content = events });
-            content.Content = Stack(Heading("现实时间轴"), timeline,
-                details.Segments.Length == 0 ? null : Stack(Heading("片段热度"), heat), tabs);
+            content.Content = RenderDetails(session,details);
         }
         catch { if (modal == dialog && access == current) content.Content = Note("操作未完成"); }
+    }
+
+    internal static UIElement RenderDetails(SessionRecord session,PrivacySessionDetails details)
+    {
+        var timeline = new TimelineControl { Height = 80 };
+        ToolTipService.SetIsEnabled(timeline, false);
+        timeline.SetSegments(details.Segments,session.Quality);
+        var heat = new HeatLineChart { Height = 145 };
+        ToolTipService.SetIsEnabled(heat, false);
+        heat.SetHeat(HeatmapBuilder.Build(details.Segments));
+        var segments = Table("播放片段");
+        segments.Height = 160;
+        Column(segments, "现实开始时间", "Start", 155);
+        Column(segments, "影片区间", "Range");
+        Column(segments, "实际播放", "Played", 129);
+        Column(segments, "结束原因", "Reason", 130);
+        segments.ItemsSource = details.Segments.Select(x => new
+        {
+            Start = x.StartedUtc.LocalDateTime.ToString("HH:mm:ss.fff"),
+            Range = $"{TimelineControl.Media(x.StartMs)} — {TimelineControl.Media(x.EndMs)}",
+            Played = TimelineControl.Media(x.PlayedMs), Reason = x.EndReason
+        }).ToArray();
+        var events = Table("播放事件");
+        events.Height = 160;
+        Column(events, "现实开始时间", "Time", 172);
+        Column(events, "播放事件", "Kind");
+        Column(events, "影片位置", "Position", 156);
+        events.ItemsSource = details.Timeline.Select(x => new
+        {
+            Time = x.AtUtc.LocalDateTime.ToString("HH:mm:ss.fff"), x.Kind,
+            Position = x.PositionMs is long value ? TimelineControl.Media(value) : "—"
+        }).ToArray();
+        var tabs = new TabControl();
+        tabs.Items.Add(new TabItem { Header = L.T("播放片段"), Content = segments });
+        tabs.Items.Add(new TabItem { Header = L.T("播放事件"), Content = events });
+        return Stack(Heading("现实时间轴"), timeline,
+            details.Segments.Length == 0 ? null : Stack(Heading("片段热度"), heat), tabs);
     }
 }
