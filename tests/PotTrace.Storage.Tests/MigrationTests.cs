@@ -27,6 +27,19 @@ public class MigrationTests
         foreach(var table in new[]{"Movie","MediaSource","Session","SessionDay","Segment","TimelineEvent","IngestionCheckpoint","Metadata","DeletionTombstone"})
             Exec(c,$"INSERT INTO {table} SELECT * FROM old.{table}");
     }
+    [Fact] public async Task HistoryProbeRefusesLegacyFileInProtectedDirectory()
+    {
+        using var f=await Fixture.Create();
+        var dir=Directory.CreateTempSubdirectory("PotTraceProbe-").FullName;
+        try
+        {
+            var path=Path.Combine(dir,"pottrace.db");
+            CreateV1(path,f.Db.Path);
+            File.WriteAllText(Path.Combine(dir,"privacy.enabled"),"PTC1");
+            await Assert.ThrowsAsync<InvalidDataException>(()=>Database.CheckUpgradeAsync(path,default));
+        }
+        finally { Directory.Delete(dir,true); }
+    }
     [Fact] public async Task RealV1HistorySurvivesMigrationAndBothRestoreFormats()
     {
         using var f=await Fixture.Create(); await f.Send(0,PlaybackEventKind.MediaOpened); await f.Send(12000,PlaybackEventKind.MediaClosed);
@@ -35,7 +48,11 @@ public class MigrationTests
         try
         {
             string path=Path.Combine(dir,"legacy.db");CreateV1(path,f.Db.Path);
+            Assert.Equal(1, await Database.CheckUpgradeAsync(path, default));
+            Assert.Equal(1, Scalar(path, "SELECT max(Version) FROM SchemaVersion"));
+            Assert.Empty(Directory.GetFiles(dir,"legacy.db.before-v2-*"));
             var upgraded=await Database.CreateAsync(path);var library=new MovieLibrary(upgraded);
+            Assert.Equal(2, await Database.CheckUpgradeAsync(path, default));
             Assert.Equal(fact,Assert.Single(await new HistoryRepository(upgraded).GetAllSessionsAsync(new(),default)));
             var v1=Assert.Single(Directory.GetFiles(dir,"legacy.db.before-v2-*"));
             Assert.Equal(1,Scalar(v1,"SELECT max(Version) FROM SchemaVersion"));
@@ -59,6 +76,7 @@ public class MigrationTests
         {
             string path=Path.Combine(dir,"broken.db");CreateV1(path,f.Db.Path);
             using(var c=Open(path))Exec(c,"CREATE TRIGGER fail_upgrade BEFORE INSERT ON SchemaVersion WHEN NEW.Version=2 BEGIN SELECT RAISE(ABORT,'injected'); END");
+            await Assert.ThrowsAsync<SqliteException>(()=>Database.CheckUpgradeAsync(path, default));
             await Assert.ThrowsAsync<SqliteException>(()=>Database.CreateAsync(path));
             Assert.Equal(1,Scalar(path,"SELECT max(Version) FROM SchemaVersion"));
             Assert.Equal(0,Scalar(path,"SELECT count(*) FROM sqlite_master WHERE name='LibraryGroup'"));

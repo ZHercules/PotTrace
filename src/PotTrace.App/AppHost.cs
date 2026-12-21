@@ -70,6 +70,14 @@ public partial class App
             catch (Exception) { Shutdown(20); return; }
             if (e.Args is ["--check-runtime"]) { Shutdown(0); return; }
         }
+        if (e.Args is ["--check-history", var history])
+        {
+            // Exit 10 means the v1 migration succeeded on a snapshot only.
+            try { Shutdown(await Storage.Database.CheckUpgradeAsync(history, default) == 2 ? 0 : 10); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+                InvalidDataException or Microsoft.Data.Sqlite.SqliteException) { Shutdown(21); }
+            return;
+        }
         if (e.Args is ["--check-mpv", ..])
         {
             Shutdown(IsMpv && e.Args is [_, var player, var product]
@@ -77,6 +85,16 @@ public partial class App
             return;
         }
         base.OnStartup(e);
+        if (e.Args is ["--setup-updates", var currentVersion, var registeredProduct,
+                var registeredEdition, var locale, var variant, var channel])
+        {
+            L.SetLanguage(locale);
+            ApplyTheme();
+            new Views.UpdateWindow(currentVersion, registeredProduct, registeredEdition,
+                IsMpv ? Services.ReleaseChecker.Portable : Services.ReleaseChecker.Public, variant, channel).ShowDialog();
+            Shutdown();
+            return;
+        }
         if (IsMpv && e.Args is ["--mpv-updates", var version, var sku, var edition, var language])
         {
             L.SetLanguage(language);

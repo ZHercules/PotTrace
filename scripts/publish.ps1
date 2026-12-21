@@ -1,15 +1,20 @@
 ﻿param(
- [string]$Version='0.3.3',
+ [string]$Version='0.3.4',
  [ValidateSet('Standard','Studio','All')][string]$Product='All',
  [string]$ReShadeInclude,
  [string]$OfflineSetup,
- [ValidateSet('Both','Lite','Full')][string]$Edition='Both'
+ [ValidateSet('Both','Lite','Full')][string]$Edition='Both',
+ [switch]$Win10Compat
 )
 $ErrorActionPreference='Stop'
 $repo=Split-Path $PSScriptRoot -Parent
 if($Version -notmatch '^\d+\.\d+\.\d+([-a-z0-9.]*)?$'){throw 'Invalid version'}
 $editions=@('Lite','Full') | Where-Object {$Edition -eq 'Both' -or $_ -eq $Edition}
-$base=Join-Path $repo "artifacts\v$Version-win11-x64-potplayer-dev"
+if($Win10Compat -and ($Product -ne 'Studio' -or $Edition -ne 'Full')){
+ throw 'Use -Product Studio -Edition Full for the dedicated Windows 10 compatibility package.'
+}
+$variant=if($Win10Compat){'win10'}else{'win11'}
+$base=Join-Path $repo "artifacts\v$Version-$variant-x64-potplayer-dev"
 $plans=foreach($productName in 'Standard','Studio'){
  if($Product -ne 'All' -and $Product -ne $productName){continue}
  foreach($kind in $editions){
@@ -33,6 +38,10 @@ function Publish-PotTraceEdition([string]$Kind,[string]$ProductName,[string]$Pac
   '--self-contained',$full.ToString().ToLowerInvariant(),"-p:Version=$Version",
   '-p:PublishSingleFile=false','-p:NuGetLockFilePath=obj/publish.packages.lock.json','--output',$app)
  if($full){$arguments+='-p:SatelliteResourceLanguages=zh-Hans'}
+ # Changing CETCompat alone does not invalidate the SDK's cached apphost.
+ # Keep both hosts and their outputs separate across variants and editions.
+ $arguments+=@("-p:IntermediateOutputPath=obj/publish-$variant-$Kind/","-p:OutputPath=bin/publish-$variant-$Kind/")
+ if($Win10Compat){$arguments+='-p:CETCompat=false'}
  & "$PSScriptRoot\dotnet.ps1" -Arguments $arguments
  if($LASTEXITCODE -ne 0){throw "$Kind publish failed"}
 
@@ -40,7 +49,7 @@ function Publish-PotTraceEdition([string]$Kind,[string]$ProductName,[string]$Pac
  Copy-Item -LiteralPath 'out\collector\Release\PotTrace.Collector.ax','out\native\Release\PotTrace.Bridge.dll','plugin\PlaybackStatistics - PotTrace.as' -Destination $plugin
  Copy-Item -LiteralPath 'out\deps\directshow-baseclasses\LICENSE' -Destination (Join-Path $app 'DirectShow-baseclasses-LICENSE.txt')
  $setupFiles=@('Install.cmd','Manage.cmd','Check.cmd','Uninstall.cmd','Language.ps1','Setup.en-US.json',
-  'Compatibility.ps1','CommonDiagnostics.ps1','Environment.ps1','ReleaseVersion.cs','RendererRepair.ps1','StudioProfile.cs','GraphicsProbe.cs','Components.ps1','PackageResources.ps1',
+  'Compatibility.ps1','CommonDiagnostics.ps1','Environment.ps1','Maintenance.ps1','SetupUI.ps1','ReleaseVersion.cs','RendererRepair.ps1','StudioProfile.cs','GraphicsProbe.cs','Components.ps1','PackageResources.ps1',
   'Rollback.ps1','Manager.ps1','Manager.xaml','Install.ps1','Uninstall.ps1','QuickSetup.ps1','CollectorConfig.ps1',
   '组件管理.cmd','快速安装.cmd','快速卸载.cmd','兼容性检测.cmd')
  Copy-Item -LiteralPath 'README.md','README_EN.md' -Destination $package
@@ -52,7 +61,7 @@ function Publish-PotTraceEdition([string]$Kind,[string]$ProductName,[string]$Pac
  $sources=@($app,$plugin)
  if($ProductName -eq 'Studio'){
   $studio=Join-Path $package 'studio'
-  $output=Join-Path $repo "out\studio-panel-$Kind"
+  $output=Join-Path $repo "out\studio-panel-$variant-$Kind"
   $panelArgs=$arguments.Clone()
   $panelArgs[1]='probes/BeautyProbe/Preview'
   $panelArgs[$panelArgs.IndexOf($app)]=$output
@@ -88,7 +97,7 @@ function Publish-PotTraceEdition([string]$Kind,[string]$ProductName,[string]$Pac
  $files=Get-ChildItem -LiteralPath $sources -File -Recurse | ForEach-Object {
   @{Path=$_.FullName.Substring($package.Length+1).Replace('\','/');Sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}
  }
- @{Product=$ProductName;Channel='dev';CaptureBackend='DirectShow';Version=$Version;Edition=$Kind;Files=@($files)} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $package 'manifest.json') -Encoding UTF8
+ @{Product=$ProductName;Channel='dev';Variant=$variant;HistoryProbe=$true;CaptureBackend='DirectShow';Version=$Version;Edition=$Kind;Files=@($files)} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $package 'manifest.json') -Encoding UTF8
  & python "$PSScriptRoot\check-package-paths.py" $package
  if($LASTEXITCODE -ne 0){throw "$Kind release path check failed"}
 

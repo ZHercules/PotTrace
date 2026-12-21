@@ -50,6 +50,7 @@
      <Button Name="Repair" Content="修复渲染器…"/>
      <Button Name="Restore" Content="撤销修复…"/>
      <Button Name="MpvUpdates" Visibility="Collapsed"/>
+     <Button Name="SwitchFull" Visibility="Collapsed"/>
     </WrapPanel>
    </StackPanel>
   </Border>

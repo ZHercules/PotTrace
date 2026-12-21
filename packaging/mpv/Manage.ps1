@@ -1,12 +1,13 @@
 ﻿[CmdletBinding()]
 param(
-    [ValidateSet('RestoreEnvironment','Manage','Diagnose','Repair','Undo','Apply','Rollback','Uninstall','Shortcut','RemoveShortcut','Updates','QuickRemove')][string]$Action='Manage',
-    [switch]$ConfigureEnvironment,[string[]]$Components,[switch]$AllowDowngrade,[switch]$DownloadModels,[switch]$AcceptMetrics,[switch]$DeleteData,
-    [string]$MpvDirectory,[string]$ReportPath,[string]$AssetDirectory,
+    [ValidateSet('RestoreEnvironment','Manage','Diagnose','Repair','Undo','Apply','Reconnect','Rollback','Uninstall','Shortcut','RemoveShortcut','Updates','QuickRemove')][string]$Action='Manage',
+    [switch]$Preview,[switch]$ConfigureEnvironment,[string[]]$Components,[switch]$AllowDowngrade,[switch]$DownloadModels,[switch]$AcceptMetrics,[switch]$DeleteData,
+    [string]$MpvDirectory,[string]$ReportPath,[string]$AssetDirectory,[hashtable]$ResumeSelection,
     [ValidateSet('auto','en-US','zh-CN')][string]$Language='auto'
 )
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\MpvDiagnostics.ps1"
+. "$PSScriptRoot\SetupUI.ps1"
 Set-SetupLanguage $Language
 function Select-MpvPlayer {
     Add-Type -AssemblyName PresentationFramework
@@ -30,31 +31,41 @@ $player=Resolve-MpvPlayer $MpvDirectory
 function Show-MpvUpdates([string]$Root){
     $pkg=Read-MpvBundle
     $info=if(Test-Path -LiteralPath "$Root\app\mpv.id"){Read-MpvState $Root}else{$pkg.Manifest}
-    Start-Process -FilePath $pkg.Files['app/PotTrace.exe'] -ArgumentList @('--mpv-updates',$info.Version,$info.Product,$info.Edition,$potTraceSetupLocale.Code)
+    Show-SetupUpdates $pkg.Files['app/PotTrace.exe'] $info
 }
 function Request-MpvRemoval([string]$Root){
-    Add-Type -AssemblyName PresentationFramework
-    $null=Get-MpvOwner $Root -RequireClosed
-    $ask=Get-MpvText '卸载此副本的 PotTrace 组件和回退文件？选择“是”保留 Data，“否”继续确认删除数据。' 'Remove PotTrace and rollback files from this copy? Yes keeps Data. No asks about deleting data.'
-    $choice=[Windows.MessageBox]::Show("$Root$([Environment]::NewLine)$ask",'PotTrace · mpv','YesNoCancel','Warning','Cancel')
-    if($choice -eq 'Cancel'){return $false}
-    if($choice -eq 'No'){
-        $ask=Get-MpvText '同时永久删除此副本 Data 中的全部观看历史和设置？' 'Also permanently delete all history and settings in Data?'
-        if([Windows.MessageBox]::Show("$Root\Data$([Environment]::NewLine)$ask",'PotTrace · mpv','YesNo','Warning','No') -ne 'Yes'){return $false}
-    }
-    Invoke-MpvMaintenance -Player $Root -Action Uninstall -DeleteData:($choice -eq 'No')|Out-Null
+    $owner=Get-MpvOwner $Root -RequireClosed
+    $answer=Show-SetupReview -Parent $window -Player $Root -State $owner.State -Title (Get-SetupCaption '卸载 PotTrace' 'Uninstall PotTrace') -Data "$Root\Data" -Owner $owner.Id -Uninstall
+    if(!$answer){return $false}
+    Invoke-SetupWork $window (Get-SetupCaption '正在卸载并还原配置…' 'Uninstalling and restoring settings…') {
+        param($Base,$Work,$Locale)
+        . "$Base\MpvDiagnostics.ps1"
+        Set-SetupLanguage $Locale
+        Invoke-MpvMaintenance -Player $Work.Player -Action Uninstall -DeleteData:$Work.Delete
+    } @{Player=$Root;Delete=$answer.DeleteData} |Out-Null
     return $true
 }
 function Restore-MpvEnvironment([string]$Root){
     $null=Get-MpvOwner $Root -RequireClosed
     Invoke-SetupEnvironment -Player $Root -Data "$Root\Data" -Backend mpv -Restore
 }
+if($Preview){
+    $state=if([IO.File]::Exists("$player\app\mpv-managed.json")){(Get-MpvOwner $player).State}
+    if($Action -in 'Rollback','Uninstall','QuickRemove'){
+        if(!$state){throw '[Record] Missing installation'}
+        return [pscustomobject]@{Action=$Action;Version=$state.Version;Components=$state.Components;KeepData=(!$DeleteData)}
+    }
+    $b=Read-MpvBundle
+    if(!$Components -and $state -and $b.Studio){$Components=$state.Components}
+    $items=@(Get-MpvSelection $b $Components)
+    return Get-SetupPreview (Get-CurrentCheck $player $AssetDirectory) $state $items
+}
 switch($Action){
     'RestoreEnvironment'{Restore-MpvEnvironment $player; 'OK';return}
     'QuickRemove'{if(Request-MpvRemoval $player){'OK'};return}
     'Updates'{Show-MpvUpdates $player;return}
     {$_ -in 'Shortcut','RemoveShortcut'}{Set-MpvShortcut $player ($Action -eq 'Shortcut');return}
-    {$_ -in 'Apply','Rollback','Uninstall'}{
+    {$_ -in 'Apply','Reconnect','Rollback','Uninstall'}{
         Invoke-MpvMaintenance -Player $player -Action $Action -Components $Components -AssetDirectory $AssetDirectory -DownloadModels:$DownloadModels -AcceptMetrics:$AcceptMetrics -AllowDowngrade:$AllowDowngrade -DeleteData:$DeleteData -ConfigureEnvironment:$ConfigureEnvironment
         return
     }
@@ -86,7 +97,22 @@ $uiDetailsText.MaxHeight=260
 $uiAssets.Text=$AssetDirectory
 $uiLanguageChoice.SelectedIndex=if($potTraceSetupLocale.Code -eq 'en-US'){1}else{0}
 $session=@{Player=$player;Result=$null;Selected='';State=$null;Shortcut=$false}
+$switchButton=$window.FindName('SwitchFull')
+$switchButton.Add_Click({
+    $folder=Select-SetupFullPackage $window mpv
+    if(!$folder){return}
+    $selected=@('Core')+@('Beauty','Face','Body','Person'|Where-Object {$window.FindName($_).IsChecked})
+    $session.Full=$folder
+    $session.Resume=@{Components=$selected;ConfigureEnvironment=[bool]$uiConfigureEnvironment.IsChecked;Shortcut=[bool]$uiMpvShortcut.IsChecked}
+    $window.Close()
+})
 $updateSelection={
+    $errors=@($session.Result.Checks|Where-Object {
+        $_.Status -eq 'Fail' -and ($_.Scope -eq 'Core' -or $uiBeauty.IsChecked) -and
+        !($session.State -and $_.Id -in 'Files','Plugin','Assets') -and
+        !($_.Id -eq 'Scripts' -and $uiConfigureEnvironment.IsChecked)
+    })
+    $uiApply.IsEnabled=$session.CanChange -and !$errors.Count -and [bool]$session.Result
     $uiFace.IsEnabled=$uiBeauty.IsChecked
     if(!$uiFace.IsEnabled){$uiFace.IsChecked=$false}
     $uiBody.IsEnabled=$uiPerson.IsEnabled=$uiFace.IsChecked
@@ -95,8 +121,9 @@ $updateSelection={
     $uiOnline.IsEnabled=$uiFace.IsChecked
     $uiResourcesPanel.Visibility=if($session.Result.Package -like 'Studio Lite *' -and ($uiBeauty.IsChecked -or $session.Result.CanFix)){'Visible'}else{'Collapsed'}
 }
-foreach($box in $uiBeauty,$uiFace){$box.Add_Click($updateSelection)}
+foreach($box in $uiBeauty,$uiFace,$uiConfigureEnvironment){$box.Add_Click($updateSelection)}
 $refresh={
+    param($sender=$null,$e=$null,[switch]$TranslateOnly)
     $uiRepair.IsEnabled=$uiRestore.IsEnabled=$uiExport.IsEnabled=$false
     $uiApply.IsEnabled=$uiRemove.IsEnabled=$uiUndo.IsEnabled=$false
     foreach($name in 'Core','Beauty','Face','Body','Person','Remove','Undo','Notice','Online'){
@@ -107,6 +134,7 @@ $refresh={
     $uiMpvUpdates.Content=Get-MpvText '检查更新' 'Check updates'
     $uiMpvShortcut.Content=Get-MpvText '开始菜单快捷方式' 'Start menu shortcut'
     $window.Title='PotTrace · mpv'
+    $switchButton.Content=Get-SetupCaption '切换到 Full…' 'Switch to Full…'
     $uiTarget.Text=$session.Player
     $uiReselect.Content=Get-SetupText '重选播放器'
     $uiRefresh.Content=Get-SetupText '重新检测'
@@ -123,7 +151,7 @@ $refresh={
     $uiApplyNote.Text=Get-MpvText '应用将按勾选结果安装或移除组件，保留 Data 和原版 mpv。更新前请备份历史。' 'Apply installs or removes selected components. Data and the original player are preserved. Back up history before upgrading.'
     $window.Cursor=[Windows.Input.Cursors]::Wait
     try{
-        $r=Get-CurrentCheck $session.Player $uiAssets.Text
+        $r=Get-SetupCheck $window $session $session.Player $null $uiAssets.Text -Portable -TranslateOnly:$TranslateOnly
         $session.Result=$r
         $uiTitleText.Text="PotTrace · mpv   $($r.Package)"
         $uiCurrent.Text=($r.Checks|Where-Object Id -eq 'PotTraceVersion').Message
@@ -133,9 +161,14 @@ $refresh={
         }
         $uiRestoreEnvironment.IsEnabled=$owner -and [IO.File]::Exists((Get-EnvironmentBackup "$($session.Player)\Data"))
         $session.State=$owner.State
+        $session.Retained=$false
+        if(!$owner -and [IO.File]::Exists("$($session.Player)\Data\pottrace-owner.json")){
+            try{$null=Get-RetainedMpv $session.Player;$session.Retained=$true}catch{}
+        }
         if($owner){
             $uiCurrent.Text+="  ·  $($owner.State.Product) $($owner.State.Edition)    $($owner.State.Components -join ' · ')"
         }
+        $switchButton.Visibility=if($r.Package -like '* Lite *'){'Visible'}else{'Collapsed'}
         $uiBeauty.IsEnabled=$r.Package -like 'Studio *'
         if($session.Selected -ne $session.Player){
             foreach($item in 'Beauty','Face','Body','Person'){
@@ -150,17 +183,26 @@ $refresh={
                 $session.Shortcut=Test-MpvShortcutOwner ($shell.CreateShortcut($linkPath)) $session.Player (Get-MpvOwner $session.Player)
             }
             $uiMpvShortcut.IsChecked=$session.Shortcut
+            if($ResumeSelection -and !$session.Resumed -and $session.Player -eq $player){
+                foreach($item in 'Beauty','Face','Body','Person'){
+                    $window.FindName($item).IsChecked=$uiBeauty.IsEnabled -and ($item -in $ResumeSelection.Components)
+                }
+                $uiConfigureEnvironment.IsChecked=[bool]$ResumeSelection.ConfigureEnvironment
+                $uiMpvShortcut.IsChecked=[bool]$ResumeSelection.Shortcut
+                $session.Resumed=$true
+            }
         }
-        & $updateSelection
         $uiApply.Content=switch($r.VersionAction){
             'Upgrade'{Get-SetupText '升级并应用'}
             'Downgrade'{Get-SetupText '降级并应用…'}
             'Install'{Get-MpvText '创建便携副本' 'Create portable copy'}
             default{Get-SetupText '应用更改'}
         }
+        if($session.Retained){$uiApply.Content=Get-MpvText '重新接入并保留历史' 'Reconnect and keep history'}
         $uiRemove.IsEnabled=[bool]$owner -and 'Closed' -notin $r.Checks.Id
         $uiUndo.IsEnabled=$uiRemove.IsEnabled -and [IO.File]::Exists("$($session.Player)\.pottrace-previous\snapshot.json")
-        $uiApply.IsEnabled=$uiRemove.IsEnabled -or ($r.Backend -eq 'Source' -and $r.CoreReady)
+        $session.CanChange=$uiRemove.IsEnabled -or ($r.Backend -eq 'Source' -and $r.CoreReady)
+        & $updateSelection
         $uiMpvUpdates.IsEnabled=$r.Package -ne 'unknown'
         $mode=if($r.Backend -eq 'Portable'){Get-MpvText '安装后自检' 'Self-test'}else{Get-MpvText '安装前检测' 'Preflight'}
         $status=if(!$r.CoreReady){Get-MpvText '统计不可用' 'Tracking unavailable'}elseif($r.StudioInstallable -and !$r.StudioReady){Get-SetupText '可安装 Studio，图像功能待配置'}elseif($r.StudioReady){Get-MpvText '统计和 Studio 检测通过' 'Tracking and Studio checks passed'}else{Get-MpvText '统计检测通过' 'Tracking checks passed'}
@@ -176,11 +218,15 @@ $refresh={
         $uiRepair.IsEnabled=$r.CanFix
         $uiRestore.IsEnabled=$r.CanUndo
         $uiExport.IsEnabled=$true
+    }catch{
+        $session.Result=$null
+        $uiBlocker.Text=$_.Exception.Message
+        $uiBlocker.Visibility='Visible'
     }finally{$window.Cursor=$null}
 }
 $uiLanguageChoice.Add_SelectionChanged({
     if($uiLanguageChoice.SelectedIndex -eq 1){Set-SetupLanguage en-US}else{Set-SetupLanguage zh-CN}
-    & $refresh
+    & $refresh -TranslateOnly
 })
 $uiRefresh.Add_Click($refresh)
 $uiReselect.Add_Click({$selected=Select-MpvPlayer;if($selected){$session.Player=$selected;& $refresh}})
@@ -231,27 +277,37 @@ $applyChanges={
     param([bool]$rollback)
     $items=@('Core')+@('Beauty','Face','Body','Person'|Where-Object {$window.FindName($_).IsChecked})
     $caption=if($rollback){$uiUndo.Content}else{$uiApply.Content}
-    $prompt=$session.Player+[Environment]::NewLine+$uiCurrent.Text+[Environment]::NewLine+$caption+'?'
+    $prompt=$uiCurrent.Text
     if(!$rollback){
         $prompt+=[Environment]::NewLine+($items -join ' · ')
         if($uiConfigureEnvironment.IsChecked){$prompt+=[Environment]::NewLine+$uiEnvironmentNote.Text}
         if($uiFace.IsChecked){$prompt+=[Environment]::NewLine+$uiNotice.Text}
         if($session.Result.VersionAction -eq 'Downgrade'){$prompt+=[Environment]::NewLine+(Get-SetupText '旧版本可能无法读取新版数据，请先备份。')}
     }
-    if([Windows.MessageBox]::Show($window,$prompt,'PotTrace · mpv','YesNo','Warning','No') -ne 'Yes'){return}
+    if($rollback){
+        $prior=Read-MpvState "$($session.Player)\.pottrace-previous"
+        $prompt="→ v$($prior.Version)  $($prior.Product) $($prior.Edition)   $($prior.Components -join ' · ')"
+    }
+    if(!(Show-SetupReview -Parent $window -Player $session.Player -Title $caption -State $session.State -Selection $items -Note $prompt -Rollback:$rollback)){return}
     $window.Cursor=[Windows.Input.Cursors]::Wait
     try{
         $opts=@{ConfigureEnvironment=[bool]$uiConfigureEnvironment.IsChecked;Components=$items;AssetDirectory=$uiAssets.Text;DownloadModels=($uiOnline.IsChecked -and $uiFace.IsChecked);AcceptMetrics=$uiFace.IsChecked}
-        if($rollback){
-            Invoke-MpvMaintenance -Player $session.Player -Action Rollback | Out-Null
-        }elseif($session.State){
-            Invoke-MpvMaintenance -Player $session.Player -Action Apply @opts -AllowDowngrade:($session.Result.VersionAction -eq 'Downgrade') | Out-Null
-        }else{
-            $sku=if('Beauty' -in $items){'Studio'}else{'Standard'}
-            $dest=Join-Path $session.Player "PotTrace-mpv-$sku"
-            & "$PSScriptRoot\Install.ps1" -MpvDirectory $session.Player -Destination $dest @opts|Out-Null
-            $session.Player=$dest
-        }
+        $job=@{Player=$session.Player;Installed=[bool]$session.State;Retained=$session.Retained;Rollback=$rollback;Options=$opts
+            Downgrade=($session.Result.VersionAction -eq 'Downgrade')}
+        $sku=if('Beauty' -in $items){'Studio'}else{'Standard'}
+        $job.Destination=Join-Path $session.Player "PotTrace-mpv-$sku"
+        Invoke-SetupWork $window (Get-SetupCaption '正在应用更改并复检…' 'Applying changes and checking the result…') {
+            param($Base,$Work,$Locale)
+            $ErrorActionPreference='Stop'
+            . "$Base\MpvDiagnostics.ps1"
+            Set-SetupLanguage $Locale
+            $opts=$Work.Options
+            if($Work.Rollback){Invoke-MpvMaintenance -Player $Work.Player -Action Rollback}
+            elseif($Work.Retained){Invoke-MpvMaintenance -Player $Work.Player -Action Reconnect @opts}
+            elseif($Work.Installed){Invoke-MpvMaintenance -Player $Work.Player -Action Apply @opts -AllowDowngrade:$Work.Downgrade}
+            else{& "$Base\Install.ps1" -MpvDirectory $Work.Player -Destination $Work.Destination @opts}
+        } $job|Out-Null
+        if(!$session.State -and !$job.Retained){$session.Player=$job.Destination}
         if(!$rollback -and $uiMpvShortcut.IsChecked -ne $session.Shortcut){
             Set-MpvShortcut $session.Player $uiMpvShortcut.IsChecked
         }
@@ -263,3 +319,7 @@ $uiApply.Add_Click({& $applyChanges $false})
 $uiUndo.Add_Click({& $applyChanges $true})
 $window.Add_ContentRendered($refresh)
 [void]$window.ShowDialog()
+if($session.Full){
+    Assert-SetupFullPackage $PSScriptRoot $session.Full mpv
+    & "$($session.Full)\Manage.ps1" -Action Manage -MpvDirectory $session.Player -Language $potTraceSetupLocale.Code -ResumeSelection $session.Resume
+}

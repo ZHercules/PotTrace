@@ -136,3 +136,44 @@ function Get-StudioLog([string]$Player){
   $path
  }
 }
+
+# Only retire a complete, verified program generation. Never delete a version directory recursively.
+function Get-SupersededFiles($Previous){
+ $digests=@{}
+ if(!$Previous.Rollback -or !$Previous.PreviousAppDigest){return $digests}
+ $folder="$($Previous.ActiveDirectory)\rollback"
+ $record="$folder\pottrace-install.json"
+ $root=$Previous.InstallRoot
+ if([IO.Path]::GetDirectoryName($Previous.ActiveDirectory) -ne "$root\versions"){throw '[Rollback] Invalid active directory'}
+ $owned=@{}
+ foreach($path in $Previous.AppFiles){$owned[$path]=$true}
+ foreach($key in $Previous.Rollback.PSObject.Properties.Name){
+  if($key -ne [IO.Path]::GetFileName($key) -or $key.Contains(':')){throw '[Rollback] Unsafe snapshot'}
+  $path=Join-Path $folder $key
+  if(!$owned[$path]){throw '[Rollback] Unregistered snapshot'}
+  Assert-NoRedirect $path
+  Assert-Digest $path $Previous.Rollback.$key
+  $digests.Add($path,$Previous.Rollback.$key)
+ }
+ if(!$digests[$record]){throw '[Rollback] Missing snapshot'}
+ $older=[IO.File]::ReadAllText($record)|ConvertFrom-Json
+ if($older.InstallRoot -ne $root -or $older.DataRoot -ne $Previous.DataRoot -or
+    ($older.Player -and $older.Player -ne $Previous.Player) -or
+    $older.ActiveDirectory -eq $Previous.ActiveDirectory -or
+    [IO.Path]::GetDirectoryName($older.ActiveDirectory) -ne "$root\versions"){throw '[Rollback] Previous directory mismatch'}
+ Assert-OwnedApps $older $root
+ if((Get-SetupAppDigest $older $digests) -cne $Previous.PreviousAppDigest){throw '[Rollback] Previous files changed'}
+ foreach($path in $digests.Keys){
+  if(!$owned[$path]){throw '[Rollback] Unexpected program file'}
+ }
+ $digests
+}
+function Remove-SupersededFiles([hashtable]$Digests){
+ foreach($path in $Digests.Keys){
+  try{
+   Assert-NoRedirect $path
+   Assert-Digest $path $Digests[$path]
+   [IO.File]::Delete($path)
+  }catch{Write-Warning (Get-SetupText '请检查停用的文件 {0}' $path)}
+ }
+}

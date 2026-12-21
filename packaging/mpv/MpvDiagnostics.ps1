@@ -6,6 +6,7 @@
 . "$PSScriptRoot\MpvMaintenance.ps1"
 
 function Get-MpvText([string]$Chinese,[string]$English){
+    if($potTraceSetupLocale.Pairs -is [hashtable]){$potTraceSetupLocale.Pairs[$Chinese]=$English}
     if($potTraceSetupLocale.Code -eq 'en-US'){$English}else{$Chinese}
 }
 function Read-MpvBundle {
@@ -40,7 +41,7 @@ function Read-MpvBundle {
         foreach($key in 'app/PotTrace.BeautyPreview.exe','app/PotTrace.FaceHost.exe','PotTraceFace.addon64','ReShade.ini','portable_config/mpv.conf'){
             if(!$files.ContainsKey($key)){throw "Missing $key"}
         }
-        if($lite -ne $files.ContainsKey('app/Assets.json') -or $lite -eq $files.ContainsKey('app/ReShade64.dll')){
+        if($lite -ne $files.ContainsKey('app/Assets.json') -or ($lite -eq $files.ContainsKey('app/ReShade64.dll') -and !($manifest.Maintenance -and !$lite -and 'Beauty' -notin $manifest.Components))){
             throw 'Invalid Studio resources'
         }
     }
@@ -67,13 +68,21 @@ function Get-MpvFileHash([string]$Path){
     return 'absent'
 }
 
-function Get-MpvVersion([string]$Exe){
-    $file=Get-Item -LiteralPath $Exe
-    if($file.VersionInfo.ProductName -ne 'mpv' -or !(Test-X64Image $Exe)){return}
-    if($file.VersionInfo.ProductVersion -match '^v?(\d{1,4}\.\d{1,4}\.\d{1,5})(?:[-+][a-zA-Z0-9.-]+)?$'){
-        return $Matches[1]
+function Get-MpvBuild([string]$Exe){
+    $info=(Get-Item -LiteralPath $Exe).VersionInfo
+    if($info.ProductName -ne 'mpv' -or !(Test-X64Image $Exe)){return}
+    # ProductVersion may contain git metadata or a local build path. Only
+    # expose numeric components. FileVersion can describe the client ABI.
+    $label=([string]$info.ProductVersion).Trim()
+    $version='unknown'
+    if($label -match '^(?:mpv\s+)?v?([0-9]{1,5}(?:\.[0-9]{1,5}){1,3})(?=$|[-+\s(])'){
+        $version=$Matches[1]
+    }elseif($info.OriginalFilename -ne 'mpv.exe' -and $info.InternalName -notin 'mpv','mpv.exe'){
+        return
     }
+    [pscustomobject]@{Version=$version;Baseline=($label -match '^v?0\.42\.0$')}
 }
+function Get-MpvVersion([string]$Exe){return (Get-MpvBuild $Exe).Version}
 function Test-MpvPlayer([string]$Exe){return [bool](Get-MpvVersion $Exe)}
 
 # Resolve the global section only. Ambiguous settings require manual review.
@@ -160,6 +169,7 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
     $canUndo=$false
     $canFix=$false
     $studio=$false
+    $switching=$false
     $backup=$null
     $fingerprint=''
     Test-SetupSystem
@@ -183,14 +193,22 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
         foreach($path in $Player,$exe,$app,$marker,"$app\mpv.id","$app\installation.json","$Player\$plugin","$Player\$conf","$Player\Data"){
             Assert-NoRedirect $path
         }
+        if(!$ExpectInstalled){
+            $step='Recovery'
+            $advice=Get-SetupText '发现未完成的维护操作。请保留现场与恢复文件，核对上次操作后重试。'
+            Assert-SetupIdle $Player mpv
+        }
         $installed=[IO.File]::Exists($marker) -or [IO.File]::Exists("$app\mpv.id") -or [IO.File]::Exists("$app\installation.json") -or [IO.File]::Exists("$Player\$plugin")
         $step='Version'
         $advice=Get-MpvText '请使用支持 C 插件的 mpv x64 完整版。' 'Use a full x64 mpv build with C plugin support.'
-        $detected=Get-MpvVersion $exe
+        $detected=Get-MpvBuild $exe
         if(!$detected){throw 'unsupported player'}
-        $version=$detected
-        Add-Check Version Core Pass "mpv $version x64"
-        if($version -ne '0.42.0'){Add-Check Build Core Warn "mpv $version x64" (Get-SetupText '此构建未完成实播验收。安装后请验证本地影片统计和画面。')}
+        $version=$detected.Version
+        if($detected.Baseline){Add-Check Version Core Pass "mpv $version x64"}
+        else{
+            $message=if($version -eq 'unknown'){Get-MpvText 'mpv x64 · 版本未知' 'mpv x64 · Unknown version'}else{"mpv $version x64"}
+            Add-Check Version Core Warn $message (Get-SetupText '此构建未完成实播验收。安装后请验证本地影片统计和画面。')
+        }
         $state=$null
         $readyForProbe=$true
         $root=$Bundle.Base
@@ -209,13 +227,16 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
                $registration.PlayerHash -ne (Get-FileHash -LiteralPath $exe).Hash -or
                ![IO.Directory]::Exists("$Player\Data")){throw 'unowned'}
             if($registration.Record -and (Get-MpvFileHash "$app\installation.json") -ne $registration.Record){throw 'Record changed'}
-            if($plan.Action -ne 'Same' -or ($state.Product -eq 'Studio' -and !$Bundle.Studio) -or $state.Edition -ne $manifest.Edition){
-                $advice=Get-MpvText '选择应用更改可切换版本或规格。修复需使用匹配安装包。' 'Apply changes to switch builds. Repair requires the matching package.'
-                throw 'different package'
+            $switching=$plan.Action -ne 'Same' -or ($state.Product -eq 'Studio' -and !$Bundle.Studio) -or $state.Edition -ne $manifest.Edition
+            if($switching){
+                if($ExpectInstalled -or $plan.Action -in 'Unknown','Invalid'){throw 'unexpected installed version'}
+                $root=$Bundle.Base
+                Add-Check Candidate Core Info (Get-MpvText '正在验证目标包。修复当前文件需使用匹配安装包。' 'Checking the candidate build. Repairs require a matching installer.')
+            }else{
+                $Bundle=Select-MpvBundle $Bundle $state.Components
+                $manifest=$Bundle.Manifest
+                $studio=$Bundle.Studio
             }
-            $Bundle=Select-MpvBundle $Bundle $state.Components
-            $manifest=$Bundle.Manifest
-            $studio=$Bundle.Studio
             Add-Check Record Core Pass (Get-MpvText '便携副本、独立通道和数据目录已确认。' 'Portable copy, private channel and data folder verified.')
             $busy=@(Get-Process -Name mpv,PotTrace,PotTrace.BeautyPreview,PotTrace.FaceHost -ErrorAction SilentlyContinue|
                 Where-Object {
@@ -225,32 +246,34 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
             if($busy){Add-Check Closed Core Warn (Get-MpvText '修复前请退出此副本、托盘与面板。' 'Exit this player, tray and panel before repair.')}
             $step='Files'
             $advice=Get-MpvText '检查权限、链接及只读属性。' 'Check permissions, redirected paths and read-only attributes.'
-            foreach($key in $Bundle.Hashes.Keys){
-                if($key -in $conf,'README.md','app/installation.json'){continue}
-                $actual=Get-MpvFileHash "$Player\$key"
-                if($actual -eq $Bundle.Hashes[$key]){continue}
-                if($key -eq 'ReShade.ini' -and $actual -ne 'absent'){
-                    if(!([IO.File]::ReadAllLines("$Player\$key") -ccontains 'Owner=PotTraceStudio')){
-                        Add-Check Conflict Studio Fail 'ReShade.ini' (Get-MpvText '缺少归属标记，请手动核对第三方图形配置。' 'Missing ownership marker. Review third-party graphics settings manually.')
+            if(!$switching){
+                foreach($key in $Bundle.Hashes.Keys){
+                    if($key -in $conf,'README.md','app/installation.json'){continue}
+                    $actual=Get-MpvFileHash "$Player\$key"
+                    if($actual -eq $Bundle.Hashes[$key]){continue}
+                    if($key -eq 'ReShade.ini' -and $actual -ne 'absent'){
+                        if(!([IO.File]::ReadAllLines("$Player\$key") -ccontains 'Owner=PotTraceStudio')){
+                            Add-Check Conflict Studio Fail 'ReShade.ini' (Get-MpvText '缺少归属标记，请手动核对第三方图形配置。' 'Missing ownership marker. Review third-party graphics settings manually.')
+                        }
+                        continue
                     }
-                    continue
+                    $fixes[$key]=$actual
                 }
-                $fixes[$key]=$actual
+                if($fixes.Contains($plugin)){
+                    Add-Check Plugin Core Fail (Get-MpvText 'C 插件缺失或已损坏。' 'C plugin missing or damaged.') (Get-MpvText '使用匹配包修复。' 'Repair with the matching package.')
+                    $readyForProbe=$false
+                }
+                $coreBroken=@($fixes.Keys|Where-Object {$_ -ne $plugin -and $_ -notmatch '^(app/(models/|ReShade|PotTrace\.(BeautyPreview|FaceHost))|ReShade|PotTraceFace)'})
+                $imageBroken=@($fixes.Keys|Where-Object {$_ -ne $plugin -and $_ -notin $coreBroken})
+                if($coreBroken){
+                    Add-Check Files Core Fail (Get-MpvText '统计组件缺失或校验异常。' 'Tracking files are missing or damaged.') (Get-MpvText '请修复后重新检测。' 'Repair and check again.')
+                    $readyForProbe=$false
+                }
+                if($imageBroken){
+                    Add-Check Assets Studio Fail (Get-MpvText '图形组件或模型缺失或已损坏。' 'Graphics files or models missing or damaged.') (Get-MpvText 'Lite 修复需要本地资源目录。' 'Supply local resources for Lite repairs.')
+                }
+                if(!$fixes.Count){Add-Check Files Core Pass (Get-MpvText '已安装文件校验通过。' 'Installed file hashes verified.')}
             }
-            if($fixes.Contains($plugin)){
-                Add-Check Plugin Core Fail (Get-MpvText 'C 插件缺失或已损坏。' 'C plugin missing or damaged.') (Get-MpvText '使用匹配包修复。' 'Repair with the matching package.')
-                $readyForProbe=$false
-            }
-            $coreBroken=@($fixes.Keys|Where-Object {$_ -ne $plugin -and $_ -notmatch '^(app/(models/|ReShade|PotTrace\.(BeautyPreview|FaceHost))|ReShade|PotTraceFace)'})
-            $imageBroken=@($fixes.Keys|Where-Object {$_ -ne $plugin -and $_ -notin $coreBroken})
-            if($coreBroken){
-                Add-Check Files Core Fail (Get-MpvText '统计组件缺失或校验异常。' 'Tracking files are missing or damaged.') (Get-MpvText '请修复后重新检测。' 'Repair and check again.')
-                $readyForProbe=$false
-            }
-            if($imageBroken){
-                Add-Check Assets Studio Fail (Get-MpvText '图形组件或模型缺失或已损坏。' 'Graphics files or models missing or damaged.') (Get-MpvText 'Lite 修复需要本地资源目录。' 'Supply local resources for Lite repairs.')
-            }
-            if(!$fixes.Count){Add-Check Files Core Pass (Get-MpvText '已安装文件校验通过。' 'Installed file hashes verified.')}
             $step='Profile'
             $advice=Get-MpvText '检查 mpv.conf 的编码和重复选项，保留个人配置。' 'Review encoding and duplicate options in mpv.conf. Keep your personal settings.'
             $fingerprint=Get-MpvFileHash "$Player\$conf"
@@ -303,9 +326,10 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
         }
         if($readyForProbe){
             $step='Runtime'
-            $advice=if($Bundle.Lite){Get-SetupText '请修复 .NET 10 Desktop Runtime x64 或改用 Full。'}else{Get-SetupText '请重新解压完整安装包。'}
-            Assert-DesktopRuntime "$root\app" $manifest.Edition
-            Add-Check Runtime Core Pass (Get-SetupText '桌面运行时启动成功。')
+            $runtime=Get-DesktopRuntimeCheck "$root\app" $manifest.Edition
+            $checks.Add($runtime)
+        }
+        if($readyForProbe -and $runtime.Status -eq 'Pass'){
             $step='Connection'
             $advice=Get-MpvText '请检查 C 插件支持和安全软件拦截。' 'Check C plugin support and security software restrictions.'
             $code=Invoke-MpvConnectionCheck "$root\app" $exe $manifest.Product
@@ -314,10 +338,12 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
             Add-Check Connection Core Pass (Get-MpvText 'C 插件已加载，统计通道已应答。' 'The C plugin loaded and the tracking host acknowledged the test event.')
             if($code -eq 22){Add-Check Output Studio Warn 'gpu-next / D3D11' (Get-MpvText '当前 mpv 缺少所需输出，请使用完整版。' 'Required outputs unavailable. Use the full mpv build.')}
             elseif($studio){Add-Check Output Studio Pass 'gpu-next / D3D11'}
+        }elseif($readyForProbe){
+            Add-Check Connection Core Info (Get-MpvText '运行时检测未通过，已跳过连接测试。' 'Connection test skipped because the runtime check failed.')
         }else{
             Add-Check Connection Core Info (Get-MpvText '文件校验未通过，跳过启动测试。' 'Startup test skipped until file checks pass.')
         }
-        if($installed){
+        if($installed -and !$switching){
             $step='Backup'
             $advice=Get-MpvText '备份或修复后的文件已变化，禁止覆盖。' 'Backup or repaired files changed. Automatic overwrite is blocked.'
             $backup=Read-MpvBackup $Player $Bundle $identity

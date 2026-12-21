@@ -18,13 +18,15 @@ function Stage-MenuInstaller([string]$Bundle,[string]$Name){
     $path="$root\$Name"
     $null=New-Item -ItemType Directory -Path $path
     Copy-Item -Path "$source\*.ps1","$source\*.cs","$source\Setup.en-US.json" -Destination $path
-    $file="$path\Components.ps1"
-    $text=[IO.File]::ReadAllText($file)
-    $redirect=$text.Replace("[Environment]::GetFolderPath('Programs')",'(Join-Path (Split-Path $PSScriptRoot) "links")')
-    if($text -ceq $redirect){throw 'Missing private menu redirection'}
-    [IO.File]::WriteAllText($file,$redirect,[Text.Encoding]::UTF8)
+    # Legacy packages also resolve Programs directly in Install and Uninstall.
+    foreach($file in Get-ChildItem -LiteralPath $path -Filter '*.ps1' -File){
+        $text=[IO.File]::ReadAllText($file.FullName)
+        $redirect=$text.Replace("[Environment]::GetFolderPath('Programs')",'(Join-Path (Split-Path $PSScriptRoot) "links")')
+        if($text -cne $redirect){[IO.File]::WriteAllText($file.FullName,$redirect,[Text.Encoding]::UTF8)}
+    }
     . "$path\Components.ps1"
-    if((Get-PotMenuPath) -ne $linkPath){throw 'Not a private test menu'}
+    $paths=Get-ActivationPaths $player "$root\program" $false $true
+    if($paths['menu.lnk'] -ne $linkPath){throw 'Not a private test menu'}
     & "$path\Install.ps1" -PackagePath $source -PotPlayerPath $player -InstallRoot "$root\program" -DataRoot "$root\data" -QuickShortcut
 }
 function Read-TestLink {

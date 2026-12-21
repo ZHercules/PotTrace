@@ -8,7 +8,8 @@ namespace PotTrace.App.Views;
 
 public partial class MainWindow
 {
-    private sealed record Installation(string Product, string Version, string Edition, string[] Components, string Package, string? StudioRenderer = null);
+    private sealed record Installation(string Product, string Version, string Edition, string[] Components, string Package, string? StudioRenderer = null,
+        string? PackageProduct = null, string Variant = "win11", string Channel = "dev");
     private Installation? installation;
 
     private void ShowProduct()
@@ -43,10 +44,14 @@ public partial class MainWindow
             + "\n\n" + PotTrace.Localization.StudioGuidance.For(host.IsMpv, installation?.StudioRenderer != "EVR"), "PotTrace Studio");
     }
 
-    private void CheckUpdatesClick(object sender, RoutedEventArgs e)
+    private void CheckUpdatesClick(object sender, RoutedEventArgs e) => OpenUpdateWindow(false);
+    private void ImportUpdateClick(object sender, RoutedEventArgs e) => OpenUpdateWindow(true);
+
+    private void OpenUpdateWindow(bool offline)
     {
-        new UpdateWindow(installation?.Version, installation?.Product, installation?.Edition,
-            host.IsMpv ? Services.ReleaseChecker.Portable : Services.ReleaseChecker.Public) { Owner = this }.ShowDialog();
+        new UpdateWindow(installation?.Version, installation?.PackageProduct ?? installation?.Product, installation?.Edition,
+            host.IsMpv ? Services.ReleaseChecker.Portable : Services.ReleaseChecker.Public,
+            installation?.Variant ?? "win11", installation?.Channel ?? "dev", offline) { Owner = this }.ShowDialog();
     }
 
     private void ComponentsClick(object sender, RoutedEventArgs e)

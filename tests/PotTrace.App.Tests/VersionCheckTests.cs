@@ -7,6 +7,157 @@ namespace PotTrace.App.Tests;
 public sealed class VersionCheckTests
 {
     [Fact]
+    public async Task SelectsHighestCompatiblePotPlayerBuildInsteadOfLatestUnrelatedRelease()
+    {
+        using var client = Client("""
+            [{"tag_name":"v1.0.0","draft":false,"assets":[{"name":"v1.0.0-win11-x64-mpv-dev-studio-full.zip","state":"uploaded"}]},
+             {"tag_name":"v0.9.1","draft":false,"assets":[{"name":"v0.9.1-win11-x64-potplayer-dev-studio-full.zip","state":"uploaded"}]},
+             {"tag_name":"v0.8.0","draft":false,"assets":[{"name":"v0.8.0-win10-x64-potplayer-dev-studio-full.zip","state":"uploaded"}]}]
+            """);
+        var result=await new ReleaseChecker(client).CheckAsync("0.3.3","Studio","Full",default);
+        Assert.Equal("0.9.1", result.Version);
+        Assert.Equal("v0.9.1-win11-x64-potplayer-dev-studio-full.zip",result.Package);
+    }
+
+    [Fact]
+    public async Task CompatibilityBuildDoesNotSwitchToWin11OrAnotherChannel()
+    {
+        using var client = Client("""
+            [{"tag_name":"v0.7.0","draft":false,"assets":[
+            {"name":"v0.7.0-win11-x64-potplayer-dev-studio-full.zip","state":"uploaded"},
+            {"name":"v0.7.0-win10-x64-potplayer-stable-studio-full.zip","state":"uploaded"}]},
+            {"tag_name":"v0.6.0","draft":false,"assets":[
+            {"name":"v0.6.0-win10-x64-potplayer-dev-studio-full.zip","state":"uploaded"}]}]
+            """);
+        var r=await new ReleaseChecker(client).CheckAsync("0.3.3","Studio","Full",default,"win10","dev");
+        Assert.Equal("v0.6.0-win10-x64-potplayer-dev-studio-full.zip",r.Package);
+        Assert.Equal("0.7.0",r.ProjectVersion);
+    }
+
+    [Fact]
+    public async Task UpdateOfferRequiresEligibleIndexAndExactDigestEvenWhenFullPackageExists()
+    {
+        const string zip = "v0.9.1-win11-x64-potplayer-dev-update.zip";
+        string sha = new('a', 64);
+        string index = $$"""
+            {"Format":1,"Version":"0.9.1","Minimum":"0.3.2","History":2,"Player":"potplayer","Channel":"dev",
+             "Variant":"win11","Architecture":"x64","Update":{"Targets":["Studio-Full"],"Size":120,
+             "Name":"{{zip}}","Sha256":"{{sha}}"} }
+            """;
+        string hash=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(index)));
+        string feed = $$"""
+            [{"tag_name":"v0.9.1","draft":false,"assets":[
+              {"name":"v0.9.1-win11-x64-potplayer-dev-index.json","state":"uploaded","digest":"sha256:{{hash}}"},
+              {"name":"{{zip}}","size":120,"state":"uploaded","digest":"sha256:{{sha}}"},
+              {"name":"{{zip}}.sha256","state":"uploaded"},
+              {"name":"v0.9.1-win11-x64-potplayer-dev-studio-full.zip","state":"uploaded"}]}]
+            """;
+        bool tampered = false;
+        using var client=new HttpClient(new Handler((r,_)=>Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) {
+            Content = new StringContent(r.RequestUri!.Host=="api.github.com" ? feed : tampered ? index+" " : index)
+        })));
+        var checker = new ReleaseChecker(client);
+        Assert.Equal(zip,(await checker.CheckAsync("0.3.3","Studio","Full",default)).Download?.Name);
+        Assert.Null((await checker.CheckAsync("0.3.1","Studio","Full",default)).Download);
+        Assert.Null((await checker.CheckAsync("0.3.3","Studio","Lite",default)).Download);
+        tampered = true;
+        Assert.Null((await checker.CheckAsync("0.3.3","Studio","Full",default)).Download);
+    }
+
+    [Theory]
+    [InlineData("ok", true)]
+    [InlineData("tamper", false)]
+    [InlineData("wrong-name", false)]
+    [InlineData("escape", false)]
+    public async Task OnlyExtractsVerifiedMaintenancePackages(string input, bool accepted)
+    {
+        const string prefix="v0.9.1-win11-x64-potplayer-dev-update";
+        using var bytes=new System.IO.MemoryStream();
+        using(var archive=new System.IO.Compression.ZipArchive(bytes,System.IO.Compression.ZipArchiveMode.Create,true))
+        {
+            archive.CreateEntry(prefix+"/maintenance.json");
+            archive.CreateEntry(prefix+"/MaintenanceEntry.ps1");
+            if(input=="escape") archive.CreateEntry(prefix+"/../bypass.ps1");
+        }
+        var data=bytes.ToArray();
+        var digest=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(data));
+        var offer=new MaintenanceAsset("0.9.1",prefix+".zip",data.Length,digest);
+        string sidecar=digest+"  "+(input=="wrong-name" ? "other.zip" : offer.Name);
+        if(input=="tamper")data[3]^=1;
+        using var client=new HttpClient(new Handler((request,_)=>Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content=request.RequestUri!.AbsolutePath.EndsWith(".sha256") ? new StringContent(sidecar) : new ByteArrayContent(data)
+        })));
+        var folder=System.IO.Directory.CreateTempSubdirectory("PotTrace-verify-");
+        try
+        {
+            var download=new ReleaseChecker(client).DownloadAsync(offer,folder.FullName,default);
+            if(accepted)
+            {
+                var root=await download;
+                Assert.True(System.IO.File.Exists(System.IO.Path.Combine(root,"maintenance.json")));
+            }
+            else
+            {
+                await Assert.ThrowsAsync<System.IO.InvalidDataException>(()=>download);
+                Assert.Empty(folder.EnumerateFileSystemInfos());
+            }
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData("Update","0.3.2","Standard",true)]
+    [InlineData("Upgrade","0.9.1","Standard",true)]
+    [InlineData("Upgrade","0.3.2","Standard",false)]
+    [InlineData("Upgrade","0.9.1","Studio",false)]
+    [InlineData("Update","0.9.1","Standard",false)]
+    [InlineData("Update","0.3.1","Standard",false)]
+    [InlineData("Update","0.3.2","Studio",false)]
+    public async Task OfflinePackageRequiresMatchingBuildAndSidecar(string kind,string current,string product,bool allowed)
+    {
+        using var client=new HttpClient(new Handler((_,_)=>throw new InvalidOperationException("Offline")));
+        var checker=new ReleaseChecker(client);
+        string prefix="v0.9.1-win11-x64-potplayer-dev-"+kind.ToLowerInvariant();
+        var folder=System.IO.Directory.CreateTempSubdirectory("PotTrace-import-");
+        try
+        {
+            var path=System.IO.Path.Combine(folder.FullName,prefix+".zip");
+            using(var zip=System.IO.Compression.ZipFile.Open(path,System.IO.Compression.ZipArchiveMode.Create))
+            {
+                zip.CreateEntry(prefix+"/MaintenanceEntry.ps1");
+                zip.CreateEntry(prefix+"/"+kind+".cmd");
+                using var json=zip.CreateEntry(prefix+"/maintenance.json").Open();
+                System.Text.Json.JsonSerializer.Serialize(json,new { Format=1,Version="0.9.1",Minimum="0.3.2",History=2,
+                    Player="potplayer",Variant="win11",Channel="dev",Architecture="x64",PackageKind=kind,
+                    Targets=new[]{new {Product=kind=="Update"?"Standard":"Studio",Edition="Full"}}});
+            }
+            Task<string> Import(ReleaseChecker instance) => instance.ImportAsync(path,current,product,"Full","win11","dev",default);
+            var sha=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.IO.File.ReadAllBytes(path)));
+            System.IO.File.WriteAllText(path+".sha256",new string('0',64)+"  "+prefix+".zip");
+            await Assert.ThrowsAsync<System.IO.InvalidDataException>(()=>Import(checker));
+            System.IO.File.WriteAllText(path+".sha256",sha+"  "+prefix+".zip\n");
+            await Assert.ThrowsAsync<System.IO.InvalidDataException>(()=>Import(new ReleaseChecker(client,true)));
+            Assert.Empty(folder.EnumerateDirectories());
+            if(allowed) Assert.True(System.IO.File.Exists(System.IO.Path.Combine(await Import(checker),kind+".cmd")));
+            else await Assert.ThrowsAsync<System.IO.InvalidDataException>(()=>Import(checker));
+        }
+        finally {folder.Delete(true);}
+    }
+
+    [Fact]
+    public async Task IncompleteFeedDoesNotClaimCurrent()
+    {
+        using var client = new HttpClient(new Handler((_,_)=>{
+            var response=new HttpResponseMessage(HttpStatusCode.OK) {
+                Content=new StringContent("""[{"tag_name":"v0.3.3","draft":false,"assets":[]}]""") };
+            response.Headers.Add("Link","<https://api.github.com/repos/ZHercules/PotTrace/releases?page=2>; rel=\"next\"");
+            return Task.FromResult(response);
+        }));
+        Assert.Equal(UpdateStatus.Incomplete, (await new ReleaseChecker(client).CheckAsync("0.3.3","Standard","Lite",default)).Status);
+    }
+
+    [Fact]
     public async Task PortableCheckFindsLatestMatchingEditionWhenAnotherPlayerShipsFirst()
     {
         using var client = Client("""

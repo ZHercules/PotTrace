@@ -2,7 +2,7 @@ param(
  [Parameter(Mandatory=$true)][string]$Archive,
  [Parameter(Mandatory=$true)][string]$PlayerDirectory,
  [switch]$Portable,
- [string]$ExpectedVersion='0.3.3',
+ [string]$ExpectedVersion='0.3.4',
  [string]$UpgradeArchive
 )
 $ErrorActionPreference='Stop'
@@ -53,7 +53,7 @@ try{
  $sentinel=Join-Path $data 'settings.json'
  Set-Content -LiteralPath $sentinel -Value '{"Mode":1}'
  $history=Join-Path $data 'pottrace.db'
- & python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('CREATE TABLE fixture(id INTEGER)'); c.commit(); c.close()" $history
+ & python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(open(sys.argv[2],encoding='utf-8-sig').read()); c.close()" $history "$repo\src\PotTrace.Storage\Migrations\001_initial.sql"
  Check ($LASTEXITCODE -eq 0) 'Could not seed SQLite'
  $hash=(Get-FileHash $history).Hash
  $settingsHash=(Get-FileHash $sentinel).Hash

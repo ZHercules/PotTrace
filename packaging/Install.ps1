@@ -21,8 +21,10 @@ if(-not (Test-Path -LiteralPath (Join-Path $PotPlayerPath 'PotPlayerMini64.exe')
 . "$PSScriptRoot\Components.ps1"
 Assert-Closed $PotPlayerPath $InstallRoot
 Assert-NoRedirect $InstallRoot
+Assert-SetupIdle $PotPlayerPath potplayer
 Assert-NoRedirect "$PotPlayerPath\Extension\Playback\Statistics"
 $manifest=Get-Content -LiteralPath (Join-Path $PackagePath 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if($manifest.Variant -eq 'win10'){Write-Warning (Get-SetupText 'Windows 10 兼容版。统计窗口和美颜面板未启用 CET 硬件堆栈保护。')}
 if((Get-InstallVersionPlan $manifest.Version $null).Action -eq 'Invalid'){throw (Get-SetupText '[PotTraceVersion] 包版本无效。')}
 $edition=if($null -eq $manifest.Edition){'Legacy'}else{[string]$manifest.Edition}
 if($null -ne $manifest.Edition -and $edition -notin @('Lite','Full')){throw (Get-SetupText '无法识别安装包类型，请重新下载 Lite 或 Full。')}
@@ -60,7 +62,11 @@ $files=@($manifest.Files)
 $expectedStudio=@()
 if($product -eq 'Studio'){
  $expectedStudio=@($studioPayload | ForEach-Object {"studio/$_"})
- if($edition -eq 'Full'){$expectedStudio+=@(($modelFiles+@('ReShade64.dll')) | ForEach-Object {"studio/offline/$_"})}
+ if($edition -eq 'Full'){
+  $expectedStudio+=@(($modelFiles+@('ReShade64.dll')) | Where-Object {
+   !$manifest.Maintenance -or (Get-ResourceComponent $_) -in $selection
+  } | ForEach-Object {"studio/offline/$_"})
+ }
  foreach($part in $expectedStudio){if($files.Path -cnotcontains $part){throw (Get-SetupText '缺少组件文件 {0}' $part)}}
 }
 $seen=@{}
@@ -84,16 +90,18 @@ if($edition -ne 'Legacy'){
  }
 }
 Assert-HistoryCompatibility $DataRoot "$PackagePath\app"
-if($edition -eq 'Lite'){
+if($edition -ne 'Legacy'){
  Assert-DesktopRuntime "$PackagePath\app" $edition
 }
 $pluginDir=Join-Path $PotPlayerPath 'Extension\Playback\Statistics'
 $ownership=Join-Path $pluginDir 'pottrace-install.json'
+Assert-NoRedirect $ownership
 $previous=if(Test-Path -LiteralPath $ownership){Get-Content -LiteralPath $ownership -Raw -Encoding UTF8 | ConvertFrom-Json}else{$null}
 $plan=Get-InstallVersionPlan $manifest.Version $previous
 if($plan.Status -eq 'Warn'){Write-Warning "$($plan.Message) $($plan.Advice)"}else{Write-Output $plan.Message}
 if($previous -and $previous.InstallRoot -ne $InstallRoot){throw (Get-SetupText '升级必须使用原程序目录；迁移前请先卸载。')}
 if($previous -and $previous.DataRoot -ne $DataRoot){throw (Get-SetupText '升级必须沿用原数据目录。')}
+if($previous -and $previous.Player -and $previous.Player -ne $PotPlayerPath){throw '[Record] Player mismatch'}
 if($previous){Assert-OwnedApps $previous $InstallRoot}
 $wasBeauty=$previous.Components -contains 'Beauty'
 Assert-StudioOwnership $PotPlayerPath $previous $beauty
@@ -134,7 +142,14 @@ if($withMenu){
 }
 $shortcutPath=$paths['app.lnk']
 if(!$previous -and $before['app.lnk']){throw (Get-SetupText '已有同名统计快捷方式，已保留。')}
+$receiptPath=Join-Path $DataRoot 'pottrace-owner.json'
+Assert-NoRedirect $receiptPath
+$dataOwner=Get-SetupToken ("PotTrace|"+$PotPlayerPath.ToUpperInvariant()+'|'+$InstallRoot.ToUpperInvariant()+'|'+$DataRoot.ToUpperInvariant())
+$createReceipt=![IO.File]::Exists($receiptPath) -and !@(Get-SetupDataFiles $DataRoot).Count
+$receiptCreated=$false
 $changed=$false
+$setupChange=$null
+$rollbackOK=$true
 $iniChanged=$false
 $registryChanged=$false
 try{
@@ -155,12 +170,31 @@ try{
   Assert-Digest $target $file.Sha256
  }
  $rollback=$null
+ $previousDigest=$null
+ $retired=@{}
+ $priorFiles=@($previous.AppFiles)
  if($previous.Collector -and $collector -and $previous.Version -notmatch '^0\.[01]\.'){
-  $rollback=Save-Activation "$versionDir\rollback" $before
+  try{$previousDigest=Get-SetupAppDigest $previous}catch{Write-Warning '[Rollback] Cannot verify the previous host. No rollback point will be offered.'}
+  if($previousDigest -and (!$previous.AppDigest -or $previousDigest -ceq $previous.AppDigest)){
+   $snapshot=$before.Clone()
+   try{$retired=Get-SupersededFiles $previous}catch{Write-Warning '[Rollback] Older files left in place because their origin or contents changed.'}
+   if($retired.Count){
+    $priorFiles=@($previous.AppFiles|Where-Object {!$retired.ContainsKey($_)})
+    $prior=[Text.Encoding]::UTF8.GetString($before['pottrace-install.json']).TrimStart([char]0xfeff)|ConvertFrom-Json
+    $prior.AppFiles=$priorFiles
+    $prior.Rollback=$null
+    $prior.PreviousAppDigest=$null
+    $snapshot['pottrace-install.json']=[Text.Encoding]::UTF8.GetBytes(($prior|ConvertTo-Json -Depth 6))
+   }
+   $rollback=Save-Activation "$versionDir\rollback" $snapshot
+  }elseif($previousDigest){Write-Warning '[Rollback] The previous installation changed. No rollback point will be offered.'}
  }
- $instance=@{Product=$activeProduct;Edition=$edition;Version=$manifest.Version;Components=$selection;Package=$PackagePath}
+ $variant=if($manifest.Variant){$manifest.Variant}else{'win11'}
+ $channel=if($manifest.Channel){$manifest.Channel}else{'dev'}
+ $instance=@{Product=$activeProduct;PackageProduct=$product;Variant=$variant;Channel=$channel;Edition=$edition;Version=$manifest.Version;Components=$selection;Package=$PackagePath}
  if($beauty){$instance.StudioRenderer=if($modern){'D3D11'}else{'EVR'}}
  [IO.File]::WriteAllText("$versionDir\installation.json",($instance | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+ if($manifest.HistoryProbe -and $previous){Assert-SetupHistory $versionDir $DataRoot}
  $ownedApps=@(Get-ChildItem -LiteralPath $versionDir -Recurse -File | ForEach-Object {$_.FullName})
  Assert-Closed $PotPlayerPath $InstallRoot
  if($collector -and $registryBackend -and ([IO.File]::Exists($playerIni) -or !(Test-RegisteredPlayer "$PotPlayerPath\PotPlayerMini64.exe"))){throw (Get-SetupText '[Profile] 安装期间配置来源已改变。')}
@@ -175,6 +209,8 @@ try{
  }
  [void][IO.Directory]::CreateDirectory($pluginDir)
  [void][IO.Directory]::CreateDirectory($DataRoot)
+ $setupChange=Start-SetupChange $PotPlayerPath potplayer Apply $versionDir.Substring($versionDir.Length-32)
+ Set-SetupStep $setupChange Switch
  $changed=$true
  $studioHashes=@{}
  if($beauty){
@@ -211,8 +247,17 @@ try{
   $menu.WorkingDirectory=$versionDir
   Save-SetupShortcut $menu
  }
- $allApps=@($ownedApps);if($previous){$allApps+=@($previous.AppFiles)}
- $record=@{Product=$activeProduct;Components=$selection;Player=$PotPlayerPath;ActiveDirectory=$versionDir;StudioHashes=$studioHashes;Rollback=$rollback;Version=$manifest.Version;Edition=$edition;InstallRoot=$InstallRoot;DataRoot=$DataRoot;AppFiles=@($allApps|Select-Object -Unique);PluginFiles=$managedNames;Shortcut=$shortcutPath}
+ $allApps=@($ownedApps);if($previous){$allApps+=$priorFiles}
+ $record=@{Product=$activeProduct;PackageProduct=$product;Variant=$variant;Channel=$channel;HistoryProbe=[bool]$manifest.HistoryProbe;Components=$selection;Player=$PotPlayerPath;ActiveDirectory=$versionDir;StudioHashes=$studioHashes;Rollback=$rollback;Version=$manifest.Version;Edition=$edition;InstallRoot=$InstallRoot;DataRoot=$DataRoot;AppFiles=@($allApps|Select-Object -Unique);PluginFiles=$managedNames;Shortcut=$shortcutPath}
+ if($rollback){$record.PreviousAppDigest=$previousDigest}
+ if($collector -and $edition -ne 'Legacy'){$record.AppDigest=Get-SetupAppDigest $record}
+ if($createReceipt){
+  $handle=[IO.File]::Open($receiptPath,'CreateNew','Write','None')
+  $receiptCreated=$true
+  try{$bytes=[Text.Encoding]::UTF8.GetBytes((@{Owner=$dataOwner}|ConvertTo-Json));$handle.Write($bytes,0,$bytes.Length)}finally{$handle.Dispose()}
+ }
+ if([IO.File]::Exists($receiptPath) -and (Read-SetupReceipt $DataRoot) -eq $dataOwner){$record.DataOwner=$dataOwner}
+ Set-SetupStep $setupChange Profile
  if($collector){
   if($modern -and $beauty){$record.StudioRenderer='D3D11'}
   $record.LauncherHash=$build.Exe
@@ -225,6 +270,7 @@ try{
   }elseif($iniBefore -cne $iniAfter){Save-PlayerIni $playerIni $iniBefore $iniAfter;$iniChanged=$true}
  }
  if($withMenu){$record.MenuShortcut=$menuLink}
+ Set-SetupStep $setupChange Verify
  if($collector -and $edition -ne 'Legacy'){
   $record.ConfigHashes=@{}
   foreach($name in 'pottrace-bridge.ini','pottrace-collector.ini'){$record.ConfigHashes[$name]=(Get-FileHash -LiteralPath "$pluginDir\$name").Hash}
@@ -247,15 +293,23 @@ try{
  Write-Output (Get-SetupText '是否正在统计以窗口中的连接状态为准；复制成功不代表扩展已启用。')
 }catch{
  $originalError=$_
- if($registryChanged){try{Remove-RegistryCollectorList $playerProfileKey $ax}catch{Write-Warning (Get-SetupText '注册表滤镜回退失败：{0}' $_)}}
- if($iniChanged){try{Save-PlayerIni $playerIni $iniAfter $iniBefore}catch{Write-Warning (Get-SetupText '滤镜配置回退失败：{0}' $_)}}
+ if($receiptCreated){[IO.File]::Delete($receiptPath)}
+ if($registryChanged){try{Remove-RegistryCollectorList $playerProfileKey $ax}catch{$rollbackOK=$false;Write-Warning (Get-SetupText '注册表滤镜回退失败：{0}' $_)}}
+ if($iniChanged){try{Save-PlayerIni $playerIni $iniAfter $iniBefore}catch{$rollbackOK=$false;Write-Warning (Get-SetupText '滤镜配置回退失败：{0}' $_)}}
  if($changed){
   try{Restore-Activation $paths $before}catch{throw (Get-SetupText '安装失败，无法自动恢复，请保留 {0} 下的回退文件。{1} / {2}' $versionDir $originalError $_)}
  }
+ if(!$rollbackOK){throw $originalError}
  if([IO.Directory]::Exists($versionDir)){
   foreach($file in Get-ChildItem -LiteralPath $versionDir -File -Recurse){
    if($file.FullName.StartsWith($versionDir+'\',[StringComparison]::OrdinalIgnoreCase)){[IO.File]::Delete($file.FullName)}
   }
  }
+ Complete-SetupChange $setupChange
  throw $originalError
 }finally{if($playerProfileKey){$playerProfileKey.Dispose()}}
+if($retired.Count){
+ Set-SetupStep $setupChange Commit
+ Remove-SupersededFiles $retired
+}
+Complete-SetupChange $setupChange

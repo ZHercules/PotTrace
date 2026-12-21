@@ -6,9 +6,11 @@ $app=New-Object Windows.Application
 $timer=New-Object Windows.Threading.DispatcherTimer
 $timer.Interval=[TimeSpan]::FromMilliseconds(600)
 $progress=@{Passed=$false;Error=$null}
+$deadline=[DateTime]::UtcNow.AddSeconds(60)
 $timer.Add_Tick({
+    $dialog=$app.Windows|Where-Object {$_.FindName('Export')}|Select-Object -First 1
+    if((!$dialog -or !$dialog.FindName('Export').IsEnabled -or !$dialog.FindName('DetailsText').Text) -and [DateTime]::UtcNow -lt $deadline){return}
     $timer.Stop()
-    $dialog=$app.Windows[0]
     try{
         if($dialog.FindName('ShortcutHotkey') -or $dialog.FindName('SaveHotkey')){throw 'Unexpected Windows hotkey editor'}
         if($dialog.FindName('MpvShortcut').Content -ne '开始菜单快捷方式'){throw 'Unexpected Start menu label'}
@@ -17,6 +19,7 @@ $timer.Add_Tick({
         foreach($name in 'Repair','Restore','Remove','Undo'){
             if($dialog.FindName($name).IsEnabled){throw 'Unsafe action enabled for source'}
         }
+        if($dialog.FindName('TitleText').Text -match 'Lite' -and !$dialog.FindName('SwitchFull').IsVisible){throw 'Missing Full package option'}
         if(!$dialog.FindName('MpvUpdates').IsEnabled -or !$dialog.FindName('Apply').IsEnabled){throw 'Missing maintenance controls'}
         if($dialog.FindName('Beauty').IsEnabled){
             $face=$dialog.FindName('Face')
