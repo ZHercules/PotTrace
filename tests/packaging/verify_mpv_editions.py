@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 from zipfile import ZipFile
+from verify_editions import cet_enabled
 
 
 def verify(folder, version, product, edition):
@@ -30,6 +31,8 @@ def verify(folder, version, product, edition):
             assert (record['Product'], record['Edition'], record['Version']) == (product, edition, version)
         lite = edition == 'Lite'
         studio = product == 'Studio'
+        for host in ['PotTrace.exe'] + (['PotTrace.BeautyPreview.exe'] if studio else []):
+            assert cet_enabled(archive.read(prefix + 'payload/app/' + host)), host
         assert info['Components'] == (['Core', 'Beauty', 'Face', 'Body', 'Person'] if studio else ['Core'])
         for key in ('coreclr.dll', 'hostfxr.dll', 'PresentationFramework.dll'):
             assert ('app/' + key in payload) == (not lite), key
