@@ -79,7 +79,9 @@ if($Registry){
  Assert-Result ((Read-PlayerIni $ini).Contains('VideoRen2=1')) 'Failed EVR undo'
  Set-Content $ini '[Settings]' -Encoding Unicode
 }
-Set-Content "$data\pottrace.db" 'original'
+python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(open(sys.argv[2],encoding='utf-8-sig').read()); c.close()" "$data\pottrace.db" "$repo\src\PotTrace.Storage\Migrations\001_initial.sql"
+Assert-Result ($LASTEXITCODE -eq 0) 'Could not seed SQLite'
+$historyHash=(Get-FileHash -LiteralPath "$data\pottrace.db").Hash
 Set-Content "$data\settings.json" 'original'
 & "$Standard\Install.ps1" -PotPlayerPath $player -InstallRoot $root -DataRoot $data
 # Returning to Core activates the current package's statistics extension.
@@ -193,7 +195,7 @@ Assert-Result (!(Test-Path $record) -and !(Test-Path "$player\PotTraceFace.addon
 if($Registry){
  Assert-Result (!(Test-Path -LiteralPath $ini) -and $settings.GetValue('VideoRen2') -eq 15 -and $fixtureProfile.GetSubKeyNames() -notcontains 'Override') 'Registry not restored'
 }else{Assert-Result ((Get-FileHash $ini).Hash -eq $before) 'INI changed'}
-Assert-Result ((Get-Content "$data\pottrace.db") -eq 'original' -and (Get-Content "$data\settings.json") -eq 'original') 'User data changed'
+Assert-Result ((Get-FileHash -LiteralPath "$data\pottrace.db").Hash -eq $historyHash -and (Get-Content "$data\settings.json") -eq 'original') 'User data changed'
 Assert-Result (@(Get-ChildItem $root -Recurse -File).Count -eq 0) 'Left program files'
 "PASS Standard -> Studio -> rollback -> Core -> Studio -> uninstall ($case)"
 
