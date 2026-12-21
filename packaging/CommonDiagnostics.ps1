@@ -1,4 +1,5 @@
 ﻿. "$PSScriptRoot\Environment.ps1"
+. "$PSScriptRoot\Maintenance.ps1"
 # Shared diagnostics. Export only authored messages and validated metadata.
 function Assert-NoRedirect([string]$Path){
  $node=[IO.Path]::GetFullPath($Path)

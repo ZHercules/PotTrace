@@ -31,6 +31,38 @@ function Get-CollectorLines([string]$Ax){
  @('Type=1',"Path=$Ax","CLSID=$collectorClsid",'Name=PotTrace Collector','Disabled=0','FilterType=0','Merit=2097152','MeritHi=0','mod0000={73646976-0000-0010-8000-00AA00389B71}','mod0001={00000000-0000-0000-0000-000000000000}')
 }
 
+function Test-CollectorPath([string]$Path,[string]$Ax){
+ if(!$Path){return $false}
+ $value=$Path.Trim().Trim('"')
+ if(![IO.Path]::IsPathRooted($value)){return $value -eq [IO.Path]::GetFileName($Ax)}
+ try{[IO.Path]::GetFullPath($value) -eq [IO.Path]::GetFullPath($Ax)}catch{$false}
+}
+# Inspection only. Do not append to third-party lists until real playback order is validated.
+function Get-RegistryFilterLayout($Key,[string]$Ax){
+ $list=$Key.OpenSubKey('Override')
+ if(!$list){return 'Absent'}
+ try{
+  $names=@($list.GetSubKeyNames()|Sort-Object)
+  if($list.ValueCount -or $names.Count -gt 9999){return 'Invalid'}
+  for($i=0;$i -lt $names.Count;$i++){
+   if($names[$i] -cne ('{0:D4}' -f $i)){return 'Invalid'}
+   $item=$list.OpenSubKey($names[$i])
+   if(!$item){return 'Invalid'}
+   try{
+    if($item.SubKeyCount -or 'Type' -notin $item.GetValueNames() -or $item.GetValueKind('Type') -ne 'DWord'){return 'Invalid'}
+    $type=$item.GetValue('Type')
+    if($type -eq -2){
+     if($i -ne $names.Count-1 -or $item.ValueCount -ne 1){return 'Invalid'}
+     return 'Terminated'
+    }
+    if($type -notin 0,1){return 'Invalid'}
+    if($item.GetValue('CLSID') -eq $collectorClsid -or (Test-CollectorPath $item.GetValue('Path') $Ax)){return 'Duplicate'}
+   }finally{$item.Dispose()}
+  }
+  return 'Existing'
+ }finally{$list.Dispose()}
+}
+
 # The diagnostic registry installation owns only a newly created filter list.
 # Existing lists need insertion/renumbering and are left to the INI installer.
 function New-RegistryCollectorList($playerProfileKey,[string]$Ax) {
@@ -83,6 +115,11 @@ function Remove-RegistryCollectorList($playerProfileKey,[string]$Ax){
 }
 function Add-CollectorOverride([string]$Text,[string]$Ax){
  $blocks=@(Get-OverrideSections $Text)
+ foreach($block in $blocks){
+  foreach($field in [regex]::Matches($block.Groups['body'].Value,'(?im)^\s*Path\s*=(.*)$')){
+   if(Test-CollectorPath $field.Groups[1].Value $Ax){throw (Get-SetupText '已有相同路径的未登记滤镜。')}
+  }
+ }
  if($Text.IndexOf($collectorClsid,[StringComparison]::OrdinalIgnoreCase) -ge 0){throw (Get-SetupText '已有同 CLSID 的未登记滤镜。')}
  $nl=if($Text.Contains("`r`n")){"`r`n"}else{"`n"}
  $index=[Math]::Max(0,$blocks.Count-1)

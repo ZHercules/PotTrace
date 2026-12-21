@@ -35,7 +35,7 @@ Assert-Check ($pre.Checks.Id -contains 'System' -and $pre.Checks.Id -contains 'R
 Assert-Check (@(Get-ChildItem -LiteralPath $source -Force).Count -eq 1) 'preflight wrote files'
 Rejected {& $manage -Action Repair -MpvDirectory $source}
 & "$Package\Install.ps1" -MpvDirectory $source -Destination $dest -AssetDirectory $AssetDirectory -AcceptMetrics|Out-Null
-Assert-Check ((Get-ChildItem -LiteralPath "$dest\Data" -Force).Name -join ',' -eq 'capture-policy.json') 'diagnostic wrote history'
+Assert-Check (((Get-ChildItem -LiteralPath "$dest\Data" -Force).Name | Sort-Object) -join ',' -eq 'capture-policy.json,pottrace-owner.json') 'diagnostic wrote history'
 $id=[IO.File]::ReadAllText("$dest\app\mpv.id")
 Rejected {& "$Package\Install.ps1" -MpvDirectory $source -Destination $dest -AssetDirectory $AssetDirectory -AcceptMetrics}
 Assert-Check ([IO.File]::ReadAllText("$dest\app\mpv.id") -eq $id) 'setup replaced an existing destination'

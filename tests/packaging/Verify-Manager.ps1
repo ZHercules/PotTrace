@@ -14,9 +14,11 @@ $app=New-Object Windows.Application
 $app.ShutdownMode='OnExplicitShutdown'
 $timer=New-Object Windows.Threading.DispatcherTimer
 $timer.Interval=[TimeSpan]::FromMilliseconds(350)
+$deadline=[DateTime]::UtcNow.AddSeconds(60)
 $timer.Add_Tick({
+ $dialog=$app.Windows|Where-Object {$_.FindName('Export')}|Select-Object -First 1
+ if((!$dialog -or !$dialog.FindName('Export').IsEnabled -or !$dialog.FindName('DetailsText').Text) -and [DateTime]::UtcNow -lt $deadline){return}
  $timer.Stop()
- $dialog=$app.Windows[0]
  try{
   function Click-Button($id){
    $button=$dialog.FindName($id)
@@ -28,6 +30,7 @@ $timer.Add_Tick({
   $language=$dialog.FindName('LanguageChoice')
   $language.SelectedIndex=1
   if($dialog.FindName('ConfigureEnvironment').Content -ne 'Configure environment' -or $dialog.FindName('RestoreEnvironment').Content -ne 'Restore environment'){throw 'Missing environment labels'}
+  if($manifest.Edition -eq 'Lite' -and (!$dialog.FindName('SwitchFull').IsVisible -or $dialog.FindName('SwitchFull').Content -ne 'Switch to Full…')){throw 'Missing Full package option'}
   if($ExpectFileRepair -and $dialog.FindName('Apply').Content -ne 'Repair files'){throw 'Missing English repair button'}
   if($dialog.Title -notmatch 'Components' -or $dialog.FindName('DetailsText').Text -match '[一-龥]' -or
      $dialog.FindName('Export').Content -ne 'Export report'){throw 'Missing English labels or diagnostics'}

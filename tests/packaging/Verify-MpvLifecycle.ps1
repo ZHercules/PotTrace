@@ -13,7 +13,7 @@ function Check($x,$why){if(!$x){throw $why}}
 function Reject([scriptblock]$fn){$errorText=$null;try{& $fn | Out-Null}catch{$errorText=$_.Exception.Message};Check $errorText 'Expected rejection'}
 function Read-State {Get-Content -LiteralPath "$player\app\installation.json" -Raw -Encoding UTF8|ConvertFrom-Json}
 function Verify-Data {
-    Check ([IO.File]::ReadAllText("$player\Data\pottrace.db") -eq 'history') 'history changed'
+    Check ((Get-FileHash -LiteralPath $history).Hash -eq $historyHash) 'history changed'
     Check ([IO.File]::ReadAllText("$player\app\mpv.id") -ceq $id) 'pipe changed'
     Check ([IO.File]::ReadAllText("$player\portable_config\input.conf") -eq 'custom') 'input settings changed'
     Check ([IO.File]::ReadAllText("$player\portable_config\mpv.conf").Contains('volume=33')) 'custom option lost'
@@ -22,7 +22,10 @@ $opts=@{MpvDirectory=$player;AssetDirectory=$AssetDirectory;AcceptMetrics=$true}
 $first=if($Previous){$Previous}else{$Standard}
 & "$first\Install.ps1" -MpvDirectory $source -Destination $player
 $id=[IO.File]::ReadAllText("$player\app\mpv.id")
-[IO.File]::WriteAllText("$player\Data\pottrace.db",'history')
+$history="$player\Data\pottrace.db"
+python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(open(sys.argv[2],encoding='utf-8-sig').read()); c.close()" $history "$repo\src\PotTrace.Storage\Migrations\001_initial.sql"
+if($LASTEXITCODE){throw 'Cannot create legacy history fixture'}
+$historyHash=(Get-FileHash -LiteralPath $history).Hash
 [IO.File]::WriteAllText("$player\portable_config\mpv.conf","volume=33"+[Environment]::NewLine)
 [IO.File]::WriteAllText("$player\portable_config\input.conf",'custom')
 function Apply-Selection([string[]]$Items){
@@ -103,13 +106,22 @@ Check (!(Test-Path -LiteralPath $link.FullName)) 'shortcut left behind'
 Check ([IO.File]::ReadAllText($custom) -ceq ("volume=33"+[Environment]::NewLine)) 'Renderer not restored by uninstall'
 Check (!(Test-Path "$player\Data\pottrace-environment.json")) 'Environment backup remains after uninstall'
 Check (!(Test-Path "$player\app\PotTrace.exe") -and !(Test-Path "$player\portable_config\scripts\PotTrace.dll")) 'plugin not removed'
-Check ([IO.File]::ReadAllText("$player\Data\pottrace.db") -eq 'history') 'uninstall lost history'
+Check ((Get-FileHash -LiteralPath $history).Hash -eq $historyHash) 'uninstall lost history'
 Check ([IO.File]::ReadAllText("$player\portable_config\input.conf") -eq 'custom') 'uninstall lost profile'
+& "$Standard\Manage.ps1" -Action Reconnect -MpvDirectory $player -Components Core
+Verify-Data
+Check ((Read-State).Product -eq 'Standard') 'retained data was not reconnected'
+Check (!(Test-Path "$player\.pottrace-previous")) 'reconnect created a nonexistent previous installation'
+& "$Standard\Manage.ps1" -Action Uninstall -MpvDirectory $player
 $erase="$root\erase"
 & "$Standard\Install.ps1" -MpvDirectory $source -Destination $erase
 [void][IO.Directory]::CreateDirectory("$erase\Data\test")
 [IO.File]::WriteAllText("$erase\Data\pottrace.db",'disposable')
+[IO.File]::WriteAllText("$erase\Data\test\settings.json",'personal')
+[IO.File]::WriteAllText("$erase\Data\pottrace.db.before-v2-0123456789abcdef0123456789abcdef",'personal')
 & "$Standard\Manage.ps1" -Action Uninstall -MpvDirectory $erase -DeleteData
-Check (!(Test-Path -LiteralPath "$erase\Data") -and (Test-Path -LiteralPath "$erase\mpv.exe")) 'explicit removal failed'
+Check (!(Test-Path -LiteralPath "$erase\Data\pottrace.db") -and (Test-Path -LiteralPath "$erase\mpv.exe")) 'explicit removal failed'
+Check ([IO.File]::ReadAllText("$erase\Data\test\settings.json") -eq 'personal') 'personal file deleted'
+Check ([IO.File]::ReadAllText("$erase\Data\pottrace.db.before-v2-0123456789abcdef0123456789abcdef") -eq 'personal') 'unproven backup deleted'
 Check ((Get-FileHash -LiteralPath "$MpvDirectory\mpv.exe").Hash -eq $origin) 'original player modified'
 "PASS component dependencies, version rollback, profile, cold shortcut and uninstall"

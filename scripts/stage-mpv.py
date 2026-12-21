@@ -69,14 +69,14 @@ for script in ('Install.ps1', 'Install.cmd', 'Manage.ps1', 'MpvDiagnostics.ps1',
                'MpvComponents.ps1', 'MpvMaintenance.ps1', 'Uninstall.cmd', '快速卸载.cmd',
                'Check.cmd', 'Manage.cmd', '兼容性检测.cmd', '组件管理.cmd'):
     copy2(repo / 'packaging/mpv' / script, package)
-for script in ('PackageResources.ps1', 'Language.ps1', 'Setup.en-US.json', 'CommonDiagnostics.ps1','Environment.ps1',
+for script in ('PackageResources.ps1', 'Language.ps1', 'Setup.en-US.json', 'CommonDiagnostics.ps1','Environment.ps1','Maintenance.ps1','SetupUI.ps1',
                'GraphicsProbe.cs', 'ReleaseVersion.cs', 'Manager.xaml'):
     copy2(repo / 'packaging' / script, package)
 copy2(repo / 'docs/mpv.md', package / 'README.md')
 copy2(repo / 'docs/mpv.md', root / 'README.md')
 files = [dict(Path=item.relative_to(root).as_posix(), Sha256=sha256(item.read_bytes()).hexdigest())
          for item in sorted(root.rglob('*')) if item.is_file()]
-(package / 'manifest.json').write_text(json.dumps(dict(Player='mpv', Version=args.version,
+(package / 'manifest.json').write_text(json.dumps(dict(Player='mpv', Version=args.version, Variant='win11', Channel='dev', HistoryProbe=True,
     Product=args.product, Edition=args.edition, Files=files), indent=2), encoding='ascii')
 subprocess.run([sys.executable, repo / 'scripts/check-package-paths.py', package], check=True)
 archive = package.with_name(package.name + '.zip')

@@ -31,6 +31,30 @@ public sealed class Database(string path)
         if(version<2)await MigrateAsync(c,version,default);
         return db;
     }
+    // Rehearse the entire migration in a private SQLite snapshot, including WAL.
+    // The source is opened read-only. No writer, settings or live checkpoint is started.
+    public static async Task<int> CheckUpgradeAsync(string path,CancellationToken ct)
+    {
+        var options=new SqliteConnectionStringBuilder {DataSource=path, Mode=SqliteOpenMode.ReadOnly,
+            Pooling=false,DefaultTimeout=3};
+        using var source=new SqliteConnection(options.ToString());
+        await source.OpenAsync(ct);
+        int version=Version(source);
+        if(version is not (1 or 2))throw new InvalidDataException("Unsupported history schema");
+        if(version==2)
+        {
+            await BackupService.ValidateSchemaAsync(source,version,ct);
+            return version;
+        }
+        using var staged=new SqliteConnection("Data Source=;Pooling=False;Foreign Keys=True");
+        await staged.OpenAsync(ct);
+        source.BackupDatabase(staged);
+        await BackupService.ValidateSchemaAsync(staged,version,ct);
+        await MigrateAsync(staged,version,ct);
+        await BackupService.ValidateSchemaAsync(staged,2,ct);
+        return version;
+    }
+
     internal static int Version(SqliteConnection c)
     {
         using var cmd=Command(c,null,"SELECT max(Version) FROM SchemaVersion");

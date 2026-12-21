@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import struct
 from pathlib import Path
 import zipfile
 
@@ -9,6 +10,24 @@ import zipfile
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def cet_enabled(image):
+    """Read the CET_COMPAT flag from the SDK apphost's PE extended characteristics."""
+    pe = struct.unpack_from("<I", image, 0x3c)[0]
+    require(image[pe:pe + 6] == b"PE\0\0\x64\x86", "Expected x64 apphost")
+    count = struct.unpack_from("<H", image, pe + 6)[0]
+    section = pe + 24 + struct.unpack_from("<H", image, pe + 20)[0]
+    debug, size = struct.unpack_from("<II", image, pe + 24 + 112 + 6 * 8)
+    for i in range(count):
+        rva, length, raw = struct.unpack_from("<III", image, section + i * 40 + 12)
+        if rva <= debug and debug + size <= rva + length:
+            start = raw + debug - rva
+            for offset in range(start, start + size, 28):
+                kind, n, _, data = struct.unpack_from("<IIII", image, offset + 12)
+                if kind == 20 and n == 4:
+                    return bool(image[data] & 1)
+    raise ValueError("Missing extended DLL characteristics")
 
 
 def verify(path, version, edition, product):
@@ -21,6 +40,14 @@ def verify(path, version, edition, product):
         require(manifest["Version"] == version and manifest.get("Edition") == edition, "Wrong edition or version")
         require(manifest["CaptureBackend"] == "DirectShow", "Wrong collector")
         require(manifest.get("Product") == product and manifest.get("Channel") == "dev", "Wrong product")
+        compat = "-win10-x64-" in path.name
+        require(manifest.get("Variant", "win11") == ("win10" if compat else "win11"), "Wrong variant")
+        require(not compat or (product, edition) == ("Studio", "Full"), "Unexpected Windows 10 SKU")
+        hosts = ["app/PotTrace.exe"]
+        if product == "Studio":
+            hosts.append("studio/PotTrace.BeautyPreview.exe")
+        for host in hosts:
+            require(cet_enabled(archive.read(prefix + host)) != compat, "Unexpected CET setting in " + host)
         require({"Install.cmd", "Manage.cmd", "Check.cmd", "Uninstall.cmd", "Language.ps1", "Setup.en-US.json",
                  "README.md", "README_EN.md", "兼容性检测.cmd", "Compatibility.ps1", "ReleaseVersion.cs", "StudioProfile.cs", "GraphicsProbe.cs", "RendererRepair.ps1",
                  "Manager.ps1", "Manager.xaml", "Components.ps1", "CommonDiagnostics.ps1", "Environment.ps1", "PackageResources.ps1", "Rollback.ps1", "组件管理.cmd"} <= files, "Missing setup")
@@ -81,7 +108,8 @@ if __name__ == "__main__":
     plugins = []
     for folder in packages:
         product, edition = folder.name.rsplit("-", 2)[-2:]
+        variant = "win10" if "-win10-x64-" in folder.name else "win11"
         require(product in ("standard", "studio") and edition in ("lite", "full")
-                and folder.name == f"{stem}-{product}-{edition}", "Wrong package name")
+                and folder.name == f"v{args.version}-{variant}-x64-potplayer-dev-{product}-{edition}", "Wrong package name")
         plugins.append(verify(Path(str(folder) + ".zip"), args.version, edition.title(), product.title()))
     require(all(p == plugins[0] for p in plugins), "Collector differs between packages")

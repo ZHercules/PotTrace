@@ -1,4 +1,5 @@
-﻿function Show-ComponentManager([string]$Player,$Manifest,$State,$LastFailure=$null){
+﻿. "$PSScriptRoot\SetupUI.ps1"
+function Show-ComponentManager([string]$Player,$Manifest,$State,$LastFailure=$null,$Pending=$null){
  Add-Type -AssemblyName PresentationFramework
  Add-Type -AssemblyName System.Windows.Forms
  $layout=[xml][IO.File]::ReadAllText("$PSScriptRoot\Manager.xaml")
@@ -19,13 +20,35 @@
   Set-Variable -Name "ui$id" -Value $window.FindName($id)
  }
  $uiTitleText.Text="PotTrace   $($Manifest.Product)  /  $($Manifest.Edition)   v$($Manifest.Version)"
+ if($Manifest.Variant -eq 'win10'){$uiTitleText.Text+='  ·  Win10'}
  $uiTarget.Text=$Player
+ $updateButton=$window.FindName('MpvUpdates')
+ $updateButton.Visibility='Visible'
+ $updateButton.Add_Click({
+  try{
+   $info=if($State){$State}else{$Manifest}
+   foreach($file in $Manifest.Files|Where-Object Path -like 'app/*'){
+    $path=Join-Path $PSScriptRoot $file.Path
+    Assert-NoRedirect $path
+    Assert-Digest $path $file.Sha256
+   }
+   Show-SetupUpdates "$PSScriptRoot\app\PotTrace.exe" $info
+  }catch{[void][Windows.MessageBox]::Show($window,$_.Exception.Message)}
+ })
  $uiRemove.IsEnabled=[bool]$State
  $uiUndo.IsEnabled=[bool]$State.Rollback
  $lite=$Manifest.Edition -eq 'Lite'
  $studio=$Manifest.Product -eq 'Studio'
+ $fullButton=$window.FindName('SwitchFull')
+ if($lite){$fullButton.Visibility='Visible'}
+ $fullButton.Add_Click({
+  $folder=Select-SetupFullPackage $window potplayer
+  if($folder){$session.Package=$folder;$window.Tag='SwitchFull';$window.DialogResult=$true}
+ })
  $session=@{Result=$null;Failure=$LastFailure}
  $translate={
+  $fullButton.Content=Get-SetupCaption '切换到 Full…' 'Switch to Full…'
+  $updateButton.Content=Get-SetupCaption '检查更新' 'Check updates'
   foreach($caption in $labels){
    $caption.Control.($caption.Property)=Get-SetupText $caption.Key
   }
@@ -42,6 +65,7 @@
     Get-SetupText '一键修复'
    }else{Get-SetupText '应用更改'}
   }
+  $uiApply.IsEnabled=[bool]$session.Result.CoreReady -and (!$uiBeauty.IsChecked -or $session.Result.StudioInstallable)
   $uiFace.IsEnabled=$uiBeauty.IsChecked
   if(!$uiFace.IsEnabled){$uiFace.IsChecked=$false}
   $uiBody.IsEnabled=$uiPerson.IsEnabled=$uiFace.IsChecked
@@ -51,10 +75,11 @@
   $uiNotice.Visibility=if($uiFace.IsChecked){'Visible'}else{'Collapsed'}
  }
  $refresh={
+  param([bool]$translateOnly=$false)
   $uiApply.IsEnabled=$uiRepair.IsEnabled=$uiRestore.IsEnabled=$uiExport.IsEnabled=$false
   $first=!$session.Result
   try{
-   $result=Get-PlayerCompatibility $Player $Manifest
+   $result=Get-SetupCheck $window $session $Player $Manifest -TranslateOnly:$translateOnly
    $session.Result=$result
    $versionCheck=$result.Checks | Where-Object Id -eq 'PotTraceVersion'
    $uiCurrent.Text=$versionCheck.Message
@@ -79,25 +104,32 @@
    $uiRepair.IsEnabled=$result.CanRepairRenderer
    $uiRestore.IsEnabled=$result.CanUndo
    $uiExport.IsEnabled=$true
+   $updateButton.IsEnabled=!($result.Checks |Where-Object {$_.Status -eq 'Fail' -and $_.Id -in 'Runtime','Bundle'})
    $uiApply.IsEnabled=$result.CoreReady
    $uiRestoreEnvironment.IsEnabled=$State -and $State.DataRoot -and [IO.File]::Exists((Get-EnvironmentBackup $State.DataRoot))
-   $reset=$first -or !$uiBeauty.IsEnabled -or !$result.StudioInstallable
-   $uiBeauty.IsEnabled=$result.StudioInstallable
-   if($reset){
+   if($first){
+    $wanted=if($Pending){$Pending.Components}else{$State.Components}
     foreach($id in 'Beauty','Face','Body','Person'){
-     $window.FindName($id).IsChecked=$result.StudioInstallable -and ($State.Components -contains $id)
+     $window.FindName($id).IsChecked=$studio -and ($wanted -contains $id)
+    }
+    if($Pending){
+     $uiAssets.Text=$Pending.AssetDirectory
+     $uiOnline.IsChecked=[bool]$Pending.DownloadModels
+     $uiConfigureEnvironment.IsChecked=[bool]$Pending.ConfigureEnvironment
     }
    }
+   $uiBeauty.IsEnabled=$studio -and ($result.StudioInstallable -or $uiBeauty.IsChecked)
    & $update
   }catch{
-   $uiBlocker.Text=(Get-SetupText '检测失败，请核对包与目录。{0}' $($_.Exception.Message))
+   $session.Result=$null
+   $uiBlocker.Text=if($_.Exception -is [OperationCanceledException]){$_.Exception.Message}else{Get-SetupText '检测失败，请核对包与目录。{0}' $($_.Exception.Message)}
    $uiBlocker.Visibility='Visible'
   }
  }
  $choice.Add_SelectionChanged({
   if($choice.SelectedIndex -eq 1){Set-SetupLanguage 'en-US'}else{Set-SetupLanguage 'zh-CN'}
   & $translate
-  & $refresh
+  & $refresh $true
  })
  $uiRefresh.Add_Click({$session.Failure=$null;& $refresh})
  $uiExport.Add_Click({
@@ -161,14 +193,13 @@
  })
  $uiReselect.Add_Click({$window.Tag='Reselect';$window.DialogResult=$true})
  $uiRemove.Add_Click({
-  if([Windows.MessageBox]::Show($window,(Get-SetupText '卸载全部组件并保留历史和设置？'),'PotTrace','YesNo') -eq 'Yes'){
-   $window.Tag='Uninstall';$window.DialogResult=$true
-  }
+  $window.Tag='Uninstall';$window.DialogResult=$true
  })
  $uiUndo.Add_Click({$window.Tag='Rollback';$window.DialogResult=$true})
  if($window.ShowDialog()){
   $components=@('Core')
   foreach($id in 'Beauty','Face','Body','Person'){if($window.FindName($id).IsChecked){$components+=$id}}
+  if($window.Tag -eq 'SwitchFull'){return @{Action='SwitchFull';Folder=$session.Package;Components=$components;ConfigureEnvironment=[bool]$uiConfigureEnvironment.IsChecked}}
   return @{Action=$window.Tag;ConfigureEnvironment=[bool]$uiConfigureEnvironment.IsChecked;Components=$components;AssetDirectory=$uiAssets.Text;DownloadModels=($uiOnline.IsChecked -and $uiFace.IsChecked)}
  }
 }

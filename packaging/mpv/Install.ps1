@@ -67,10 +67,13 @@ try {
     [IO.File]::WriteAllText("$stage\app\mpv.id",[guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory("$stage\Data")
     [IO.File]::WriteAllText("$stage\Data\capture-policy.json",'{"Enabled":true,"RecordingPaused":false,"Revision":1}')
-    $record=[ordered]@{Product=$manifest.Product;Edition=$manifest.Edition;Version=$manifest.Version;Components=$bundle.Selection;Package=''}
+    $variant=if($original.Manifest.Variant){$original.Manifest.Variant}else{'win11'}
+    $channel=if($original.Manifest.Channel){$original.Manifest.Channel}else{'dev'}
+    $record=[ordered]@{Product=$manifest.Product;PackageProduct=$original.Manifest.Product;Variant=$variant;Channel=$channel;HistoryProbe=[bool]$original.Manifest.HistoryProbe;Edition=$manifest.Edition;Version=$manifest.Version;Components=$bundle.Selection;Package=''}
     [IO.File]::WriteAllText("$stage\app\installation.json",($record|ConvertTo-Json))
     $marker=@{Id=[IO.File]::ReadAllText("$stage\app\mpv.id");PlayerHash=(Get-FileHash -LiteralPath "$stage\mpv.exe").Hash
         Record=(Get-MpvFileHash "$stage\app\installation.json");Files=@($bundle.Hashes.Keys)}
+    [IO.File]::WriteAllText("$stage\Data\pottrace-owner.json",(@{Owner=$marker.Id;PlayerHash=$marker.PlayerHash}|ConvertTo-Json))
     [IO.File]::WriteAllText("$stage\app\mpv-managed.json",($marker|ConvertTo-Json))
     $outputUnsupported=($before.Checks | Where-Object Id -eq Output).Status -eq 'Warn'
     if($studio -and ($outputUnsupported -or $ConfigureEnvironment)){
