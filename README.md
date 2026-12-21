@@ -4,7 +4,7 @@
 
 PotTrace 为 **Windows 11 x64 上的 PotPlayer 和 mpv** 提供本地播放统计。你可以查看每部影片的打开次数、实际观看时长和反复播放的片段。Studio 还支持在播放器主画面实时预览美颜和美体效果。两个播放器的观看记录独立保存在本机。
 
-**[下载 v0.3.3 开发版及校验文件](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.3)** · [PotPlayer 安装](#potplayer-安装) · [mpv 安装](#mpv-安装) · [mpv 完整说明](docs/mpv.md)
+**[下载 v0.3.3 开发版及校验文件](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.3)** · [PotPlayer 安装](#potplayer-安装) · [mpv 安装](#mpv-安装) · [mpv 完整说明](docs/mpv.md) · [❤️ 赞助项目](#赞助项目)
 
 **v0.3.3 开发版**　mpv 现在可以按需安装美颜与美体、原地升级受管副本、回退上一版和快速卸载。暂停统计时停止采集影片路径和进度，Studio 仍可预览。两款播放器都支持安装自检、故障诊断、修复和手动检查更新。
 
@@ -182,6 +182,18 @@ mpv 用户请确认使用新目录中的 `mpv.exe`，且已开启配置和脚本
 **片头记录有多准？**
 
 在已验证的 1.7.23172.0 内置 D3D11 配置上，采集器会将播放器报告的当前影片完整路径、位置与视频流观测核对，以区分当前影片和预加载的下一集。若首帧前立即暂停，缺少连续推进的位置观测，片头停留仍可能少计，尚不能保证误差小于 0.1 秒。极短的往返跳转也可能落在采样间隔内。真实睡眠唤醒及长时稳定性仍待验收。[实播数据和已知边界](docs/stable-validation.md)
+
+## 赞助项目
+
+如果 PotTrace 帮你找回了喜欢的片段，或让你更方便地管理观看记录，欢迎请作者喝杯咖啡。你的赞助将用于新功能开发、PotPlayer 和 mpv 的兼容性测试以及日常维护。
+
+赞助完全自愿，金额随意。所有功能均可免费使用。你也可以给 [PotTrace](https://github.com/ZHercules/PotTrace) 点一颗 Star，或在 [Issues](https://github.com/ZHercules/PotTrace/issues) 反馈问题、提出建议。
+
+### 赞助者鸣谢
+
+感谢以下赞助者对 PotTrace 的支持，也感谢每一位选择匿名的朋友。
+
+- **Cyclotrimethylenetrinitramine**
 
 ## 开发与验证
 
