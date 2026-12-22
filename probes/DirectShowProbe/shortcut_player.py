@@ -190,9 +190,7 @@ class Session:
         time.sleep(.22)
         return stamp
 
-    def start(self):
-        guard()
-        print("START", "mpv" if self.mpv else "PotPlayer", self.phase)
+    def check_shortcuts(self):
         # Use only Studio's documented alternate when another app owns
         # a default. Never send the occupied chord to its external owner.
         for index in (0, 2):
@@ -201,6 +199,11 @@ class Session:
                 self.old[index] = self.old[index].replace("Alt+", "Alt+Shift+")
         for chord in [*self.old, *self.new]:
             check(free(chord), "External hotkey busy, no input sent: " + chord)
+
+    def start(self):
+        guard()
+        print("START", "mpv" if self.mpv else "PotPlayer", self.phase)
+        self.check_shortcuts()
         check(not find_process(self.host) and not find_process(self.studio), "Prior instance still active")
         ipc = r"\\.\pipe\PotTrace-Test-" + uuid.uuid4().hex
         args = ["--input-ipc-server=" + ipc, "--no-osc", "--ao=null", "--geometry=720x405+20+20",
@@ -278,6 +281,28 @@ class Session:
 
     def rendered(self):
         return self.word(40) == 1 and self.word(84) == self.word(128) > 0
+
+    def wait_for_mode(self, name, precise):
+        # A live probe handle would itself prevent the next CreateNew.
+        # Keep the mapping only after the requested mode has rendered.
+        def ready():
+            check(self.panel_control("Original").is_enabled(),
+                  self.panel_control("Feedback").window_text())
+            handle = kernel.OpenFileMappingW(4, False, name)
+            if not handle:
+                return False
+            try:
+                self.mem = mmap.mmap(-1, 15800, tagname=name, access=mmap.ACCESS_READ)
+            finally:
+                kernel.CloseHandle(w.HANDLE(handle))
+            if (self.word(44) == 1 and self.rendered() and
+                    (self.word(60) > 0) == precise and bool(self.word(132) & 8) != precise):
+                return True
+            self.mem.close()
+            self.mem = None
+            return False
+
+        wait(ready, "Precise face render" if precise else "Basic render", 10)
 
     def original(self):
         return (self.word(40) == 6 and self.word(84) == self.word(128) > 0 and
@@ -364,15 +389,15 @@ class Session:
         check(kernel.GetProcessTimes(c.c_void_p(int(self.proc._handle)), c.byref(created), c.byref(rest, 0),
                                      c.byref(rest, 8), c.byref(rest, 16)), "Player clock")
         name = f"Local\\PotTrace.Face5.{self.proc.pid}.{created.value}"
-        mapping = wait(lambda: kernel.OpenFileMappingW(4, False, name), "Studio render channel", 10)
-        try:
-            self.mem = mmap.mmap(-1, 15800, tagname=name, access=mmap.ACCESS_READ)
-        finally:
-            kernel.CloseHandle(w.HANDLE(mapping))
-        time.sleep(.6)
-        print("Render status", [self.word(i) for i in (40,84,128,132,748)], p("Feedback").window_text())
-        wait(lambda: self.rendered() and not self.original(), "Face render", 10)
+        self.wait_for_mode(name, True)
         print("PASS effect enabled and rendered", self.active[1])
+        for precise in (False, True):
+            self.mem.close()
+            self.mem = None
+            self.owns(h)
+            p("Precise").toggle()
+            self.wait_for_mode(name, precise)
+        print("PASS precise off and on without disabling effects")
         if self.phase == "custom":
             def unchanged():
                 time.sleep(.32)

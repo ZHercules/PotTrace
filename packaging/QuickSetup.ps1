@@ -1,5 +1,5 @@
 ﻿param(
- [Parameter(Mandatory=$true)][ValidateSet('RestoreEnvironment','Install','Uninstall','Manage','Rollback','Diagnose')][string]$Action,
+ [Parameter(Mandatory=$true)][ValidateSet('RestoreEnvironment','Install','Uninstall','Manage','Diagnose')][string]$Action,
  [Parameter(Position=0)][AllowEmptyString()][string]$PotPlayerPath,
  [ValidateSet('zh-CN','en-US','auto')][string]$Language='zh-CN',
  [switch]$ConfigureEnvironment,[switch]$Preview,[switch]$ConfirmRemoval,
@@ -33,9 +33,11 @@ if($Preview){
  $record="$PotPlayerPath\Extension\Playback\Statistics\pottrace-install.json"
  Assert-NoRedirect $record
  $prior=if([IO.File]::Exists($record)){[IO.File]::ReadAllText($record)|ConvertFrom-Json}
- if($Action -in 'Uninstall','Rollback'){
+ if($Action -eq 'Uninstall'){
   if(!$prior -or $prior.Player -ne $PotPlayerPath){throw '[Record] Missing installation'}
-  return [pscustomobject]@{Action=$Action;Version=$prior.Version;Components=$prior.Components;KeepData=$true;RollbackAvailable=[bool]$prior.Rollback}
+  $check=Get-SetupCleanupPreview $prior.DataRoot (Get-PotCleanupOwner $PotPlayerPath $prior)
+  return [pscustomobject]@{Action=$Action;Version=$prior.Version;Components=$prior.Components
+   KeepData=$check.KeepData;CanDelete=$check.CanDelete;Allowed=$check.Allowed}
  }
  $manifest=[IO.File]::ReadAllText("$PSScriptRoot\manifest.json")|ConvertFrom-Json
  $selection=if($manifest.Product -eq 'Studio' -and $prior){$prior.Components}else{@('Core')}
@@ -73,7 +75,10 @@ do{
   $state=$null
   try{
    Assert-NoRedirect $record
-   if(Test-Path -LiteralPath $record){$state=Get-Content -LiteralPath $record -Raw -Encoding UTF8 | ConvertFrom-Json}
+   if(Test-Path -LiteralPath $record){
+    $registration=(Get-FileHash -LiteralPath $record).Hash
+    $state=Get-Content -LiteralPath $record -Raw -Encoding UTF8 | ConvertFrom-Json
+   }
   }catch{$state=$null} # Manager reports the invalid record and disables installation.
   $options=Show-ComponentManager $PotPlayerPath $manifest $state $failure $pendingSelection
   if(!$options){return}
@@ -96,6 +101,7 @@ do{
    if(!$manage){
     $record="$PotPlayerPath\Extension\Playback\Statistics\pottrace-install.json"
     Assert-NoRedirect $record
+    $registration=(Get-FileHash -LiteralPath $record).Hash
     $state=[IO.File]::ReadAllText($record)|ConvertFrom-Json
    }
    $request=@{Player=$PotPlayerPath;State=$state;Selection=$options.Components}
@@ -103,20 +109,17 @@ do{
     $request.Title=Get-SetupCaption '卸载 PotTrace' 'Uninstall PotTrace'
     $request.Uninstall=$true
     $request.Data=$state.DataRoot
-    $request.Owner=$state.DataOwner
-   }elseif($Action -eq 'Rollback'){
-    $request.Rollback=$true
-    $request.Title=Get-SetupCaption '回退上一版' 'Restore previous installation'
-    $prior=Get-Content -LiteralPath "$($state.ActiveDirectory)\rollback\pottrace-install.json" -Raw -Encoding UTF8|ConvertFrom-Json
-    $request.Note="→ v$($prior.Version)  $($prior.Product) $($prior.Edition)   $($prior.Components -join ' · ')"
+    $request.Owner=Get-PotCleanupOwner $PotPlayerPath $state
+    $request.Registration=$registration
    }else{
+    $request.TargetVersion=$manifest.Version
     $request.Title="PotTrace   →   v$($manifest.Version)   $($manifest.Product) $($manifest.Edition)"
     $request.Note=if($options.ConfigureEnvironment){Get-SetupText '启用详细播放统计。选装美颜时同时配置渲染器。还原或卸载时恢复原设置。'}
     if($options.DownloadModels){$request.Note+="`n"+(Get-SetupText '允许按需下载缺少的 AI 资源并校验 SHA-256')}
    }
    $approval=Show-SetupReview @request
    if(!$approval){if($manage){continue};return}
-   $work=@{Player=$PotPlayerPath;Action=$Action;Delete=$approval.DeleteData;Options=$options;State=$state}
+   $work=@{Player=$PotPlayerPath;Action=$Action;Cleanup=$approval.Cleanup;Options=$options;State=$state}
    $message=Get-SetupCaption '正在应用更改并复检…' 'Applying changes and checking the result…'
    Invoke-SetupWork $null $message {
     param($Base,$Work,$Locale)
@@ -127,16 +130,19 @@ do{
      $opts=$Work.Options
      if($Work.State){$opts.InstallRoot=$Work.State.InstallRoot;$opts.DataRoot=$Work.State.DataRoot}
      & "$Base\Install.ps1" -PotPlayerPath $Work.Player -QuickShortcut @opts
-    }elseif($Work.Action -eq 'Rollback'){
-     & "$Base\Rollback.ps1" -PotPlayerPath $Work.Player
-    }else{& "$Base\Uninstall.ps1" -PotPlayerPath $Work.Player -RemoveHistory:$Work.Delete}
+    }else{& "$Base\Uninstall.ps1" -PotPlayerPath $Work.Player -RemoveHistory:([bool]$Work.Cleanup) -CleanupApproval $Work.Cleanup}
    } $work
    return
   }
   if($Action -eq 'Install'){
+   $record="$PotPlayerPath\Extension\Playback\Statistics\pottrace-install.json"
+   Assert-NoRedirect $record
+   if([IO.File]::Exists($record)){
+    $state=[IO.File]::ReadAllText($record)|ConvertFrom-Json
+    $options.InstallRoot=$state.InstallRoot
+    $options.DataRoot=$state.DataRoot
+   }
    & "$PSScriptRoot\Install.ps1" -PotPlayerPath $PotPlayerPath -QuickShortcut @options
-  }elseif($Action -eq 'Rollback'){
-   & "$PSScriptRoot\Rollback.ps1" -PotPlayerPath $PotPlayerPath
   }else{
    & "$PSScriptRoot\Uninstall.ps1" -PotPlayerPath $PotPlayerPath
   }

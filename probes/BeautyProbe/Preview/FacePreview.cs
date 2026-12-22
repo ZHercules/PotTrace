@@ -46,8 +46,10 @@ internal sealed class FacePreview : IDisposable
                 memory = MemoryMappedFile.CreateNew(name, Controls + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32);
                 break;
             }
-            catch (IOException ex) when ((ex.HResult & 0xffff) == 183 && Environment.TickCount64 < deadline)
+            catch (IOException ex) when ((ex.HResult & 0xffff) == 183)
             {
+                if (Environment.TickCount64 >= deadline)
+                    throw new IOException(L.T("另一个面部预览仍在退出"), ex);
                 Thread.Sleep(8);
             }
         }
@@ -82,6 +84,15 @@ internal sealed class FacePreview : IDisposable
     }
 
     public void Bind(nint surface) => view.Write(24, surface.ToInt64());
+
+    public void Suspend()
+    {
+        // Withdraw the command before dropping the surface. An in-flight
+        // render must not be acknowledged as the first frame after resume.
+        view.Write(32, 0L);
+        view.Write(8, 0L);
+        view.Write(24, 0L);
+    }
 
     public void Clear()
     {

@@ -125,7 +125,7 @@ def build(sources, directory, minimum):
         raise ValueError('Invalid release or minimum version')
     identity = match.groups()[:4]
     version, variant, player, channel = identity
-    if version_key(minimum) > version_key(version) or (channel == 'stable' and '-' in version):
+    if not version_key('0.3.4') <= version_key(minimum) <= version_key(version) or (channel == 'stable' and '-' in version):
         raise ValueError('Unsupported minimum or release channel')
     stem = f'v{version}-{variant}-x64-{player}-{channel}'
     blobs, products, groups = {}, {}, {}
@@ -188,12 +188,16 @@ def build(sources, directory, minimum):
         name = stem + '-' + kind.lower()
         files['maintenance.json'] = encode(dict(base, PackageKind=kind, Targets=targets, Assets=assets))
         for cmd, lang, action in [(kind, 'en-US', ''), (label, 'zh-CN', ''),
-                                  ('Rollback', 'en-US', ' -Rollback'), ('回退上一版', 'zh-CN', ' -Rollback'),
                                   ('Uninstall', 'en-US', ' -Uninstall'), ('卸载', 'zh-CN', ' -Uninstall')]:
             files[cmd + '.cmd'] = ('@echo off\r\npowershell.exe -NoProfile -STA -ExecutionPolicy Bypass '
                                   '-File "%~dp0MaintenanceEntry.ps1" -Interactive -Language ' + lang + action +
                                   '\r\nif errorlevel 1 pause\r\n').encode('ascii')
+        # The v0.3.4 importer validates the compressed and expanded sizes independently.
+        if len(files) > 2048 or sum(map(len, files.values())) > 128 * 1024 * 1024:
+            raise ValueError('Too much maintenance content. Move dependencies to a resource group.')
         bundle = archive({name + '/' + k: v for k, v in files.items()})
+        if len(bundle) > 32 * 1024 * 1024:
+            raise ValueError('Maintenance archive exceeds the v0.3.4 download limit.')
         index[kind] = write_asset(directory, name + '.zip', bundle)
         index[kind]['Targets'] = sorted(t['Product'] + '-' + t['Edition'] for t in targets)
     index['Assets'] = assets
@@ -202,7 +206,7 @@ def build(sources, directory, minimum):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--minimum', required=True)
+    parser.add_argument('--minimum', default='0.3.4')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('sources', nargs='+', type=Path)
     args = parser.parse_args()

@@ -39,10 +39,13 @@ function Set-MpvFile([string]$Target,[string]$Source,[string]$Before,[string]$Af
 
 function Invoke-MpvRepair([string]$Player,$Result,[string]$AssetDirectory,[switch]$Undo){
     $ErrorActionPreference='Stop'
+    Assert-SetupIdle $Player mpv
+    $owner=Get-MpvOwner $Player -RequireClosed
     $bundle=Read-MpvBundle
+    $selection=@(Get-MpvMaintenanceSelection $bundle $owner.State -Repair)
     Assert-HistoryCompatibility "$Player\Data" "$PSScriptRoot\payload\app"
     $now=Get-MpvCompatibility $Player $bundle $AssetDirectory -ExpectInstalled
-    $bundle=Select-MpvBundle $bundle (Read-MpvState $Player).Components
+    $bundle=Select-MpvBundle $bundle $selection
     if($now.Token -ne $Result.Token -or ($Undo -and !$now.CanUndo) -or (!$Undo -and !$now.CanFix)){
         $reasons=@($now.Checks|Where-Object {$_.Id -eq 'Closed' -or $_.Status -eq 'Fail'}|ForEach-Object {"[$($_.Id)] $($_.Message) $($_.Advice)"})
         if($now.Token -ne $Result.Token){$reasons+=Get-MpvText '文件或修复记录已变化。' 'Files or repair history changed.'}
@@ -121,7 +124,7 @@ function Invoke-MpvRepair([string]$Player,$Result,[string]$AssetDirectory,[switc
             try{Set-MpvFile "$Player\$($item.Key)" "$work\$($item.Key)" $item.After $item.Before}
             catch{$preserve=$true}
         }
-        if($preserve){throw (Get-MpvText '自动回退未完成，请保留 app 下的 backup 目录。' 'Rollback incomplete. Keep the backup folder in app.')}
+        if($preserve){throw (Get-MpvText '自动恢复未完成，请保留 app 下的 backup 目录。' 'Recovery incomplete. Keep the backup folder in app.')}
         throw $failure
     }finally{
         # A successful repair retains only the old bytes and the undo journal.

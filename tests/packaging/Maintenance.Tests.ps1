@@ -4,8 +4,8 @@
 . "$repo\packaging\PackageResources.ps1"
 Describe 'Maintenance plan' {
  BeforeEach {
-  $state=[pscustomobject]@{Version='0.3.3';Product='Standard';Edition='Full';Components=@('Core');Variant='win11';Channel='dev'}
-  $index=[pscustomobject]@{Format=1;Player='potplayer';Version='0.4.2';Minimum='0.3.2';Variant='win11';Channel='dev';Architecture='x64';PackageKind='Update';History=2;Targets=@(
+  $state=[pscustomobject]@{Version='0.3.4';Product='Standard';Edition='Full';Components=@('Core');Variant='win11';Channel='dev'}
+  $index=[pscustomobject]@{Format=1;Player='potplayer';Version='0.4.2';Minimum='0.3.4';Variant='win11';Channel='dev';Architecture='x64';PackageKind='Update';History=2;Targets=@(
    [pscustomobject]@{Product='Standard';Edition='Full'},[pscustomobject]@{Product='Studio';Edition='Full'})}
  }
  It 'takes a direct jump without any intermediate release' {
@@ -21,21 +21,57 @@ Describe 'Maintenance plan' {
   $p.Product|Should Be Studio
   ($p.Components -join ',')|Should Be Core
  }
- It 'keeps a tracking-only v0.3.3 Win10 installation on the only published compatibility SKU' {
-  $state.Variant=$index.Variant='win10'
-  $index.Targets=@($index.Targets[1])
-  $p=Get-MaintenanceTarget $index $state potplayer
-  $p.Product | Should Be Studio
-  ($p.Components -join ',') | Should Be Core
-  $state.Variant='win11'
+ It 'requires a supported source even if the index has a lower minimum' {
+  $state.Version='0.3.3'
+  $index.Minimum='0.3.2'
   {Get-MaintenanceTarget $index $state potplayer} | Should Throw
+  {Assert-ForwardVersion '0.4.0' $state} | Should Throw
+  $state.Version='0.4.0'
+  {Assert-ForwardVersion '0.3.4' $state} | Should Throw
+  (Get-InstallVersionPlan '0.3.4' $state).Status | Should Be Fail
+ }
+ It 'offers cleanup only for verified ordinary data' {
+  $dir="$TestDrive\preview"
+  [void][IO.Directory]::CreateDirectory($dir)
+  $owner='a'*64
+  [IO.File]::WriteAllText("$dir\pottrace-owner.json",(@{Owner=$owner}|ConvertTo-Json))
+  (Get-SetupCleanupPreview $dir $owner).KeepData | Should Be $true
+  (Get-SetupCleanupPreview $dir $owner -Requested).KeepData | Should Be $false
+  (Get-SetupCleanupPreview $dir 'another' -Requested).Allowed | Should Be $false
+  [IO.File]::WriteAllText("$dir\privacy.json",'{}')
+  (Get-SetupCleanupPreview $dir $owner).CanDelete | Should Be $false
+  (Get-SetupCleanupPreview $dir $owner -Requested).KeepData | Should Be $true
+  (Get-SetupCleanupPreview $dir $owner -Requested).Allowed | Should Be $false
+ }
+ It 'binds cleanup to the reviewed registration, directory, owner and file list' {
+  $dir="$TestDrive\review"
+  [void][IO.Directory]::CreateDirectory($dir)
+  [IO.File]::WriteAllText("$dir\pottrace-owner.json",'{"Owner":"sample"}')
+  [IO.File]::WriteAllText("$dir\capture-policy.json",'{}')
+  $approval=(Get-SetupCleanupPreview $dir sample -Registration 'record').Cleanup
+  [IO.File]::WriteAllText("$dir\pottrace.db",'new')
+  {Assert-SetupCleanup $dir sample -Registration 'record' -Approval $approval}|Should Throw
+  [IO.File]::Delete("$dir\pottrace.db")
+  {Assert-SetupCleanup $dir sample -Registration 'changed' -Approval $approval}|Should Throw
+  [IO.File]::WriteAllText("$dir\pottrace-owner.json",'{"Owner":"other"}')
+  {Assert-SetupCleanup $dir other -Registration 'record' -Approval $approval}|Should Throw
+  [IO.File]::WriteAllText("$dir\pottrace-owner.json",'{"Owner":"sample"}')
+  [IO.File]::Delete("$dir\capture-policy.json")
+  {Assert-SetupCleanup $dir sample -Registration 'record' -Approval $approval}|Should Throw
+  Assert-SetupCleanup $dir sample -Registration 'record' -Approval $approval -Restored
+  $alternate="$TestDrive\alternate"
+  [void][IO.Directory]::CreateDirectory($alternate)
+  [IO.File]::WriteAllText("$alternate\pottrace-owner.json",'{"Owner":"sample"}')
+  {Assert-SetupCleanup $alternate sample -Registration 'record' -Approval $approval -Restored}|Should Throw
+  [IO.File]::WriteAllText("$dir\settings.json",'{}')
+  {Assert-SetupCleanup $dir sample -Registration 'record' -Approval $approval -Restored}|Should Throw
  }
  It 'rejects unsupported source versions, variant switches and downgrades' {
   foreach($v in '0.3.2-rc.1','0.4.2','1.0.0','junk'){
    $state.Version=$v
    {Get-MaintenanceTarget $index $state potplayer}|Should Throw
   }
-  $state.Version='0.3.2'
+  $state.Version='0.3.4'
   (Get-MaintenanceTarget $index $state potplayer).Version|Should Be '0.4.2'
   {Get-MaintenanceTarget $index $state mpv}|Should Throw
   $index.Variant='win10'
@@ -44,7 +80,7 @@ Describe 'Maintenance plan' {
  It 'upgrades only a same-version Standard install and preserves the runtime' {
   $index.PackageKind='Upgrade'
   {Get-MaintenanceTarget $index $state potplayer}|Should Throw
-  $index.Version='0.3.3'
+  $index.Version=$state.Version='0.4.0'
   $p=Get-MaintenanceTarget $index $state potplayer -Components Body
   ($p.Components -join ',')|Should Be 'Core,Beauty,Face,Body'
   $p.Product|Should Be 'Studio'
@@ -57,7 +93,7 @@ Describe 'Maintenance plan' {
   $state.Components=@('Core','Face')
   {Get-MaintenanceTarget $index $state potplayer}|Should Throw
  }
- It 'detects changed executable bytes in the previous activation before rollback' {
+ It 'detects changed executable bytes in the previous activation before retirement' {
   $app="$TestDrive\old"
   [void][IO.Directory]::CreateDirectory($app)
   [IO.File]::WriteAllText("$app\PotTrace.exe",'app')

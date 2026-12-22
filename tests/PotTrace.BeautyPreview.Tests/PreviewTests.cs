@@ -4,6 +4,60 @@ using PotTrace.BeautyPreview;
 
 public class PreviewTests
 {
+    [Fact]
+    public void RecoveryDoesNotExtendItsDeadlineOrKeepRetryingAfterCancel()
+    {
+        var retry = new PreviewRecovery();
+        retry.Wait(100);
+        Assert.False(retry.Due(125));
+        Assert.True(retry.Due(150));
+        retry.Wait(550);
+        Assert.False(retry.ShowProgress(599));
+        Assert.True(retry.ShowProgress(600));
+        Assert.False(retry.Due(620));
+        Assert.True(retry.Due(650));
+        retry.Wait(1599);
+        Assert.False(retry.Expired(1599));
+        Assert.True(retry.Expired(1600));
+        retry.Clear();
+        Assert.False(retry.Active);
+        Assert.False(retry.ShowProgress(2600));
+        retry.Wait(2700);
+        Assert.False(retry.Expired(2700));
+    }
+
+    [Theory]
+    [InlineData(7, 7, 11, true)]
+    [InlineData(-7, 7, 11, true)]
+    [InlineData(7, 0, 11, false)]
+    [InlineData(0, 7, 11, false)]
+    [InlineData(int.MinValue, 7, 11, false)]
+    [InlineData(8, 7, 11, false)]
+    [InlineData(7, 7, 12, false)]
+    public void ResumeRequiresTheSameMovieWindowAndUninterruptedPermission(int active, int bound, int handle, bool valid)
+    {
+        Assert.Equal(valid, new PreviewTarget(7,11).Matches(active,bound,handle));
+    }
+
+    [Fact]
+    public void RetryReplaysLatestLookButManualOffCancelsIt()
+    {
+        var queue = new PreviewQueue();
+        var look = new Look(20,8,0,true);
+        queue.Set(look);
+        Assert.True(queue.Take(0,out _));
+        Assert.True(queue.Take(50,out var same,retry:true));
+        Assert.Equal(look,same);
+        queue.Set(look with { Smooth=45 });
+        queue.Set(look with { Smooth=60 });
+        Assert.True(queue.Take(100,out var latest,retry:true));
+        Assert.Equal(60,latest!.Value.Smooth);
+        queue.Set(null);
+        Assert.True(queue.Take(150,out var off,force:true));
+        Assert.Null(off);
+        Assert.False(queue.Take(200,out _,retry:true));
+    }
+
     [Theory]
     [InlineData(false, true, "F5", "Direct3D 11")]
     [InlineData(false, false, "F5", "EVR")]
@@ -73,6 +127,19 @@ public class PreviewTests
         thread.Start();
         try { Assert.Equal(api, Observe()); }
         finally { stop.Cancel(); thread.Join(); }
+    }
+
+    [Fact]
+    public void BusyFaceChannelIsNeverReusedOrReportedAsAFileOnDisk()
+    {
+        using var player = System.Diagnostics.Process.GetCurrentProcess();
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face5.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        using var old = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(name, 256);
+        using var state = old.CreateViewAccessor();
+        state.Write(0, 12345);
+        var error = Assert.Throws<IOException>(() => new FacePreview(player, 1, "", basic: true));
+        Assert.Equal(PotTrace.Localization.UiLanguage.T("另一个面部预览仍在退出"), error.Message);
+        Assert.Equal(12345, state.ReadInt32(0));
     }
 
     [Fact]

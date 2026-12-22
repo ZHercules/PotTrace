@@ -126,6 +126,10 @@
   </Border>
   <UniformGrid Columns="2" Margin="-3,14,-3,0"><Button x:Name="Original" Content="{loc:Tr '按住看原画'}"/><Button x:Name="Statistics" Content="{loc:Tr '播放统计'}"/></UniformGrid>
   <TextBlock x:Name="Feedback" Text="{loc:Tr '已连接播放器 · 效果关闭'}" Margin="0,16,0,0" TextWrapping="Wrap" Foreground="#A9ADB4" FontSize="12"/>
+  <Expander x:Name="RetryInfo" Header="{loc:Tr '查看诊断'}" Visibility="Collapsed" Foreground="#90DFE9"
+            HorizontalContentAlignment="Stretch" Margin="0,6,0,0">
+   <TextBlock x:Name="RetryReason" TextWrapping="Wrap" Foreground="#C4CBD1" FontSize="12" Margin="0,5,0,0"/>
+  </Expander>
   <TextBlock TextWrapping="Wrap" Text="{loc:Tr '拖动时实时预览，松手保留最终值。'}" Margin="0,5,0,0" Foreground="#E4BE86" FontSize="12"/>
   <TextBlock x:Name="KeyHint" Margin="0,6,0,0" Foreground="#8CBCD5" FontSize="12" TextWrapping="Wrap"/>
   <Expander x:Name="ShortcutEditor" Header="{loc:Tr 'Studio 快捷键'}" Foreground="#90DFE9"

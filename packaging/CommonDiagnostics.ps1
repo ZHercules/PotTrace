@@ -30,7 +30,7 @@ function Get-InstallVersionPlan([string]$PackageVersion,$State){
   $message=(Get-SetupText '首次安装 PotTrace v{0}' $PackageVersion)
  }elseif(!$installed){
   $action='Unknown'
-  $status='Warn'
+  $status='Fail'
   $message=(Get-SetupText '已安装版本无法识别，安装包为 v{0}。' $PackageVersion)
   $advice=(Get-SetupText '请核对原安装登记并备份统计数据。')
  }else{
@@ -38,17 +38,26 @@ function Get-InstallVersionPlan([string]$PackageVersion,$State){
   if($order -gt 0){
    $action='Upgrade'
    $message=(Get-SetupText '升级 PotTrace　v{0} → v{1}' $installed $PackageVersion)
+   if([PotTrace.Versioning.ReleaseVersion]::Compare($PackageVersion,'0.4.0') -ge 0 -and
+      [PotTrace.Versioning.ReleaseVersion]::Compare($installed,'0.3.4') -lt 0){
+    $status='Fail'
+    $advice=Get-SetupText '请先升级到 v0.3.4。'
+   }
   }elseif($order -lt 0){
    $action='Downgrade'
-   $status='Warn'
+   $status='Fail'
    $message=(Get-SetupText '降级 PotTrace　v{0} → v{1}' $installed $PackageVersion)
-   $advice=(Get-SetupText '旧版本可能无法读取新版数据，请先备份。')
+   $advice=(Get-SetupText '不支持降级。请使用当前版本修复或更新到更高版本。')
   }else{
    $action='Same'
    $message=(Get-SetupText '同版本 v{0}，可修复或调整组件。' $installed)
   }
  }
  [pscustomobject]@{Action=$action;InstalledVersion=$installed;Message=$message;Status=$status;Advice=$advice}
+}
+function Assert-ForwardVersion([string]$PackageVersion,$State){
+ $plan=Get-InstallVersionPlan $PackageVersion $State
+ if($plan.Status -eq 'Fail'){throw "[PotTraceVersion] $($plan.Message) $($plan.Advice)"}
 }
 function Export-CompatibilityReport($Result,[string]$Path){
  $path=[IO.Path]::GetFullPath($Path)

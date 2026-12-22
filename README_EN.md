@@ -8,7 +8,7 @@ PotTrace tracks local video playback in **PotPlayer and mpv on Windows 11 x64**.
 
 > **v0.3.4 is an optional update. If your current installation works well, you can keep using it without reinstalling.**
 
-> **Privacy branch**　The links below point to the public v0.3.4 preview. If you enabled history protection in a build from this branch, back up your vault and use only installers and maintenance packages that support `PTC1`. The public v0.3.4 build cannot read this format.
+> **v0.4.0 is in development on this branch.** Download links below still refer to the published v0.3.4 release. Update from v0.3.4 with the matching Update or full installer. Your history and settings are preserved. History protection is optional. You cannot return to the previous version after an update succeeds.
 
 This release accepts more player versions and brings both installers the same checks, change preview, repair tools and uninstall confirmation. [Update and Upgrade](#updating-an-existing-installation) reuse matching runtime and model files.
 
@@ -23,7 +23,7 @@ All packages include English and Simplified Chinese interfaces.
 | English launcher | Chinese launcher | Purpose |
 | --- | --- | --- |
 | `Install.cmd` | `快速安装.cmd` | Install or upgrade |
-| `Manage.cmd` | `组件管理.cmd` | Change, repair or roll back components |
+| `Manage.cmd` | `组件管理.cmd` | Change or repair components |
 | `Check.cmd` | `兼容性检测.cmd` | Run read-only compatibility checks |
 | `Uninstall.cmd` | `快速卸载.cmd` | Remove PotTrace and keep history |
 
@@ -52,7 +52,7 @@ You need an existing copy of the matching player. Download the corresponding `.z
 
 1. Back up your database. Exit the player, tray app and effects panel. For an older installation, download the matching ZIP above and verify its checksum. Use a complete installer for first use, switching Lite / Full or repairing an unrecognized installation.
 2. Extract and run **Update.cmd** or **Upgrade.cmd**. Select the installed player. For mpv, select the portable copy containing `Data`. To update and add Studio, run Update first and then Upgrade.
-3. Review the changes before applying. Setup reuses files with matching hashes and asks before downloading missing resources. For offline use, place the resource ZIPs listed in the preview alongside the extracted maintenance folder. Rollback restores the previous program and keeps current history.
+3. Review the changes before applying. Setup reuses files with matching hashes and asks before downloading missing resources. For offline use, place the resource ZIPs listed in the preview alongside the extracted maintenance folder. Updates to v0.4.0 are permanent.
 
 ## Compatibility
 
@@ -128,7 +128,7 @@ Back up the database from the File menu. Exit the player, tray app and panel bef
 | Has `app/mpv-managed.json`, including copies created by the refreshed v0.3.2 installer | Run **Manage.cmd** in the target package, select the portable copy’s `mpv.exe`, review the version and components, then apply. This preserves Data and the private channel ID. |
 | Older copy without the marker | Install from the original mpv into a new directory and restore the backup. Keep the old copy until you verify the new one. Never create a marker manually or copy `mpv.id`. |
 
-Check for updates manually from the history window or manager. Rollback restores the previous program and components while preserving the current database. **Uninstall.cmd** keeps history by default and requires extra confirmation to delete data. [Maintenance guide](docs/mpv.md#components-and-maintenance) · [Playback validation in Chinese](docs/mpv-parity-validation.md)
+Check for updates manually from the history window or manager. Update to v0.4.0 before adding Studio. **Uninstall.cmd** keeps history by default and requires extra confirmation to delete data. [Maintenance guide](docs/mpv.md#components-and-maintenance) · [Playback validation in Chinese](docs/mpv-parity-validation.md)
 
 ## Studio
 
@@ -180,7 +180,7 @@ Both charts start in **Compact** mode. When empty space reaches 30%, the chart t
 
 Merging combines opens and time played. Heat is combined automatically only for verified sources with identical SHA-256 hashes. Use **Verify selected → Save verification**. If an offline source has the same timeline, select **All sources → Combine all sources by movie position**. This updates the chart and most-watched ranges for the current view. Different edits may show different scenes at the same position.
 
-### Data, upgrades and rollback
+### Data and upgrades
 
 PotPlayer uses `%LocalAppData%\PotTrace` by default. Each portable mpv copy uses its own `Data` folder. History lives in `pottrace.db` and preferences in `settings.json`. Filter by title and opening date or exclude folders under Settings.
 
@@ -188,9 +188,9 @@ PotPlayer uses `%LocalAppData%\PotTrace` by default. Each portable mpv copy uses
 - **File → Back up database** makes a backup. Restoring pauses tracking and retains a `pottrace.db.before-restore-<id>` copy.
 - Date filters select whole sessions. The detailed source filter also affects export and deletion for a selected movie. Check the source and session counts before deleting. A deleted active session stays deleted for the rest of that open.
 
-**PotPlayer upgrades** — Back up the database before upgrading. Exit both programs and install the new package over the same player. The installer compares versions offline. The UI asks before a downgrade. The command line warns and continues. **Components** opens the original package folder. Run **Manage.cmd** and reapply the selection to repair files. Uncheck Basic beauty to return to Standard.
+**PotPlayer upgrades** — Back up the database before upgrading. Exit both programs and install the new package over the same player. The installer compares versions offline. Both the UI and the command line block downgrades. **Components** opens the original package folder. Run **Manage.cmd** and reapply the selection to repair files. Uncheck Basic beauty to return to Standard.
 
-**Roll back** restores the previous application, graphics components and shortcuts while preserving current data. Previous versions and models use disk space until uninstall. Use a current uninstaller for Studio. Versions 0.2.0 and 0.2.1 share a database format. Opening a v0.1.0 database creates `pottrace.db.before-v2-<id>` before migration. To go back across a schema change, save the full current data folder and pair the old program with its pre-upgrade database.
+**After updating** use the current package to repair files or install a newer release. Keep your backups. Restoring a database or undoing a repair does not switch program versions.
 
 Use **Check for updates** in the history window to check GitHub manually, confirm a download and verify the matching maintenance package. You can also import a ZIP offline with its matching `.zip.sha256` file. Startup and playback never trigger update checks. The check sends no history or local settings.
 
@@ -226,7 +226,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Con
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 python -m unittest discover -s tests/probes
 .\scripts\dotnet.ps1 test tests/PotTrace.BeautyPreview.Tests -c Release
-.\scripts\publish.ps1 -Product Standard -Version 0.3.4-local
+.\scripts\publish.ps1 -Product Standard -Version 0.4.0-local
 ```
 
 For Studio, prepare the [image processing dependencies](probes/BeautyProbe/README.md) and the [pinned ReShade SDK](https://github.com/crosire/reshade/tree/18deaa52de0c425a78b329e9cb3c497281cd00ec). Set `$include` to its include directory and `$setup` to the pinned ReShade Addon installer. Use a clean output directory.
@@ -234,9 +234,9 @@ For Studio, prepare the [image processing dependencies](probes/BeautyProbe/READM
 ```powershell
 python probes/BeautyProbe/models.py fetch --person
 python probes/BeautyProbe/models.py verify --person
-.\scripts\publish.ps1 -Product All -Edition Both -Version 0.3.4 -ReShadeInclude $include -OfflineSetup $setup
-./scripts/publish-mpv.ps1 -Product All -Edition Both -Version 0.3.4 -ReShadeInclude $include -OfflineSetup $setup
-python tests/packaging/verify_mpv_editions.py 0.3.4
+.\scripts\publish.ps1 -Product All -Edition Both -Version 0.4.0 -ReShadeInclude $include -OfflineSetup $setup
+./scripts/publish-mpv.ps1 -Product All -Edition Both -Version 0.4.0 -ReShadeInclude $include -OfflineSetup $setup
+python tests/packaging/verify_mpv_editions.py 0.4.0
 python scripts/check-package-paths.py --index
 ```
 

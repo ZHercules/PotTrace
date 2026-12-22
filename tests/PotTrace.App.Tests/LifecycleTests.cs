@@ -4,6 +4,15 @@ using PotTrace.Core;
 namespace PotTrace.App.Tests;
 public class LifecycleTests
 {
+    [Fact] public void ProcessCreationTimeDistinguishesPidReuseFromALiveOrUnknownPlayer()
+    {
+        using var current=System.Diagnostics.Process.GetCurrentProcess();
+        var owner=Assert.IsType<PlayerProcess>(PlayerLifetime.Identify(current));
+        Assert.False(PlayerLifetime.ConfirmedExit(owner));
+        Assert.True(PlayerLifetime.ConfirmedExit(owner with { StartedFileTime=owner.StartedFileTime-1 }));
+        Assert.False(PlayerLifetime.ConfirmedExit(default));
+    }
+
     [Fact] public void RecoveryUsesFifteenSecondsOfAwakeTimePerPlayer()
     {
         long awake=0;

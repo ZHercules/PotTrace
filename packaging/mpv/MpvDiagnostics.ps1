@@ -221,6 +221,10 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
             $state=Read-MpvState $Player
             $plan=Get-InstallVersionPlan $manifest.Version $state
             Add-Check PotTraceVersion Core $plan.Status $plan.Message $plan.Advice
+            $step='Build'
+            $advice=Get-MpvText '请使用与当前安装匹配的安装包。' 'Use a package matching the current installation.'
+            $null=Get-MpvMaintenanceSelection $Bundle $state
+            $step='Record'
             $identity=[IO.File]::ReadAllText("$app\mpv.id")
             $registration=Get-Content -LiteralPath $marker -Raw -Encoding UTF8|ConvertFrom-Json
             if($identity -cnotmatch '^[a-f0-9]{32}\z' -or $registration.Id -cne $identity -or
@@ -295,8 +299,15 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
                 }
             }
         }else{
-            $plan=Get-InstallVersionPlan $manifest.Version $null
+            if(!$SourceOnly -and [IO.File]::Exists("$Player\Data\pottrace-owner.json")){
+                $step='Record'
+                $advice=Get-MpvText '无法核实原副本，请保留数据并检查安装登记。' 'Check the retained copy and keep its data.'
+                $state=(Get-RetainedMpv $Player).State
+                Assert-HistoryCompatibility "$Player\Data" "$root\app"
+            }
+            $plan=Get-InstallVersionPlan $manifest.Version $state
             Add-Check PotTraceVersion Core $plan.Status $plan.Message $plan.Advice
+            Assert-ForwardVersion $manifest.Version $state
             if(!$SourceOnly -and (Test-Path -LiteralPath "$Player\PotTrace-mpv-$($manifest.Product)")){
                 Add-Check Destination Core Warn (Get-MpvText '默认目标已存在。' 'Default destination already exists.') (Get-MpvText '选择空目录或检测便携副本。' 'Use a new destination or check the portable copy.')
             }
@@ -362,7 +373,7 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
     $failed=@($checks|Where-Object Status -eq 'Fail')
     $signature=($fixes.Keys|Sort-Object|ForEach-Object {"$_=$($fixes[$_])"}) -join '|'
     [pscustomobject]@{
-        InstalledVersion=$plan.InstalledVersion;VersionAction=$plan.Action;Package=$pkg;Version=$version
+        InstalledVersion=$plan.InstalledVersion;VersionAction=$plan.Action;Package=$pkg;Version=$version;TargetVersion=$Bundle.Manifest.Version
         Backend=$mode;Checks=$checks.ToArray();CoreReady=(!@($failed|Where-Object Scope -eq 'Core').Count)
         StudioInstallable=($studio -and !$failed.Count)
         StudioReady=($studio -and !$failed.Count -and !($checks|Where-Object {$_.Id -in 'Output','Renderer' -and $_.Status -eq 'Warn'}));CanFix=$canFix;CanUndo=$canUndo

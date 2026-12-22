@@ -14,7 +14,7 @@ Describe 'Windows PowerShell entry points' {
         {& $verifier -SourceDirectory $source -ManifestPath $manifest} | Should Throw
     }
     It 'parses installer and publishing scripts without encoding errors' {
-        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','packaging\Components.ps1','packaging\Environment.ps1','packaging\Compatibility.ps1','packaging\RendererRepair.ps1','packaging\Manager.ps1','packaging\QuickSetup.ps1','packaging\Rollback.ps1','scripts\publish.ps1','packaging\PackageResources.ps1','packaging\mpv\Install.ps1','packaging\mpv\Manage.ps1','packaging\mpv\MpvMaintenance.ps1','scripts\publish-mpv.ps1')) {
+        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','packaging\Components.ps1','packaging\Environment.ps1','packaging\Compatibility.ps1','packaging\RendererRepair.ps1','packaging\Manager.ps1','packaging\QuickSetup.ps1','scripts\publish.ps1','packaging\PackageResources.ps1','packaging\mpv\Install.ps1','packaging\mpv\Manage.ps1','packaging\mpv\MpvMaintenance.ps1','scripts\publish-mpv.ps1')) {
             $tokens=$null;$parseErrors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repo $relative),[ref]$tokens,[ref]$parseErrors)
             @($parseErrors).Count | Should Be 0
@@ -45,6 +45,19 @@ Describe 'PotTrace package version check' {
         (Get-InstallVersionPlan '0.3.1' @{Version='0.3.1';Product='Studio'}).Action | Should Be 'Same'
         (Get-InstallVersionPlan '0.3.2-compat.2' @{Version='0.3.2-compat.10'}).Action | Should Be 'Downgrade'
         (Get-InstallVersionPlan '0.3.2-rc.1' @{Version='0.3.2'}).Action | Should Be 'Downgrade'
+    }
+    It 'keeps channel and variant for repairs but allows same-version changes to components and edition' {
+        $state=@{Collector=$true;Version='0.4.0';Product='Standard';Edition='Lite';Components=@('Core');Variant='win11';Channel='dev'}
+        $manifest=@{CaptureBackend='DirectShow';Version='0.4.0';Product='Studio';Edition='Full';Variant='win11';Channel='dev'}
+        Assert-PotUpdate $manifest $state @('Core','Beauty')
+        $manifest.Channel='stable'
+        {Assert-PotUpdate $manifest $state @('Core','Beauty')} | Should Throw
+        $manifest.Channel='dev'
+        $manifest.Variant='win10'
+        {Assert-PotUpdate $manifest $state @('Core')} | Should Throw
+        $manifest.Variant='win11'
+        $state.Version='0.3.4'
+        {Assert-PotUpdate $manifest $state @('Core','Beauty')} | Should Throw
     }
     It 'keeps malformed registration data out of diagnostics' {
         $plan=Get-InstallVersionPlan '0.3.1' @{Version='C:\private\secret'}
@@ -157,8 +170,9 @@ Describe 'PotTrace owned installation' {
         & $installer @options
         $manifest.Version='0.3.9'
         $manifest | ConvertTo-Json -Depth 4 | Set-Content $path
-        $result=& $installer @options 3>&1
-        ($result -join ' ') | Should Match '降级.*0\.3\.10.*0\.3\.9'
+        {& $installer @options} | Should Throw
+        $state=Get-Content "$player\Extension\Playback\Statistics\pottrace-install.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+        $state.Version | Should Be '0.3.10'
     }
     It 'rejects an unknown product instead of silently installing it' {
         $path=Join-Path $package 'manifest.json'
@@ -256,6 +270,22 @@ Describe 'PotTrace owned installation' {
         try { & (Join-Path $repo 'packaging\Install.ps1') -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data } catch { $failure=$_.Exception.Message }
         $failure | Should Match '校验失败'
         Test-Path (Join-Path $player 'Extension\Playback\Statistics\PotTrace.Bridge.dll') | Should Be $false
+    }
+    It 'checks the reviewed registration and data again in the PotPlayer uninstall worker' {
+        . "$repo\packaging\Components.ps1"
+        $data=Join-Path $caseRoot 'Reviewed'
+        & "$repo\packaging\Install.ps1" -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data
+        $record="$player\Extension\Playback\Statistics\pottrace-install.json"
+        $state=[IO.File]::ReadAllText($record)|ConvertFrom-Json
+        $approval=(Get-SetupCleanupPreview $data (Get-PotCleanupOwner $player $state) -Registration (Get-FileHash -LiteralPath $record).Hash).Cleanup
+        $approval | Should Not BeNullOrEmpty
+        [IO.File]::WriteAllText("$data\pottrace.db",'added later')
+        {& "$repo\packaging\Uninstall.ps1" -PotPlayerPath $player -RemoveHistory -CleanupApproval $approval}|Should Throw 'Review again'
+        [IO.File]::ReadAllText("$data\pottrace.db") | Should Be 'added later'
+        [IO.File]::Delete("$data\pottrace.db")
+        [IO.File]::AppendAllText($record,' ')
+        {& "$repo\packaging\Uninstall.ps1" -PotPlayerPath $player -RemoveHistory -CleanupApproval $approval}|Should Throw 'Review again'
+        Test-Path -LiteralPath $record | Should Be $true
     }
     It 'refuses cleanup when data predates this installation' {
         & "$repo\packaging\Install.ps1" -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data

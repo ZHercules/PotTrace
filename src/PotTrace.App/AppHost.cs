@@ -29,6 +29,7 @@ public partial class App
     private FileStream? directoryLease;
     private readonly SemaphoreSlim ingestionGate=new(1,1);
     private readonly ReconnectionWindow reconnect=new();
+    private long nextPlayerCheck;
     private bool migrating;
     public PrivacyService? Privacy {get;private set;}
     private readonly SemaphoreSlim settingsGate=new(1,1);
@@ -160,6 +161,7 @@ public partial class App
                 Database=await Database.CreateAsync(Path.Combine(dataDirectory,"pottrace.db"));
                 Writer=new(Database,new SessionTracker(Settings.Mode));Writer.SetNextCaptureMode(Settings.Mode);
                 if(Settings.RecordingPaused||!Settings.Enabled)await Writer.SetCaptureEnabledAsync(false,default);
+                else if(Writer.AwaitingPlayers)await CheckRestoredPlayersAsync();
             }
             server=new(instance.PipeName,lifetime,async (item,ct)=>
             {
@@ -191,7 +193,7 @@ public partial class App
                     var ignored=await Writer.ApplyAsync(item with {SourcePath=null,MediaEpoch=null,Kind=PlaybackEventKind.InstanceStarted,State=PlaybackState.Unknown},ct);
                     return ignored.CommittedSequence;
                 }
-                item=sources.Resolve(item);var result=await Writer.ApplyAsync(item,ct);
+                item=sources.Resolve(item);var result=await Writer.ApplyAsync(item,ct,server?.OwnerOf(item.InstanceId));
                 if (Writer.SpacePaused)
                 {
                     Latest=null;
@@ -240,6 +242,12 @@ public partial class App
         reconnect.Forget(id);
     }
 
+    private async Task CheckRestoredPlayersAsync()
+    {
+        nextPlayerCheck=Environment.TickCount64+15_000;
+        await Writer.RecoverExitedAsync(PlayerLifetime.ConfirmedExit,default);
+    }
+
     private async Task CheckLifetimeAsync()
     {
         if(stopping || migrating || !await ingestionGate.WaitAsync(0))return;
@@ -247,6 +255,8 @@ public partial class App
         try
         {
             foreach(var id in reconnect.Expired())await EndCaptureAsync(id,default);
+            if(Privacy==null && Writer.AwaitingPlayers && Environment.TickCount64>=nextPlayerCheck)
+                await CheckRestoredPlayersAsync();
             exit=!reconnect.Pending && lifetime.ShouldExit;
         }
         catch(Exception e){Log(e);return;}

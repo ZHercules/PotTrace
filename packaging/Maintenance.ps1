@@ -5,11 +5,6 @@ function Get-MaintenanceTarget($Index,$State,[string]$Player,[string[]]$Componen
  }
  $product=if($State.PackageProduct){$State.PackageProduct}else{$State.Product}
  $variant=if($State.Variant){$State.Variant}else{'win11'}
- # v0.3.3 recorded only the active features. Its sole Win10 package was Studio Full.
- if(!$State.PackageProduct -and $Player -ceq 'potplayer' -and $variant -ceq 'win10' -and
-    $State.Version -ceq '0.3.3' -and $State.Edition -ceq 'Full'){
-  $product='Studio'
- }
  $channel=if($State.Channel){$State.Channel}else{'dev'}
  if($Index.Format -ne 1 -or $Index.History -ne 2 -or $Index.Player -cne $Player -or
     $Player -cnotin 'potplayer','mpv' -or $Index.Architecture -cne 'x64' -or
@@ -19,7 +14,7 @@ function Get-MaintenanceTarget($Index,$State,[string]$Player,[string[]]$Componen
   throw '[Build] Incompatible player, variant, channel or history format.'
  }
  $order=Get-InstallVersionPlan $Index.Version $State
- if($order.Action -notin 'Same','Upgrade' -or
+ if($order.Status -eq 'Fail' -or $order.Action -notin 'Same','Upgrade' -or
     ![PotTrace.Versioning.ReleaseVersion]::IsValid($Index.Minimum) -or
     [PotTrace.Versioning.ReleaseVersion]::Compare($State.Version,$Index.Minimum) -lt 0){
   throw '[Version] Unsupported source. Check the minimum version or use a compatible full installer.'
@@ -76,15 +71,30 @@ function Read-SetupReceipt([string]$Data){
  $file="$Data\pottrace-owner.json"
  Assert-NoRedirect $file
  if(![IO.File]::Exists($file)){return}
- try{([IO.File]::ReadAllText($file)|ConvertFrom-Json -ErrorAction Stop).Owner}catch{return}
+ try{
+  $receipt=[IO.File]::ReadAllText($file)|ConvertFrom-Json -ErrorAction Stop
+  if(!$receipt.PSObject.Properties['ReconnectId'] -and $receipt.Owner -is [string]){return $receipt.Owner}
+ }catch{return}
 }
-function Assert-SetupCleanup([string]$Data,[string]$Owner){
+function Assert-SetupCleanup([string]$Data,[string]$Owner,[string]$Registration,$Approval,[switch]$Restored,[switch]$PassThru){
+ $Data=[IO.Path]::GetFullPath($Data).TrimEnd('\')
  Assert-HistoryCompatibility $Data $null
  if(!$Owner -or (Read-SetupReceipt $Data) -cne $Owner){
   throw '[Data] Cannot verify exclusive ownership. Uninstall and keep data instead.'
  }
  # Refuse before touching the activation even if a reader permits shared reads but not renames.
- foreach($file in @(Get-SetupDataFiles $Data)+@("$Data\pottrace-owner.json")){
+ $files=@(Get-SetupDataFiles $Data)
+ if($null -ne $Approval){
+  # Environment restoration may remove settings it originally created. Never add a file.
+  $expected=@($Approval.Files|Where-Object {
+   !$Restored -or $_ -notin "$Data\settings.json","$Data\capture-policy.json" -or $_ -in $files
+  })
+  if(!$Registration -or $Registration -cne $Approval.Registration -or $Owner -cne $Approval.Owner -or
+     $Data -cne $Approval.Data -or ($files -join '|') -cne ($expected -join '|')){
+   throw '[Data] Installation or files changed. Review again.'
+  }
+ }
+ foreach($file in $files+@("$Data\pottrace-owner.json")){
   $probe=[IO.File]::Open($file,'Open','Read','None')
   $probe.Dispose()
  }
@@ -95,6 +105,14 @@ function Assert-SetupCleanup([string]$Data,[string]$Owner){
    throw '[Data] Check protected settings before requesting cleanup.'
   }
  }
+ if($PassThru){[pscustomobject]@{Data=$Data;Owner=$Owner;Registration=$Registration;Files=$files}}
+}
+function Get-SetupCleanupPreview([string]$Data,[string]$Owner,[switch]$Requested,[string]$Registration){
+ try{
+  $cleanup=Assert-SetupCleanup $Data $Owner -Registration $Registration -PassThru
+  $canDelete=$true
+ }catch{$canDelete=$false;$cleanup=$null}
+ [pscustomobject]@{CanDelete=$canDelete;Allowed=(!$Requested -or $canDelete);KeepData=(!$Requested -or !$canDelete);Cleanup=$cleanup}
 }
 function Get-ResourceComponent([string]$Name){
  if($Name -eq 'ReShade64.dll'){return 'Beauty'}
@@ -206,7 +224,7 @@ function Write-SetupChangeFile([string]$Path,$Value){
  $stream=[IO.File]::Open($Path,'CreateNew','Write','None')
  try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
 }
-function Start-SetupChange([string]$Player,[string]$Backend,[ValidateSet('Apply','Rollback','Uninstall')][string]$Action,[string]$Reference){
+function Start-SetupChange([string]$Player,[string]$Backend,[ValidateSet('Apply','Uninstall')][string]$Action,[string]$Reference){
  if($Reference -cnotmatch '^[a-f0-9]{32}\z'){throw '[Recovery] Invalid operation reference'}
  Assert-SetupIdle $Player $Backend
  $path=Get-SetupChangePath $Player $Backend

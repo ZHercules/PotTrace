@@ -1,6 +1,10 @@
 using PotTrace.Contracts;
 using System.Text.Json;
 namespace PotTrace.Core;
+// Saved only alongside an active public tracker checkpoint. A reused PID
+// must never make a dead player appear to own a new session.
+public readonly record struct PlayerProcess(int Id,long StartedFileTime);
+
 public sealed class SessionTracker
 {
     private CaptureMode mode;
@@ -11,11 +15,12 @@ public sealed class SessionTracker
     public SessionTracker(CaptureMode mode=CaptureMode.Simple,TimeZoneInfo? timeZone=null)
     { this.mode=mode;zone=timeZone??TimeZoneInfo.Local; }
 
-    public EngineUpdate Apply(PlaybackEvent e)
+    public EngineUpdate Apply(PlaybackEvent e)=>Apply(e,afterReconnect:false);
+    public EngineUpdate Apply(PlaybackEvent e,bool afterReconnect)
     {
         long lastSequence=sequences.GetValueOrDefault(e.InstanceId);
         if (lastSequence>=e.Sequence) return EngineUpdate.Empty;
-        if(lastSequence>0 && e.Sequence!=lastSequence+1)e=e with {Quality=ObservationQuality.Gap};
+        if(!afterReconnect && lastSequence>0 && e.Sequence!=lastSequence+1)e=e with {Quality=ObservationQuality.Gap};
         sequences[e.InstanceId]=e.Sequence;
         if(!enabled) return EngineUpdate.Empty;
         var changed=new List<ActiveSession>();
@@ -48,10 +53,12 @@ public sealed class SessionTracker
             // Both backends send regular samples even when paused. Treat a
             // missing heartbeat as an interruption even if Windows never
             // delivered a suspend notification. Wall time alone is not a gap.
-            bool gap=interrupted || restarting || dt>30_000 || e.MonotonicMs<previous.MonotonicMs;
+            // A confirmed reconnect excludes only the preceding interval.
+            // Preserve the actual quality of the new sample for the next pair.
+            bool gap=afterReconnect || interrupted || restarting || dt>30_000 || e.MonotonicMs<previous.MonotonicMs;
             if(gap && !restarting)
             {
-                string reason=e.Kind==PlaybackEventKind.Suspended ? "Suspended" : interrupted ? "Gap" : "ObservationTimeout";
+                string reason=e.Kind==PlaybackEventKind.Suspended ? "Suspended" : interrupted || afterReconnect ? "Gap" : "ObservationTimeout";
                 current.Record=current.Record.Interrupted(reason,previous.ObservedAtUtc,interrupted ? null : e.ObservedAtUtc);
                 current.Segments.End(reason);
             }
@@ -135,6 +142,25 @@ public sealed class SessionTracker
         if(!active.Remove(instanceId,out var state))return EngineUpdate.Empty;
         Close(state,state.Last,"Disconnected");return Snapshot([state]);
     }
+    public void RememberProcess(Guid instanceId,PlayerProcess owner)
+    {
+        if(active.TryGetValue(instanceId,out var state))state.Owner??=owner;
+    }
+
+    public IEnumerable<Guid> IdentifiedInstances=>active.Where(pair=>pair.Value.Owner.HasValue).Select(pair=>pair.Key);
+    public EngineUpdate RecoverExited(IReadOnlySet<Guid> restored,Func<PlayerProcess,bool> confirmedExit)
+    {
+        var ended=new List<ActiveSession>();
+        foreach(var (id,state) in active.ToArray())
+        {
+            if(!restored.Contains(id) || state.Owner is not { Id:>0, StartedFileTime:>0 } owner || !confirmedExit(owner))continue;
+            state.Record=state.Record.Interrupted("Interrupted",state.Last.ObservedAtUtc);
+            Close(state,state.Last,"Interrupted");
+            active.Remove(id);
+            ended.Add(state);
+        }
+        return Snapshot(ended);
+    }
     public IReadOnlyList<Guid> ActiveInstances=>active.Keys.ToArray();
     public IReadOnlyList<SessionRecord> CurrentSessions=>active.Values.Select(x=>x.Record).ToArray();
     public void DiscardSessions(IReadOnlySet<Guid> sessionIds)
@@ -189,6 +215,8 @@ public sealed class SessionTracker
     public sealed record TrackerCheckpoint(bool Enabled,CaptureMode Mode,Dictionary<Guid,ActiveSession> Active,Dictionary<Guid,long> Sequences);
     public sealed class ActiveSession
     {
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public PlayerProcess? Owner {get;set;}
         public required SessionRecord Record {get;set;}
         public required PlaybackEvent Last {get;set;}
         public Dictionary<DateOnly,SessionDayRecord> Days {get;set;}=[];

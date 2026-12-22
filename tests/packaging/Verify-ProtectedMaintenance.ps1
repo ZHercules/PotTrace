@@ -40,9 +40,12 @@ function Install-Edition([string]$Bundle,[string]$Selection){
         & "$Bundle\Install.ps1" -PotPlayerPath $player -InstallRoot $root -DataRoot $data -Components $Selection -AssetDirectory $Assets | Out-Null
     }
 }
-function Restore-Edition([string]$Bundle){
-    if($mpv){& "$Bundle\Manage.ps1" -Action Rollback -MpvDirectory $player | Out-Null}
-    else{& "$Bundle\Rollback.ps1" -PotPlayerPath $player | Out-Null}
+function Assert-Protection {
+    if($mpv){$preview=& "$Standard\Manage.ps1" -MpvDirectory $player -Action Uninstall -Preview -DeleteData}
+    else{$preview=& "$Standard\QuickSetup.ps1" -PotPlayerPath $player -Action Uninstall -Preview}
+    if(!$preview.KeepData -or $preview.CanDelete -or ($mpv -and $preview.Allowed)){throw 'Unsafe cleanup preview'}
+    $state=Get-Content -LiteralPath $record -Raw -Encoding UTF8 | ConvertFrom-Json
+    if($state.Rollback -or $state.PreviousAppDigest -or (Test-Path -LiteralPath "$player\.pottrace-previous")){throw 'Rollback point remains'}
 }
 function Test-Repair([string]$Bundle,[string]$Selection){
     $plugin=if($mpv){"$player\portable_config\scripts\PotTrace.dll"}else{"$player\Extension\Playback\Statistics\PotTrace.Bridge.dll"}
@@ -83,14 +86,15 @@ try{
     [IO.File]::WriteAllText("$data\privacy.enabled",'PTC1')
     $digest=(Get-FileHash -LiteralPath "$data\vault\sentinel").Hash
     Assert-Selection $false
-    Assert-Refused {Restore-Edition $Standard}
+    Assert-Protection
     Install-Edition $Studio 'Beauty'
     Assert-Selection $true
-    Restore-Edition $Studio
+    Install-Edition $Standard 'Core'
     Assert-Selection $false
     Test-Repair $Standard 'Core'
     Install-Edition $Studio 'Beauty'
     Test-Repair $Studio 'Beauty'
+    Assert-Protection
     Assert-Refused {Remove-Edition $true}
     Remove-Edition $false
     if(Test-Path -LiteralPath $record){throw 'Uninstall did not remove registration'}

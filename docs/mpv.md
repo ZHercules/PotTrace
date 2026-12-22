@@ -1,10 +1,10 @@
 # PotTrace for mpv
 
-[English](#english) · [下载 v0.3.4 开发版 / Download v0.3.4](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.4)
+[English](#english) · PotTrace v0.4.0 · mpv x64
 
-**已完成安装的用户可选更新至 v0.3.4。** 当前版本运行正常时可继续使用。[Update 和 Upgrade 使用说明](https://github.com/ZHercules/PotTrace/blob/v0.3.4/docs/maintenance.md)
+**从 v0.3.4 更新**　先备份历史，退出播放器与统计窗口，再使用相同规格的 Update 或完整安装包。较早版本请先更新到 v0.3.4。
 
-如果此便携副本已开启私密库，请先备份并使用支持 `PTC1` 的隐私分支安装包和维护包。公开版 v0.3.4 不支持该格式。
+升级保留现有普通历史和设置，隐私保护由本人选择启用。v0.3.4 无法读取受保护的历史。
 
 实播基准为 Windows 11 x64 上的 mpv 0.42.0。需要带 C 插件支持的完整版。Studio 使用 D3D11、gpu-next 和 8 位 SDR 输出，建议一次只打开一个 Studio 视频窗口。此版本为开发预览，未验证 HDR、其他渲染器和长时间连续播放。
 
@@ -38,13 +38,13 @@ d3d11-output-csp=srgb
 
 ## 组件管理与版本维护
 
-v0.3.4 支持管理已有的便携副本。v0.3.2 更新包创建的受管副本可以用新版管理器升级。更早且没有归属标记的副本请先备份，再安装到新目录。
+v0.4.0 支持管理已有的 v0.3.4 受管副本。没有归属标记的副本请先备份，再安装到新目录。
 
 1. 双击 **Install.cmd** 或 **组件管理.cmd**，选择原版 `mpv.exe` 创建独立副本。选择已安装的副本可调整组件。Studio 包可仅安装统计，也可选基础美颜、精准面部、美体和人物同步。后两项各自依赖精准面部。仅选择基础美颜时无需 AI 模型。
-2. 手动选择 **检查更新** 才会联网。确认后下载并校验匹配的维护包，或从统计窗口导入离线包。已有受管副本可用 Update 保留原规格，v0.3.4 Standard 可用 Upgrade 增加 Studio。切换 Lite / Full 时请使用完整安装器。
-3. 先备份历史并退出副本、面板和托盘。在目标包中选择已安装副本，核对版本与勾选项后应用。降级需确认。更新会先在临时目录自检，再替换程序，保留独立标识和 Data。确认后仅保留上一次程序快照。**回退上一版** 切换程序及组件，统计库仍保持当前内容。旧程序可能无法读取新库。**撤销修复** 只撤销对应版本的文件修复。
+2. 手动选择 **检查更新** 才会联网。确认后下载并校验匹配的维护包，或从统计窗口导入离线包。已有受管副本可用 Update 保留原规格，v0.4.0 Standard 可用 Upgrade 增加 Studio。切换 Lite / Full 时请使用完整安装器。
+3. 退出副本、面板和托盘，在目标包中选择已安装副本，核对版本和组件。安装器先在临时目录自检，再替换程序，保留独立标识和 Data。切换失败时尝试恢复原安装。成功后无法切回上一个版本。**撤销修复** 只处理当前版本的文件修复。
 4. 可选的开始菜单快捷方式默认不创建。移动便携目录前先取消快捷方式，再在新位置启用，以免旧路径失效。
-5. **快速卸载.cmd** 可移除本副本的 PotTrace、修复及回退文件，保留便携播放器、个人配置和原版 mpv。默认保留 Data。高级清理仅在能核实数据归属时可用，并需另行确认。
+5. **快速卸载.cmd** 可移除本副本的 PotTrace，保留便携播放器、个人配置和原版 mpv。默认保留 Data。高级清理仅在核实数据归属并允许删除时可用，需另行确认。
 6. 保留历史卸载后，用新版组件管理器选中同一副本的 `mpv.exe`，选择 **重新接入并保留历史**。v0.3.4 卸载器核实旧版受管副本后会留下重连记录。仅有重连记录时无法清理旧数据。以前已卸载且没有记录的副本，请先备份，再新建独立副本并恢复备份。
 
 暂停或关闭统计时，插件停止读取影片路径和播放进度，统计引擎结束当前会话。恢复后从当前时刻重新计时。Studio 继续接收换片、暂停和重绘信号，仍可预览和精修。
@@ -77,9 +77,9 @@ Studio 仅在当前影片内保留用于人物同步的特征，只同步手动�
 
 ## English
 
-**v0.3.4 is optional for existing installations.** If your current setup works well, you can keep it. [Update and Upgrade guide](https://github.com/ZHercules/PotTrace/blob/v0.3.4/README_EN.md#updating-an-existing-installation)
+**Updating from v0.3.4**　Back up history and close the player and statistics window. Use Update or a full installer with the same edition and components. Earlier releases need to reach v0.3.4 first.
 
-If the portable copy uses a protected vault, back it up and use only privacy branch packages with `PTC1` support. The public v0.3.4 build cannot read this format.
+History protection is optional. Upgrading keeps ordinary history and settings. The public v0.3.4 build cannot read protected history.
 
 The installer provides **Configure environment** and **Restore environment** in **Manage.cmd**. The optional checkbox enables script loading, resumes detailed tracking and configures Studio output when Beauty is selected. The original player is untouched. A renderer mismatch leaves effects unavailable and shows the settings for `portable_config\mpv.conf` listed [above](#一键环境配置). Check launch overrides and restart. Exit the player, panel and tray before restoring the portable copy. Uninstall automatically restores managed settings. Keep `Data\pottrace-environment.json` until then.
 
@@ -108,13 +108,13 @@ Use statistics settings to change the shortcut for opening history. Under Studio
 
 ### Components and maintenance
 
-PotTrace v0.3.4 can update a managed copy created by the refreshed v0.3.2 installer. Back up older, unmarked installations and use a new folder.
+PotTrace v0.4.0 updates managed v0.3.4 copies. Back up unmarked installations and use a new folder.
 
 - Run **Install.cmd** or **Manage.cmd**. Select the original executable to create a portable copy, or select a managed copy to change components. Studio can install tracking alone, basic beauty without AI, or precision face with optional body and person matching.
 - **Check updates** runs on demand. Confirm before downloading the matching package, or import a verified offline ZIP from the history window. Use Update to keep your edition or Upgrade to add Studio at the same version.
-- Back up history and exit the player, panel and tray before applying changes. Setup tests a staged copy before activation. Downgrades require confirmation. Rollback restores the previous program and components while keeping current Data and the private channel. Older software may require the database backup taken before an upgrade. Undo repair only reverses file repairs.
+- Setup tests a staged copy before activation and attempts to restore the original installation if the switch fails. A successful update is permanent. Undo repair only reverses file repairs in the current version.
 - You can launch statistics from the optional Start menu shortcut. Disable the shortcut before moving the copy and enable it again at the new location.
-- **Uninstall.cmd** removes PotTrace, repair backups and the rollback snapshot. The portable player and personal profile remain. Keeping Data is the default. Removing history and settings requires a second confirmation.
+- **Uninstall.cmd** removes PotTrace. The player and personal profile remain. Keeping Data is the default. Only verified, eligible data can be removed after a second confirmation.
 - Pausing tracking ends the session and stops the plugin from reading paths and positions. Resume begins a fresh session. Studio continues to receive film changes, pause state and redraw requests.
 
 ### Checks and repairs
@@ -135,7 +135,6 @@ The refreshed v0.3.2 packages include `Manage.ps1` and keep the same version num
 .\Manage.ps1 -Action Undo -MpvDirectory $portable
 .\Manage.ps1 -Action Updates -MpvDirectory $portable
 .\Manage.ps1 -Action Apply -MpvDirectory $portable -Components Core,Beauty,Face,Body -AcceptMetrics -AssetDirectory $assets
-.\Manage.ps1 -Action Rollback -MpvDirectory $portable
 .\Manage.ps1 -Action Shortcut -MpvDirectory $portable
 .\Manage.ps1 -Action RemoveShortcut -MpvDirectory $portable
 .\Manage.ps1 -Action Uninstall -MpvDirectory $portable

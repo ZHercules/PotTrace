@@ -689,7 +689,7 @@
   "清理面部分区超时": "Timed out clearing the face mask",
   "面部处理进程已断开": "Face processing disconnected",
   "精修参数无效": "Invalid retouch settings",
-  "正在等待播放器重绘": "Waiting for PotPlayer to redraw",
+  "正在等待播放器重绘": "Waiting for the player to redraw",
   "美体模型不可用 · 请检查本地模型文件": "Body model unavailable · Check local model files",
   "美体 · 暂无可靠人体定位，已跳过身体处理": "Body · No reliable pose, skipping adjustments",
   "美体 · 腿部交叉或定位不完整，已跳过受影响的调节": "Body · Crossed or hidden legs, skipping affected adjustments",
@@ -972,5 +972,10 @@
   "没有可加入清单的已结束记录。": "No completed sessions to add.",
   "已选中筛选内的已结束观看。核对后点击「加入清单」。": "Completed sessions in this filter are selected. Review them, then choose Add to list.",
   "将筛选内的观看加入清单…": "Add filtered sessions to list…",
-  "跨日": "Crossed midnight"
+  "跨日": "Crossed midnight",
+  "查看诊断": "View diagnostics",
+  "重新连接": "Reconnect",
+  "正在重新连接画面…": "Reconnecting to video…",
+  "正在等待视频窗口": "Waiting for the video window",
+  "暂时无法连接当前画面": "Video temporarily unavailable"
 }

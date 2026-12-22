@@ -66,6 +66,27 @@ function Restore-PlayerEnvironment([string]$Player,$State){
  $backend=if($State.RegistryBackend){'Registry'}else{'INI'}
  Invoke-SetupEnvironment -Player $Player -Data $State.DataRoot -Backend $backend -Restore
 }
+function Get-PotCleanupOwner([string]$Player,$State){
+ if(!$State.DataRoot -or !$State.InstallRoot -or $State.Player -ne $Player){return}
+ $data=[IO.Path]::GetFullPath($State.DataRoot).TrimEnd('\')
+ $root=[IO.Path]::GetFullPath($State.InstallRoot).TrimEnd('\')
+ if($data -eq [IO.Path]::GetPathRoot($data).TrimEnd('\') -or $data -eq $Player -or $data -eq $root){return}
+ $owner=Get-SetupToken ("PotTrace|"+$Player.ToUpperInvariant()+'|'+$root.ToUpperInvariant()+'|'+$data.ToUpperInvariant())
+ if($owner -ceq $State.DataOwner){return $owner}
+}
+
+function Assert-PotUpdate($Manifest,$State,[string[]]$Selection){
+ $plan=Get-InstallVersionPlan $Manifest.Version $State
+ if($plan.Status -eq 'Fail'){throw "[PotTraceVersion] $($plan.Message) $($plan.Advice)"}
+ if(!$State.Collector){return}
+ $product=if($State.PackageProduct){$State.PackageProduct}else{$State.Product}
+ $changed=$Manifest.Product -cne $product -or $Manifest.Edition -cne $State.Edition -or
+          ($Selection -join ',') -cne ($State.Components -join ',')
+ if($Manifest.CaptureBackend -cne 'DirectShow' -or $Manifest.Variant -cne $State.Variant -or
+    $Manifest.Channel -cne $State.Channel -or ($plan.Action -eq 'Upgrade' -and $changed)){
+  throw (Get-SetupText '请使用与原安装匹配的安装包并保留原组件，更新后再调整。')
+ }
+}
 function Get-PotMenuPath {
  Join-Path ([Environment]::GetFolderPath('Programs')) 'PotTrace 播放统计.lnk'
 }
@@ -139,6 +160,17 @@ function Get-StudioLog([string]$Player){
 
 # Only retire a complete, verified program generation. Never delete a version directory recursively.
 function Get-SupersededFiles($Previous){
+ $files=@{}
+ if(!$Previous.AppDigest -or [IO.Path]::GetDirectoryName($Previous.ActiveDirectory) -ne "$($Previous.InstallRoot)\versions" -or
+    (Get-SetupAppDigest $Previous $files) -cne $Previous.AppDigest){throw '[Record] Unverified previous program'}
+ # The old activation may also own a v0.3.4 recovery point. Its chain is independently verified.
+ if($Previous.Rollback){
+  try{$files+=Get-LegacySnapshotFiles $Previous}
+  catch{Write-Warning '[Record] Unverified legacy files preserved.'}
+ }
+ $files
+}
+function Get-LegacySnapshotFiles($Previous){
  $digests=@{}
  if(!$Previous.Rollback -or !$Previous.PreviousAppDigest){return $digests}
  $folder="$($Previous.ActiveDirectory)\rollback"

@@ -1,13 +1,13 @@
 ﻿# Exercise the packaged WPF controls without applying an installation.
 param([Parameter(Mandatory)][string]$Package,[Parameter(Mandatory)][string]$PlayerDirectory,[switch]$RendererMismatch,
-      [switch]$ExpectDowngrade,[switch]$ExpectFileRepair)
+      [switch]$ExpectDowngrade,[switch]$ExpectUpdate,[switch]$ExpectFileRepair)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName PresentationFramework
 . "$Package\Components.ps1"
 . "$Package\CollectorConfig.ps1"
 . "$Package\Manager.ps1"
 $manifest=Get-Content -LiteralPath "$Package\manifest.json" -Encoding UTF8 -Raw | ConvertFrom-Json
-$state=if($ExpectFileRepair){
+$state=if($ExpectFileRepair -or $ExpectUpdate){
  Get-Content -LiteralPath "$PlayerDirectory\Extension\Playback\Statistics\pottrace-install.json" -Encoding UTF8 -Raw|ConvertFrom-Json
 }
 $app=New-Object Windows.Application
@@ -40,10 +40,20 @@ $timer.Add_Tick({
   Click-Button Refresh
   if(!$dialog.FindName('DetailsText').Text.Contains('[Profile]') -or !$dialog.FindName('Export').IsEnabled){throw 'Missing diagnostics'}
   if($ExpectDowngrade){
-   if(!$dialog.FindName('Current').Text.Contains('降级') -or !$dialog.FindName('Apply').Content.Contains('降级')){
+   if(!$dialog.FindName('Current').Text.Contains('降级') -or $dialog.FindName('Apply').IsEnabled -or $dialog.FindName('Undo')){
     throw 'Missing downgrade warning'
    }
    $dialog.Close()
+   return
+  }
+  if($ExpectUpdate){
+   foreach($item in 'Beauty','Face','Body','Person'){
+    $option=$dialog.FindName($item)
+    if($option.IsEnabled -or $option.IsChecked -ne ($item -in $state.Components)){throw "Unexpected update selection $item"}
+   }
+   if(!$dialog.FindName('Apply').IsEnabled -or $dialog.FindName('Undo')){throw 'Invalid update actions'}
+   $dialog.FindName('Assets').Text=$Package
+   Click-Button Apply
    return
   }
   if($RendererMismatch){
@@ -82,7 +92,7 @@ try{
   'PASS downgrade warning and cancel';return
  }
  $expected=if($manifest.Product -eq 'Studio' -and !$RendererMismatch){'Core,Beauty,Face,Body'}else{'Core'}
- if($ExpectFileRepair){$expected=$state.Components -join ','}
+ if($ExpectUpdate -or $ExpectFileRepair){$expected=$state.Components -join ','}
  if([bool]$result.ConfigureEnvironment -ne [bool]$RendererMismatch){throw 'Environment opt-in not propagated'}
  if(!$result -or $result.Action -ne 'Install' -or ($result.Components -join ',') -ne $expected){throw 'Unexpected component plan'}
  "PASS $($manifest.Product) manager, selected $expected"

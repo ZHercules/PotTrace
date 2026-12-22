@@ -87,7 +87,6 @@
   <DockPanel>
    <Button DockPanel.Dock="Left" Name="Remove" Content="卸载全部"/>
    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-    <Button Name="Undo" Content="回退上一版"/>
     <Button Name="Cancel" IsCancel="True" Content="取消"/>
     <Button Name="Apply" Background="#385973" Content="应用更改"/>
    </StackPanel>
