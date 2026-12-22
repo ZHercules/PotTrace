@@ -179,12 +179,11 @@ Add-Content "$player\PotTraceFace.addon64" 'modified'
 Assert-Rejected {& "$Studio\Uninstall.ps1" -PotPlayerPath $player} 'PotTraceFace'
 Assert-Result (Test-Path "$plugin\PotTrace.Collector.ax") 'Partial uninstall'
 Copy-Item -LiteralPath "$Studio\studio\PotTraceFace.addon64" -Destination $player -Force
-& "$Studio\Rollback.ps1" -PotPlayerPath $player
-Assert-Result ((Read-State).ActiveDirectory -eq $basic.ActiveDirectory) 'Rollback missed previous version'
+Assert-Result (!(Read-State).Rollback -and !(Test-Path -LiteralPath "$($basic.ActiveDirectory)\PotTrace.exe")) 'Obsolete program retained'
 Install-Components 'Body'
 Assert-Result (!(Test-Path "$((Read-State).ActiveDirectory)\models\face_recognition_sface_2021dec.onnx")) 'Unexpected person model'
 Install-Components 'Core'
-Assert-Result ((Read-State).Product -eq 'Standard') 'Downgrade failed'
+Assert-Result ((Read-State).Product -eq 'Standard') 'Component removal failed'
 Assert-Result ((Get-FileHash "$plugin\PlaybackStatistics - PotTrace.as").Hash -eq $stats) 'Extension not restored'
 foreach($path in "$player\PotTraceFace.addon64","$plugin\ReShade64.dll","$player\ReShade.ini","$plugin\PotTrace.StudioStart.dll"){
  Assert-Result (!(Test-Path $path)) "Left active $path"
@@ -197,7 +196,7 @@ if($Registry){
 }else{Assert-Result ((Get-FileHash $ini).Hash -eq $before) 'INI changed'}
 Assert-Result ((Get-FileHash -LiteralPath "$data\pottrace.db").Hash -eq $historyHash -and (Get-Content "$data\settings.json") -eq 'original') 'User data changed'
 Assert-Result (@(Get-ChildItem $root -Recurse -File).Count -eq 0) 'Left program files'
-"PASS Standard -> Studio -> rollback -> Core -> Studio -> uninstall ($case)"
+"PASS Standard -> Studio -> Core -> Studio -> uninstall ($case)"
 
 }finally{
  if($Registry){

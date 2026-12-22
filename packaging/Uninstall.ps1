@@ -1,4 +1,4 @@
-﻿param([Parameter(Mandatory=$true)][string]$PotPlayerPath,[switch]$RemoveHistory)
+﻿param([Parameter(Mandatory=$true)][string]$PotPlayerPath,[switch]$RemoveHistory,$CleanupApproval)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\Language.ps1"
 $PotPlayerPath=[IO.Path]::GetFullPath($PotPlayerPath).TrimEnd('\')
@@ -41,7 +41,7 @@ foreach($name in $record.PluginFiles){if($allowed -notcontains $name){throw (Get
 foreach($path in $record.AppFiles){$resolved=[IO.Path]::GetFullPath($path);if(-not $resolved.StartsWith($root+'\versions\',[StringComparison]::OrdinalIgnoreCase)){throw (Get-SetupText '安装登记中的程序路径超出自有目录。')};$targets+=$resolved}
 $shortcut=Join-Path $root '播放统计.lnk';if($record.Shortcut -ne $shortcut){throw (Get-SetupText '快捷方式路径校验失败。')};$targets+=$shortcut
 if($record.MenuShortcut){
- $menuLink=Join-Path ([Environment]::GetFolderPath('Programs')) 'PotTrace 播放统计.lnk'
+ $menuLink=Get-PotMenuPath
  if($record.MenuShortcut -ne $menuLink){throw (Get-SetupText '开始菜单快捷方式路径校验失败。')}
  if(Test-Path -LiteralPath $menuLink){
   $menuTarget=(New-Object -ComObject WScript.Shell).CreateShortcut($menuLink).TargetPath
@@ -49,11 +49,11 @@ if($record.MenuShortcut){
  }
 }
 if($RemoveHistory){
+ $owner=Get-PotCleanupOwner $PotPlayerPath $record
+ if(!$owner){throw '[Data] Registration mismatch'}
  $data=[IO.Path]::GetFullPath($record.DataRoot).TrimEnd('\')
- if($data -eq [IO.Path]::GetPathRoot($data).TrimEnd('\') -or $data -eq $PotPlayerPath -or $data -eq $root){throw (Get-SetupText '拒绝清理不安全的数据目录。')}
- $owner=Get-SetupToken ("PotTrace|"+$PotPlayerPath.ToUpperInvariant()+'|'+$root.ToUpperInvariant()+'|'+$data.ToUpperInvariant())
- if($record.Player -ne $PotPlayerPath -or $owner -cne $record.DataOwner){throw '[Data] Registration mismatch'}
- Assert-SetupCleanup $data $owner
+ $registration=(Get-FileHash -LiteralPath $recordPath).Hash
+ $cleanup=Assert-SetupCleanup $data $owner -Registration $registration -Approval $CleanupApproval -PassThru
  # Environment restore uses settings and capture-policy. Stage data only after it returns.
 }
 # Stage using sibling names. A locked file must not leave a partial uninstall.
@@ -74,14 +74,17 @@ try{
  if($record.RegistryBackend){Remove-RegistryCollectorList $playerProfileKey $ax}
  elseif($record.Collector){Save-PlayerIni $playerIni $before $after}
  $filterRemoved=[bool]$record.Collector
+ $restored=$false
  if($record.Collector -and [IO.File]::Exists((Get-EnvironmentBackup $record.DataRoot))){
   if($record.Player -ne $PotPlayerPath){throw 'Player identity changed'}
   $backend=if($record.RegistryBackend){'Registry'}else{'INI'}
   Invoke-SetupEnvironment -Player $PotPlayerPath -Data $record.DataRoot -Backend $backend -Restore
+  $restored=$true
  }
  if($RemoveHistory){
-  Assert-SetupCleanup $data $owner
-  foreach($target in @(Get-SetupDataFiles $data)+@("$data\pottrace-owner.json")){
+  $registration=(Get-FileHash -LiteralPath $staged[$recordPath]).Hash
+  $verified=Assert-SetupCleanup $data $owner -Registration $registration -Approval $cleanup -Restored:$restored -PassThru
+  foreach($target in $verified.Files+@("$data\pottrace-owner.json")){
    [IO.File]::Move($target,$target+$suffix)
    $staged[$target]=$target+$suffix
   }

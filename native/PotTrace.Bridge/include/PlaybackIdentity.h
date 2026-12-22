@@ -16,7 +16,12 @@ class PlaybackIdentity {
 public:
  struct Proof {uint64_t epoch,policy;int64_t first,next,total,startDuration;};
  void enable(bool value){
-  std::lock_guard lock(mutex);if(enabled!=value)++policyEpoch;enabled=value;if(!value)path.clear();
+  std::lock_guard lock(mutex);if(enabled!=value)++policyEpoch;enabled=value;
+  if(!value){path.clear();first=next=total=startDuration=-1;confirmedAt=0;}
+ }
+ void forget(){
+  std::lock_guard lock(mutex);
+  path.clear();first=next=total=startDuration=-1;confirmedAt=0;
  }
  void callback(std::string_view kind,std::string_view candidate,uint64_t at,int64_t duration=-1,int64_t position=-1){
   std::lock_guard lock(mutex);
@@ -31,7 +36,7 @@ public:
   if(kind=="Start"&&duration>0)startDuration=duration;
   if(kind=="Time"&&duration>0&&position>=0&&position<=duration){
    if(first<0){first=position;total=duration;}
-   else if(next<0&&duration==total&&position>first)next=position;
+   else if(next<0&&duration==total&&position-first>=250)next=position;
   }
  }
  Proof observation(std::string_view source,uint64_t begin){

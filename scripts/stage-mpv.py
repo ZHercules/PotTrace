@@ -14,6 +14,7 @@ parser.add_argument('--product', choices=['Standard', 'Studio'], required=True)
 parser.add_argument('--edition', choices=['Lite', 'Full'], required=True)
 parser.add_argument('--version', required=True)
 parser.add_argument('--assets', type=Path)
+parser.add_argument('--published', type=Path, required=True)
 args = parser.parse_args()
 out = Path(__file__).resolve().parents[1] / 'out'
 package = args.destination
@@ -21,7 +22,7 @@ root = package / 'payload'
 if package.exists() or package.with_name(package.name + '.zip').exists():
     raise FileExistsError(package)
 full = args.edition == 'Full'
-host = out / f'mpv-host-{args.edition}'
+host = args.published / f'mpv-host-{args.edition}'
 for name in ('coreclr.dll', 'hostfxr.dll', 'PresentationFramework.dll'):
     if (host / name).exists() != full:
         raise ValueError(f'Wrong runtime payload for {args.edition}: {name}')
@@ -35,7 +36,7 @@ if args.product == 'Studio':
     components.extend(['Beauty', 'Face', 'Body', 'Person'])
     assets = args.assets or out / 'mpv-assets'
     native = out / 'beauty/Release'
-    panel = out / f'mpv-panel-{args.edition}'
+    panel = args.published / f'mpv-panel-{args.edition}'
     for item in panel.rglob('*'):
         if not item.is_file() or item.suffix == '.pdb':
             continue

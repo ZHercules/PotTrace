@@ -27,7 +27,9 @@ class MaintenancePackages(unittest.TestCase):
             for edition in ['Full', 'Lite']:
                 name = f'{self.prefix}-{product.lower()}-{edition.lower()}'
                 payload = {'app/PotTrace.exe': b'app', 'app/PotTrace.dll': b'core',
-                           'app/PotTrace.deps.json': edition.encode(), 'app/e_sqlite3.dll': b'sqlite'}
+                           'app/PotTrace.deps.json': edition.encode(), 'app/e_sqlite3.dll': b'sqlite',
+                           'app/e_sqlcipher.dll': b'sqlcipher', 'app/libsodium.dll': b'sodium',
+                           'app/Sodium.Core.dll': b'managed-sodium'}
                 if edition == 'Full':
                     payload['app/coreclr.dll'] = b'framework'
                 if product == 'Studio':
@@ -46,12 +48,13 @@ class MaintenancePackages(unittest.TestCase):
                 self.sources.append(path)
 
     def test_invalid_minimum_or_missing_resource_source_cannot_ship(self):
+        self.assertNotEqual(self.build('0.3.3').returncode, 0)
         self.assertNotEqual(self.build('0.8.0').returncode, 0)
         self.assertNotEqual(self.build('0.7.0-01').returncode, 0)
         self.sources = [p for p in self.sources if 'studio-full' not in p.name]
         self.assertNotEqual(self.build().returncode, 0)
 
-    def build(self, minimum='0.3.2'):
+    def build(self, minimum='0.3.4'):
         return subprocess.run([sys.executable, REPO / 'scripts/build-maintenance.py', '--minimum', minimum,
                                '--output', self.out, *self.sources], capture_output=True, text=True)
 
@@ -59,7 +62,7 @@ class MaintenancePackages(unittest.TestCase):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
         index = json.loads((self.out / (self.prefix + '-index.json')).read_bytes())
-        self.assertEqual(index['Minimum'], '0.3.2')
+        self.assertEqual(index['Minimum'], '0.3.4')
         self.assertEqual(len(index['Targets']), 4)
         for kind in ('Update', 'Upgrade'):
             name = f'{self.prefix}-{kind.lower()}'
@@ -67,10 +70,14 @@ class MaintenancePackages(unittest.TestCase):
             self.assertEqual(index[kind]['Sha256'], digest(package.read_bytes()))
             with ZipFile(package) as z:
                 meta = json.loads(z.read(name + '/maintenance.json'))
+                for target in meta['Targets']:
+                    if target['Edition'] == 'Lite':
+                        self.assertNotIn('runtime', {entry['Group'] for entry in target['Files']})
                 self.assertEqual(meta['PackageKind'], kind)
                 self.assertIn(name + '/' + kind + '.cmd', z.namelist())
-                for action in ('Rollback', 'Uninstall'):
-                    self.assertIn(b'-' + action.encode(), z.read(f'{name}/{action}.cmd'))
+                self.assertIn(b'-Uninstall', z.read(f'{name}/Uninstall.cmd'))
+                for retired in ('Rollback.cmd', '回退上一版.cmd', 'Rollback.ps1'):
+                    self.assertNotIn(f'{name}/{retired}', z.namelist())
                 blobs = [z.read(x) for x in z.namelist() if '/files/' in x]
                 self.assertIn(b'beauty', blobs)
                 self.assertNotIn(b'framework', blobs)

@@ -7,6 +7,11 @@ public sealed class IngestionWriter
 {
     private readonly Database database;
     private readonly SessionTracker tracker;
+    private volatile bool spacePaused;
+    public bool SpacePaused => spacePaused;
+    private readonly Dictionary<Guid,long> skipped = [];
+    private readonly HashSet<Guid> restored;
+    public bool AwaitingPlayers => restored.Count!=0;
     private IReadOnlyList<SessionRecord> activity=[];
     public IReadOnlyList<SessionRecord> Activity=>Volatile.Read(ref activity);
     public IngestionWriter(Database database,SessionTracker tracker)
@@ -14,22 +19,57 @@ public sealed class IngestionWriter
         this.database=database;this.tracker=tracker;
         using var c=database.Open();using var cmd=Database.Command(c,null,"SELECT Value FROM Metadata WHERE Key='tracker'");
         if(cmd.ExecuteScalar() is string json)tracker.ImportCheckpoint(json);
+        restored=tracker.IdentifiedInstances.ToHashSet();
+        PublishActivity();
     }
-    public async Task<IngestReceipt> ApplyAsync(PlaybackEvent e,CancellationToken ct)
+    public Task<IngestReceipt> ApplyAsync(PlaybackEvent e,CancellationToken ct)=>ApplyAsync(e,ct,null);
+    public async Task<IngestReceipt> ApplyAsync(PlaybackEvent e,CancellationToken ct,PlayerProcess? owner)
     {
         var validation=EventValidator.Validate(e);if(!validation.IsValid)throw new InvalidDataException(validation.Error);
         await database.WriteGate.WaitAsync(ct);
         string before=tracker.ExportCheckpoint();
         try
         {
+            if (skipped.TryGetValue(e.InstanceId,out long high) && high>=e.Sequence) return new(0,true);
+            bool low=!DiskSpace.CanRecord(database.Path,spacePaused);
+            if (low || spacePaused)
+            {
+                spacePaused=true;
+                if (tracker.ActiveInstances.Count!=0)
+                {
+                    using var closing=database.Open();
+                    using var finish=closing.BeginTransaction();
+                    foreach (var id in tracker.ActiveInstances.ToArray())
+                        Persist(closing,finish,tracker.Disconnect(id));
+                    SaveCheckpoint(closing,finish);
+                    finish.Commit();
+                    PublishActivity();
+                }
+                if (low)
+                {
+                    skipped[e.InstanceId]=e.Sequence;
+                    return new(0,false);
+                }
+            }
+            spacePaused=false;
             using var c=database.Open();using var tx=c.BeginTransaction();
             using var last=Database.Command(c,tx,"SELECT Sequence FROM IngestionCheckpoint WHERE InstanceId=$id",("$id",e.InstanceId.ToString()));
             long sequence=Convert.ToInt64(last.ExecuteScalar()??0L);
             if(sequence>=e.Sequence)return new(sequence,true);
             using var deleted=Database.Command(c,tx,"SELECT 1 FROM DeletionTombstone WHERE InstanceId=$id AND MediaEpoch=$epoch",("$id",e.InstanceId.ToString()),("$epoch",e.MediaEpoch?.ToString()));
-            if(deleted.ExecuteScalar() is null)Persist(c,tx,tracker.Apply(e));
+            bool awaiting=restored.Contains(e.InstanceId);
+            bool handshake=awaiting && e.MediaEpoch==null && e.Kind==PlaybackEventKind.InstanceStarted;
+            if(!handshake && deleted.ExecuteScalar() is null)
+            {
+                // A live or paused player can reconnect after the host
+                // restarted. Its first new sample must not fill the gap.
+                Persist(c,tx,tracker.Apply(e,afterReconnect:awaiting));
+                if(owner is {} player)tracker.RememberProcess(e.InstanceId,player);
+            }
             using var ack=Database.Command(c,tx,"INSERT INTO IngestionCheckpoint VALUES($id,$seq) ON CONFLICT(InstanceId) DO UPDATE SET Sequence=$seq",("$id",e.InstanceId.ToString()),("$seq",e.Sequence));ack.ExecuteNonQuery();
-            SaveCheckpoint(c,tx);tx.Commit();Volatile.Write(ref activity,tracker.CurrentSessions);return new(e.Sequence,false);
+            SaveCheckpoint(c,tx);tx.Commit();skipped.Remove(e.InstanceId);
+            if(e.MediaEpoch.HasValue)restored.Remove(e.InstanceId);
+            PublishActivity();return new(e.Sequence,false);
         }
         catch{tracker.ImportCheckpoint(before);throw;}
         finally{database.WriteGate.Release();}
@@ -38,21 +78,35 @@ public sealed class IngestionWriter
     public IReadOnlyList<Guid> ActiveInstances=>tracker.ActiveInstances;
     public Task DisconnectAsync(Guid instanceId,CancellationToken ct)=>ChangeAsync(()=>tracker.Disconnect(instanceId),ct);
     public Task SetCaptureEnabledAsync(bool enabled,CancellationToken ct)=>ChangeAsync(()=>tracker.SetCaptureEnabled(enabled,DateTimeOffset.UtcNow,Environment.TickCount64),ct);
-    private async Task ChangeAsync(Func<EngineUpdate> change,CancellationToken ct)
+    public Task RecoverExitedAsync(Func<PlayerProcess,bool> confirmedExit,CancellationToken ct) =>
+        ChangeAsync(()=>tracker.RecoverExited(restored,confirmedExit),ct,skipEmpty:true);
+    private async Task ChangeAsync(Func<EngineUpdate> change,CancellationToken ct,bool skipEmpty=false)
     {
         await database.WriteGate.WaitAsync(ct);string before=tracker.ExportCheckpoint();
-        try{using var c=database.Open();using var tx=c.BeginTransaction();Persist(c,tx,change());SaveCheckpoint(c,tx);tx.Commit();Volatile.Write(ref activity,tracker.CurrentSessions);}
+        try
+        {
+            var update=change();
+            if(skipEmpty && update.Sessions.Count==0)return;
+            using var c=database.Open();using var tx=c.BeginTransaction();
+            Persist(c,tx,update);SaveCheckpoint(c,tx);tx.Commit();PublishActivity();
+        }
         catch{tracker.ImportCheckpoint(before);throw;}
         finally{database.WriteGate.Release();}
     }
     internal void DiscardSessions(IReadOnlySet<Guid> sessionIds)=>tracker.DiscardSessions(sessionIds);
     internal string CaptureCheckpoint()=>tracker.ExportCheckpoint();
     internal void RestoreCheckpoint(string checkpoint)=>tracker.ImportCheckpoint(checkpoint);
-    internal void PublishActivity()=>Volatile.Write(ref activity,tracker.CurrentSessions);
+    internal void PublishActivity()
+    {
+        if(restored.Count!=0)restored.IntersectWith(tracker.IdentifiedInstances);
+        Volatile.Write(ref activity,tracker.CurrentSessions);
+    }
     internal void ReloadCheckpoint(SqliteConnection c)
     {
         using var cmd=Database.Command(c,null,"SELECT Value FROM Metadata WHERE Key='tracker'");
         tracker.ImportCheckpoint(cmd.ExecuteScalar() is string json?json:new SessionTracker().ExportCheckpoint());
+        restored.Clear();
+        restored.UnionWith(tracker.IdentifiedInstances);
     }
     internal void SaveCheckpoint(SqliteConnection c,SqliteTransaction tx)
     {using var cmd=Database.Command(c,tx,"INSERT INTO Metadata VALUES('tracker',$json) ON CONFLICT(Key) DO UPDATE SET Value=$json",("$json",tracker.ExportCheckpoint()));cmd.ExecuteNonQuery();}

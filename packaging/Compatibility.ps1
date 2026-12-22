@@ -234,6 +234,10 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
    # An unreadable registration cannot be treated as a new installation.
    $versionState=if(!$state -and [IO.File]::Exists("$plugin\pottrace-install.json")){@{Version=$null}}else{$state}
    $plan=Get-InstallVersionPlan $Manifest.Version $versionState
+   if($plan.Action -in 'Upgrade','Same' -and $plan.Status -ne 'Fail'){
+    try{Assert-PotUpdate $Manifest $state $state.Components}
+    catch{$plan.Status='Fail';$plan.Advice=$_.Exception.Message}
+   }
    Add-Check PotTraceVersion Core $plan.Status $plan.Message $plan.Advice
    if($plan.Action -eq 'Same' -and $state.ActiveDirectory -and $state.Edition -eq $Manifest.Edition -and
       $Manifest.Files -and ($state.Product -eq $Manifest.Product -or $state.Product -eq 'Standard') -and
@@ -345,7 +349,7 @@ function Assert-StudioPlayer([string]$Player){
 }
 # Only stable categories go into shared reports. Keep native exception details local.
 function Get-SetupFailure([string]$Action,[Exception]$Exception){
- $operation=@{Install=(Get-SetupText '安装或更新');Rollback=(Get-SetupText '回退');Uninstall=(Get-SetupText '卸载')}[$Action]
+ $operation=@{Install=(Get-SetupText '安装或更新');Uninstall=(Get-SetupText '卸载')}[$Action]
  $runtime=$Exception.Data['PotTrace.RuntimeCheck']
  if($runtime){
   return [pscustomobject]@{Id='Setup.Runtime';Scope='Core';Status='Fail';Message=$runtime.Message;Advice=$runtime.Advice;Probe=$runtime.Probe}

@@ -4,6 +4,32 @@ using PotTrace.Core;
 namespace PotTrace.App.Tests;
 public class LifecycleTests
 {
+    [Fact] public void ProcessCreationTimeDistinguishesPidReuseFromALiveOrUnknownPlayer()
+    {
+        using var current=System.Diagnostics.Process.GetCurrentProcess();
+        var owner=Assert.IsType<PlayerProcess>(PlayerLifetime.Identify(current));
+        Assert.False(PlayerLifetime.ConfirmedExit(owner));
+        Assert.True(PlayerLifetime.ConfirmedExit(owner with { StartedFileTime=owner.StartedFileTime-1 }));
+        Assert.False(PlayerLifetime.ConfirmedExit(default));
+    }
+
+    [Fact] public void RecoveryUsesFifteenSecondsOfAwakeTimePerPlayer()
+    {
+        long awake=0;
+        var grace=new ReconnectionWindow(()=>awake);
+        var a=Guid.NewGuid();
+        var b=Guid.NewGuid();
+        grace.Freeze(a);
+        awake=14_999;
+        grace.Freeze(b);
+        grace.Freeze(a);
+        Assert.Empty(grace.Expired());
+        awake++;
+        Assert.Equal(a,Assert.Single(grace.Expired()));
+        grace.Forget(a);
+        grace.Forget(b);
+        Assert.False(grace.Pending);
+    }
     [Fact] public void MultiplePlayersShareOneLifetimeAndDisconnectGrace()
     {
         var clock=new Clock();var host=new HostLifetimeCoordinator(clock);var a=Guid.NewGuid();var b=Guid.NewGuid();

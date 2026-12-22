@@ -4,7 +4,7 @@ function Get-SetupCaption([string]$Chinese,[string]$English){
 }
 function Show-SetupReview {
  param($Parent,[string]$Player,$State,[string[]]$Selection,[string]$Title,[string]$Note,
-       [string]$Data,[string]$Owner,[switch]$Uninstall,[switch]$Rollback,[switch]$DeleteConfirmation)
+       [string]$Data,[string]$Owner,[switch]$Uninstall,[string]$TargetVersion,[switch]$DeleteConfirmation,[string]$Registration)
  Add-Type -AssemblyName PresentationFramework
  $dialog=[Windows.Markup.XamlReader]::Parse(@'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="566"
@@ -40,20 +40,20 @@ function Show-SetupReview {
  $lines=@()
  if($State){$lines+="v$($State.Version)   $($State.Product) $($State.Edition)"}
  if($Uninstall){
-  $lines+=Get-SetupCaption '移除组件、快捷方式和程序回退点，还原受管配置。' 'Remove components, shortcuts and rollback files. Restore managed settings.'
+  $lines+=Get-SetupCaption '移除组件和快捷方式，还原受管配置。' 'Remove components and shortcuts. Restore managed settings.'
   $lines+=Get-SetupCaption '默认保留历史和设置。个人文件始终保留。' 'Keep history and settings by default. Personal files are preserved.'
   $lines+=$Data
   $advanced=$dialog.FindName('Advanced')
   $advanced.Visibility='Visible'
   $advanced.Header=Get-SetupCaption '高级选项' 'Advanced'
   $clear.Content=Get-SetupCaption '同时清理本次安装的观看记录和设置' 'Also delete owned history and settings'
-  try{
-   Assert-SetupCleanup $Data $Owner
-   $names=@(Get-SetupDataFiles $Data|ForEach-Object {[IO.Path]::GetFileName($_)})
+  $preview=Get-SetupCleanupPreview $Data $Owner -Registration $Registration
+  if($preview.CanDelete -and $Registration){
+   $names=@($preview.Cleanup.Files|ForEach-Object {[IO.Path]::GetFileName($_)})
    $dialog.FindName('Files').Text=$names -join ' · '
-  }catch{
+  }else{
    $clear.IsEnabled=$false
-   $dialog.FindName('Files').Text=Get-SetupCaption '无法核实数据归属或保护状态，仅允许保留数据。' 'Ownership or protection is uncertain. Keep data only.'
+   $dialog.FindName('Files').Text=Get-SetupCaption '当前安装只能保留数据卸载。' 'This installation can only be uninstalled while keeping data.'
   }
   $keep=Get-SetupCaption '卸载并保留数据' 'Uninstall and keep data'
   $confirm.Content=$keep
@@ -66,25 +66,28 @@ function Show-SetupReview {
   $confirm.Background='#903B37'
  }else{
   $plan=Get-SetupPreview $null $State $Selection
-  if(!$Rollback){
-   if($plan.Added){$lines+=(Get-SetupCaption '新增　' 'Add    ')+($plan.Added -join ' · ')}
-   if($plan.Kept){$lines+=(Get-SetupCaption '保留　' 'Keep    ')+($plan.Kept -join ' · ')}
-   if($plan.Removed){$lines+=(Get-SetupCaption '移除　' 'Remove    ')+($plan.Removed -join ' · ')}
-  }
-  $lines+=Get-SetupCaption '保留现有观看记录和个人文件。' 'Keep current history and personal files.'
+  if($plan.Added){$lines+=(Get-SetupCaption '新增　' 'Add    ')+($plan.Added -join ' · ')}
+  if($plan.Kept){$lines+=(Get-SetupCaption '保留　' 'Keep    ')+($plan.Kept -join ' · ')}
+  if($plan.Removed){$lines+=(Get-SetupCaption '移除　' 'Remove    ')+($plan.Removed -join ' · ')}
+  if($State -and $TargetVersion -and $TargetVersion -ne $State.Version){
+   $lines+=Get-SetupCaption "将更新到 v$TargetVersion，保留观看记录和设置。升级完成后无法回到上一版本。" "Update to v$TargetVersion and keep history and settings. You cannot return to the previous version after updating."
+   $lines+=Get-SetupCaption '如需先备份，请取消并在统计窗口选择「文件 → 备份数据库」。' 'To back up first, cancel and choose File → Back up database in the statistics window.'
+  }else{$lines+=Get-SetupCaption '保留现有观看记录和个人文件。' 'Keep current history and personal files.'}
   $confirm.Content=Get-SetupCaption '确认应用' 'Confirm changes'
  }
  $dialog.FindName('Summary').Text=$lines -join [Environment]::NewLine
  $dialog.FindName('Notice').Text=$Note
  $confirm.Add_Click({$dialog.DialogResult=$true})
  if(!$dialog.ShowDialog()){return}
+ $cleanup=$null
  if($Uninstall -and $clear.IsChecked){
-  $now=@(Get-SetupDataFiles $Data|ForEach-Object {[IO.Path]::GetFileName($_)})
-  if(($now -join '|') -cne ($names -join '|')){throw '[Data] Files changed. Review again.'}
+  $cleanup=$preview.Cleanup
+  Assert-SetupCleanup $Data $Owner -Registration $Registration -Approval $cleanup
   $answer=Show-SetupReview -Parent $Parent -Player $Data -State $State -DeleteConfirmation -Title (Get-SetupCaption '永久清理并卸载' 'Permanently delete and uninstall') -Note (($names -join ' · ')+[Environment]::NewLine+(Get-SetupCaption '删除后无法恢复。' 'Deletion cannot be undone.'))
   if(!$answer){return}
+  Assert-SetupCleanup $Data $Owner -Registration $Registration -Approval $cleanup
  }
- @{Confirmed=$true;DeleteData=[bool]$clear.IsChecked}
+ @{Confirmed=$true;DeleteData=[bool]$cleanup;Cleanup=$cleanup}
 }
 
 # Use a separate runspace for blocking I/O. Pump only the modal dispatcher;

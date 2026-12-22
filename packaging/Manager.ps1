@@ -16,7 +16,7 @@ function Show-ComponentManager([string]$Player,$Manifest,$State,$LastFailure=$nu
  $choice=$window.FindName('LanguageChoice')
  $choice.SelectedIndex=if($potTraceSetupLocale.Code -eq 'en-US'){1}else{0}
  $window.MaxHeight=[Math]::Max(320,[Windows.SystemParameters]::WorkArea.Height-32)
- foreach($id in 'ConfigureEnvironment','RestoreEnvironment','Reselect','Summary','Blocker','Details','DetailsText','Refresh','Export','Repair','Restore','TitleText','Target','Current','Hint','Beauty','Face','Body','Person','ResourcesPanel','Assets','Online','Browse','Notice','Apply','Undo','Remove'){
+ foreach($id in 'ConfigureEnvironment','RestoreEnvironment','Reselect','Summary','Blocker','Details','DetailsText','Refresh','Export','Repair','Restore','TitleText','Target','Current','Hint','Beauty','Face','Body','Person','ResourcesPanel','Assets','Online','Browse','Notice','Apply','Remove'){
   Set-Variable -Name "ui$id" -Value $window.FindName($id)
  }
  $uiTitleText.Text="PotTrace   $($Manifest.Product)  /  $($Manifest.Edition)   v$($Manifest.Version)"
@@ -36,7 +36,6 @@ function Show-ComponentManager([string]$Player,$Manifest,$State,$LastFailure=$nu
   }catch{[void][Windows.MessageBox]::Show($window,$_.Exception.Message)}
  })
  $uiRemove.IsEnabled=[bool]$State
- $uiUndo.IsEnabled=[bool]$State.Rollback
  $lite=$Manifest.Edition -eq 'Lite'
  $studio=$Manifest.Product -eq 'Studio'
  $fullButton=$window.FindName('SwitchFull')
@@ -65,10 +64,15 @@ function Show-ComponentManager([string]$Player,$Manifest,$State,$LastFailure=$nu
     Get-SetupText '一键修复'
    }else{Get-SetupText '应用更改'}
   }
+  $fixed=$session.Result.VersionAction -eq 'Upgrade' -and $State.Collector
+  if($fixed){
+   foreach($id in 'Beauty','Face','Body','Person'){$window.FindName($id).IsChecked=$State.Components -contains $id}
+   $uiBeauty.IsEnabled=$false
+  }
   $uiApply.IsEnabled=[bool]$session.Result.CoreReady -and (!$uiBeauty.IsChecked -or $session.Result.StudioInstallable)
-  $uiFace.IsEnabled=$uiBeauty.IsChecked
-  if(!$uiFace.IsEnabled){$uiFace.IsChecked=$false}
-  $uiBody.IsEnabled=$uiPerson.IsEnabled=$uiFace.IsChecked
+  $uiFace.IsEnabled=!$fixed -and $uiBeauty.IsChecked
+  if(!$uiBeauty.IsChecked){$uiFace.IsChecked=$false}
+  $uiBody.IsEnabled=$uiPerson.IsEnabled=!$fixed -and $uiFace.IsChecked
   if(!$uiFace.IsChecked){$uiBody.IsChecked=$uiPerson.IsChecked=$false}
   $uiResourcesPanel.Visibility=if($lite -and $uiBeauty.IsChecked){'Visible'}else{'Collapsed'}
   $uiOnline.IsEnabled=$uiFace.IsChecked
@@ -86,7 +90,6 @@ function Show-ComponentManager([string]$Player,$Manifest,$State,$LastFailure=$nu
    if($State){$uiCurrent.Text+=[Environment]::NewLine+(Get-SetupText '当前组件　{0}  {1}   {2}' $($State.Product) $($State.Edition) $($State.Components -join ' · '))}
    $uiApply.Content=switch($result.VersionAction){
     'Upgrade' {(Get-SetupText '升级并应用')}
-    'Downgrade' {(Get-SetupText '降级并应用…')}
     default {(Get-SetupText '应用更改')}
    }
    if($session.Failure){$result.Checks=@($session.Failure)+$result.Checks}
@@ -181,11 +184,6 @@ function Show-ComponentManager([string]$Player,$Manifest,$State,$LastFailure=$nu
   if($lite -and $uiBeauty.IsChecked -and ![IO.Directory]::Exists($uiAssets.Text)){
    [void][Windows.MessageBox]::Show($window,(Get-SetupText '请先选择本地资源目录。'));return
   }
-  if($session.Result.VersionAction -eq 'Downgrade'){
-   $changeVersion=$session.Result.Checks | Where-Object Id -eq 'PotTraceVersion'
-   $prompt="$($changeVersion.Message)"+[Environment]::NewLine+(Get-SetupText '{0} 确认降级并应用所选组件？' $($changeVersion.Advice))
-   if([Windows.MessageBox]::Show($window,$prompt,(Get-SetupText '确认降级'),'YesNo','Warning','No') -ne 'Yes'){return}
-  }
   if($State.Components -contains 'Beauty' -and !$uiBeauty.IsChecked -and
      [Windows.MessageBox]::Show($window,(Get-SetupText '将停用 Studio 图像组件并保留播放统计，继续吗？'),'PotTrace','YesNo','Warning','No') -ne 'Yes'){return}
   $window.Tag='Install'
@@ -195,7 +193,6 @@ function Show-ComponentManager([string]$Player,$Manifest,$State,$LastFailure=$nu
  $uiRemove.Add_Click({
   $window.Tag='Uninstall';$window.DialogResult=$true
  })
- $uiUndo.Add_Click({$window.Tag='Rollback';$window.DialogResult=$true})
  if($window.ShowDialog()){
   $components=@('Core')
   foreach($id in 'Beauty','Face','Body','Person'){if($window.FindName($id).IsChecked){$components+=$id}}

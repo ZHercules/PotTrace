@@ -47,13 +47,42 @@ internal sealed class PreviewQueue
 
     public void Set(Look? value) => desired = value;
 
-    public bool Take(long now, out Look? next, bool force = false)
+    public bool Take(long now, out Look? next, bool force = false, bool retry = false)
     {
         next = desired;
-        if (desired == sent || (!force && now < due)) return false;
+        bool replay = retry && desired.HasValue;
+        if (!replay && (desired == sent || (!force && now < due))) return false;
         sent = desired;
         due = now + 200;
         return true;
+    }
+}
+
+internal readonly record struct PreviewTarget(int Token, nint Surface)
+{
+    // The adapter clears bound when it withdraws permission, even if the
+    // same signed movie token subsequently becomes visible again.
+    public bool Matches(int active, int bound, nint surface) =>
+        Token > 0 && bound == Token && Math.Abs((long)active) == Token && Surface == surface;
+}
+
+internal sealed class FrameUnavailableException(string message) : InvalidOperationException(message);
+
+internal sealed class PreviewRecovery
+{
+    private long? since;
+    private long next;
+    public bool Active => since.HasValue;
+    public long Deadline => since is {} start ? start + 1500 : long.MaxValue;
+    public bool ShowProgress(long now) => now - since >= 500;
+    public bool Due(long now) => Active && now >= next;
+    public bool Expired(long now) => Active && now >= Deadline;
+    public void Clear() => since = null;
+
+    public void Wait(long now)
+    {
+        since ??= now;
+        next = now + (now - since < 100 ? 50 : 100);
     }
 }
 

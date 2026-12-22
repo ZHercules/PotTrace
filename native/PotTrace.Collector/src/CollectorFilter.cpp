@@ -52,14 +52,31 @@ bool playerObservedStart(const RendererMeasurement& r){
 struct Service {
  CollectorConfig config;CollectorSink sink;CaptureGate gate;CollectorRuntime runtime;
  std::filesystem::path healthFile,moduleFile;uint64_t healthAt=0;
+ // Optional diagnostics use the system-wide QPC clock. No media identifiers,
+ // paths or positions are emitted. Only the manager writes stoppedAt.
+ std::atomic<bool> diagnostics=false;
+ std::atomic<uint64_t> lastAccepted=0;
+ uint64_t stoppedAt=0;
+ static uint64_t ticks() noexcept{LARGE_INTEGER value{};QueryPerformanceCounter(&value);return value.QuadPart;}
  std::atomic<uint64_t> rejected{0};
  // String literals have process lifetime. Multiple graphs may report here.
  std::atomic<const char*> lastBindResult{"not_attempted"};
  static DWORD WINAPI Manager(void* value){
   auto& s=*static_cast<Service*>(value);
-  try{s.config=LoadCollectorConfig(s.moduleFile);auto folder=s.moduleFile.parent_path();if(ReadCollectorIni((folder/L"pottrace-collector.ini").wstring(),L"PotTrace",L"Diagnostics")==L"1")s.healthFile=folder/L"collector-health.json";}
+  try{
+   s.config=LoadCollectorConfig(s.moduleFile);
+   auto folder=s.moduleFile.parent_path();
+   auto mode=ReadCollectorIni((folder/L"pottrace-collector.ini").wstring(),L"PotTrace",L"Diagnostics");
+   if(mode==L"1")s.healthFile=folder/L"collector-health.json";
+   if(mode==L"PerProcess")s.healthFile=folder/(L"collector-health-"+std::to_wstring(GetCurrentProcessId())+L".json");
+  }
   catch(...){s.gate.suppress();}
-  for(;;){s.Refresh();Sleep(25);}
+  s.diagnostics=!s.healthFile.empty();
+  for(;;){
+   s.Refresh();
+   if(s.gate.allowed())s.sink.WaitForConceal(25);
+   else Sleep(25);
+  }
  }
  Service(){
   HMODULE module=nullptr;
@@ -69,17 +86,30 @@ struct Service {
  }
  void Refresh() noexcept{
   try{
+   // A one-way stop has priority over disk access and plugin inspection.
+   // An older bridge still reports the durable policy through State().
+   if(gate.allowed()&&(sink.State()&32)){
+    gate.update({},false);
+    runtime.SuspendCapture(GetTickCount64());
+    if(diagnostics)stoppedAt=ticks();
+   }
    auto policy=config.valid?ReadCapturePolicy(config.policy):CapturePolicy{};
    auto status=sink.State();if(status&4)gate.suppress();
    bool plugin=IsPlayerPluginEnabled(config)&&!(status&2);
    bool started=policy.allowed()&&plugin&&sink.Start(config);
-   gate.update(policy,started&&plugin&&!(status&8));
+   if(started)status=sink.State();
+   gate.update(policy,started&&plugin&&!(status&(8|32)));
    if(config.confirmPlaybackPath)sink.EnableConfirmation(gate.allowed());
    if(!gate.allowed())runtime.SuspendCapture(GetTickCount64());
+   if(diagnostics){
+    if(gate.allowed()||!(sink.State()&32))stoppedAt=0;
+    else if(!stoppedAt)stoppedAt=ticks();
+   }
    if(!healthFile.empty()&&GetTickCount64()-healthAt>=250){
     healthAt=GetTickCount64();auto h=runtime.Snapshot();auto temp=healthFile;temp+=L".tmp";
     uint64_t timing[3]{};sink.ReadTiming(timing);
     {std::ofstream f(temp,std::ios::binary|std::ios::trunc);f<<"{\"at\":"<<healthAt<<",\"workers\":"<<h.workerCount<<",\"slots\":"<<h.occupiedSlots<<",\"failures\":"<<h.failures<<",\"rejected\":"<<rejected<<",\"lost\":"<<sink.lost<<",\"enabled\":"<<(gate.allowed()?"true":"false")<<",\"bridgeState\":"<<status
+      <<",\"stoppedQpc\":"<<stoppedAt<<",\"lastAcceptedQpc\":"<<lastAccepted.load()
       <<",\"pluginPermitsCapture\":"<<(plugin?"true":"false")<<",\"policyAllowed\":"<<(policy.allowed()?"true":"false")
       <<",\"firstCurrentCallback\":"<<timing[0]<<",\"firstRunningGraph\":"<<timing[1]<<",\"firstConfirmedGraph\":"<<timing[2]
       <<",\"lastBindResult\":\""<<lastBindResult.load(std::memory_order_relaxed)<<"\"}";}
@@ -99,10 +129,16 @@ struct Watch final : CollectorWork {
  HWND window=nullptr;std::atomic<bool> initialized{false};
  EffectiveRate effectiveRate;ClockContinuity continuity;ComPtr<IUnknown> heldClock;std::string ratePath;
  uint64_t rateRevision=0;TerminalDelivery terminal;
+ uint64_t opening=0;
+ struct Approved {uint64_t revision=0;std::string source;};
+ Approved approved[2];std::atomic<bool> blocked=false;
  DWORD metadataInterval=25;
  DWORD MetadataInterval() const noexcept override{return metadataInterval;}
  Watch(IPin* inputPeer,IPin* outputPeer,IFilterGraph* owner):upstream(inputPeer),downstream(outputPeer),graph(owner){}
- void Admitted() noexcept override {control->onClose=retireBinding;if(service().gate.allowed())control->binding=service().sink.next++;}
+ void Admitted() noexcept override {
+  control->onClose=retireBinding;opening=service().sink.nextOpen++;
+  if(service().gate.allowed())control->binding=service().sink.next++;
+ }
  const char* Bind(){
   PIN_INFO info{};if(FAILED(upstream->QueryPinInfo(&info))||!info.pFilter)return "upstream_pin_unavailable";
   ComPtr<IBaseFilter> owner;owner.Attach(info.pFilter);ComPtr<IFileSourceFilter> candidate;
@@ -116,7 +152,10 @@ struct Watch final : CollectorWork {
  }
  void Observe(bool metadata) override {
   auto& s=service();
-  if(!s.gate.allowed()){
+  auto& known=approved[metadata?1:0];
+  if(s.gate.allowed()&&s.sink.OpeningWithdrawn(opening))blocked=true;
+  if(!s.gate.allowed()||blocked){
+   known={};
    if(!metadata){auto change=control->fence.changing();control->Close(GetTickCount64());}
    else {effectiveRate.reset();continuity.invalidate();ratePath.clear();heldClock.Reset();}
    return;
@@ -127,8 +166,27 @@ struct Watch final : CollectorWork {
    if(!initialized)s.lastBindResult.store(Bind(),std::memory_order_relaxed);
   }
   if(!initialized)return;auto ticket=control->fence.capture();if(!ticket.allowed)return;
-  const auto binding=control->binding.load(),revision=s.gate.revision();if(!binding)return;
+  const auto binding=control->binding.load(),revision=s.gate.revision(),policy=s.gate.captureRevision();if(!binding)return;
+  // Directory resolution can touch the file system. Only a query worker may
+  // do this, never a streaming callback or a thread holding the graph fence.
+  auto authorized=[&](const std::string& path){
+   if(known.revision==revision && known.source==path)return true;
+   auto result=s.sink.AllowSource(path,policy,binding);
+   if(!s.gate.allowed()||s.gate.revision()!=revision||control->retired)return false;
+   if(result<=0){
+    known={};
+    if(result==0)blocked=true; // A relaxation takes effect on the next real open.
+    return false;
+   }
+   known={revision,path};
+   return true;
+  };
+  if(metadata && known.revision!=revision){
+   HRESULT hr;auto path=currentFile(source.Get(),hr);
+   if(hr!=S_OK || path.empty() || !authorized(path))return;
+  }
   auto r=ReadRendererMeasurement(renderer.Get(),source.Get(),seeking.Get(),window,metadata,!window);
+  if(r.consistent && !authorized(r.path))return;
   const bool foregroundStart=metadata&&!window&&playerObservedStart(r);
   if(metadata){
    // Tighter sampling around zero and EOF bounds the unobserved first/last
@@ -148,14 +206,17 @@ struct Watch final : CollectorWork {
   }
   bool submitted=false;
   control->fence.publish(ticket,[&]{
-   if(!s.gate.allowed()||s.gate.revision()!=revision||control->binding!=binding)return;
-   if(metadata){effectiveRate.swap(nextRate);ratePath=r.path;}
+   if(blocked||!s.gate.allowed()||s.gate.revision()!=revision||control->binding!=binding)return;
+   if(metadata){effectiveRate.swap(nextRate);ratePath=r.consistent?r.path:std::string{};}
    if(!r.consistent)return;
-   PotTraceGraphPacket p;p.kind=metadata?1:0;p.qualified=1;p.binding=binding;p.generation=ticket.generation;p.begin=r.begin;p.at=r.end;p.state=r.after;
+   PotTraceGraphPacket p;p.captureRevision=policy;p.kind=metadata?1:0;p.qualified=1;p.binding=binding;p.generation=ticket.generation;p.begin=r.begin;p.at=r.end;p.state=r.after;
+   p.opening=opening;
    if(!window){p.version=3;p.qualified=2;}
    p.path=r.path.data();p.pathLength=static_cast<uint32_t>(r.path.size());p.position=metadata?r.position/10000:-1;p.duration=metadata?r.duration/10000:-1;
    p.rate=effective.value.value_or(1);p.rateFlags=2|(effective.value?1:0)|(effective.changed?4:0)|(effective.discontinuity?8:0)|(foregroundStart?16:0);p.rateWindowFrom=effective.from;
-   submitted=s.sink.Send(p)==0;
+   auto result=s.sink.Send(p);submitted=result==0;
+   if(submitted&&s.diagnostics)s.lastAccepted=s.ticks();
+   if(result==2)known={};
   });
   if(metadata&&submitted){continuity.submitted(reinterpret_cast<uintptr_t>(r.clockIdentity.Get()),true);heldClock=r.clockIdentity;}
  }
@@ -185,7 +246,7 @@ public:
  STDMETHODIMP JoinFilterGraph(IFilterGraph* graph,LPCWSTR name) override{CAutoLock lock(m_pLock);if(!graph)Retire();return CTransInPlaceFilter::JoinFilterGraph(graph,name);}
  HRESULT NewSegment(REFERENCE_TIME start,REFERENCE_TIME stop,double rate) override{
   auto held=lease.load();auto change=(held?held->fence:*idle).changing();auto& s=service();
-  if(held&&s.gate.allowed()){PotTraceGraphPacket p;p.kind=2;p.qualified=1;p.binding=held->binding;p.generation=held->fence.capture().generation;p.begin=p.at=GetTickCount64();p.position=start/10000;
+  if(held&&s.gate.allowed()&&held->binding){PotTraceGraphPacket p;p.captureRevision=s.gate.captureRevision();p.kind=2;p.qualified=1;p.binding=held->binding;p.generation=held->fence.capture().generation;p.begin=p.at=GetTickCount64();p.position=start/10000;
    if(s.config.confirmPlaybackPath&&!held->windowVerified){p.version=3;p.qualified=2;}
    s.sink.Send(p);}
   return CTransInPlaceFilter::NewSegment(start,stop,rate);

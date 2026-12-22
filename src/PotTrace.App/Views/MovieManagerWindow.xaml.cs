@@ -6,7 +6,6 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using PotTrace.App.Services;
 using PotTrace.Storage;
-using MessageBox = System.Windows.MessageBox;
 
 namespace PotTrace.App.Views;
 
@@ -212,11 +211,15 @@ public partial class MovieManagerWindow : Window
     {
         var selected = Included;
         if (selected.Length < 2 || PrimaryChoice.SelectedItem is not SourceRow primary) return null;
+        var ids = selected.Select(x => x.Id).ToArray();
+        var preview = await Task.Run(() => library.PreviewFavorites(ids), ct);
+        ct.ThrowIfCancellationRequested();
+        if (ConfirmFavorites(preview, true, After.Text + "\n" + L.T("合并影响勾选来源的全部历史和后续播放。")) is not bool favorite)
+            return null;
         if (!await ValidatePreviewAsync(selected, ct)) return null;
         var hashes = selected.Where(x => x.Fingerprint != null).ToDictionary(x => x.Id, x => x.Fingerprint!);
-        var ids = selected.Select(x => x.Id).ToArray();
         string name = NameInput.Text.Trim();
-        return await Task.Run(() => library.MergeAsync(ids, primary.Id, name, hashes, ct), ct);
+        return await Task.Run(() => library.MergeAsync(ids, primary.Id, name, hashes, ct, favorite, preview.Stamp), ct);
     });
 
     private async void SaveVerificationClick(object sender, RoutedEventArgs e) => await RunAsync(async ct =>
@@ -241,9 +244,35 @@ public partial class MovieManagerWindow : Window
     private async void DetachClick(object sender, RoutedEventArgs e)
     {
         if (Highlighted is not { } row) return;
-        if (MessageBox.Show(this, L.F($"从「{row.Source.DisplayName}」解除此来源的关联？\n{row.Label}\n作用于全部日期，保留该来源的播放历史。"),
-            L.T("解除来源关联"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        await RunAsync(async ct => await Task.Run(() => library.DetachAsync(row.Id, ct), ct));
+        await RunAsync(async ct =>
+        {
+            var preview = await Task.Run(() => library.PreviewFavorites([row.Id]), ct);
+            ct.ThrowIfCancellationRequested();
+            var summary = L.F($"从「{row.Source.DisplayName}」解除此来源的关联？\n{row.Label}\n作用于全部日期，保留该来源的播放历史。");
+            if (ConfirmFavorites(preview, false, summary) is not bool favorite) return null;
+            return await Task.Run(() => library.DetachAsync(row.Id, ct, favorite, preview.Stamp), ct);
+        });
+    }
+
+    private bool? ConfirmFavorites(MovieFavoritePreview preview, bool merge, string summary)
+    {
+        var dialog = new Window {
+            Owner = this, Title = L.T("核对收藏状态"), WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Width = 555, MaxHeight = Math.Min(640,SystemParameters.WorkArea.Height), SizeToContent = SizeToContent.Height,
+            Background = Background, Foreground = Foreground, FontFamily = FontFamily, ShowInTaskbar = false
+        };
+        bool? result = null;
+        var cancel = PrivacyWindow.Command("取消", () => dialog.DialogResult = false);
+        cancel.IsCancel = true;
+        var panel = PrivacyWindow.FavoritePanel(preview, merge, summary, cancel, value =>
+        {
+            result = value;
+            dialog.DialogResult = true;
+        });
+        panel.Margin = new Thickness(18);
+        dialog.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        dialog.Loaded += (_, _) => cancel.Focus();
+        return dialog.ShowDialog() == true ? result : null;
     }
 
     private void ShowFileClick(object sender, RoutedEventArgs e) => OpenExplorer(true);

@@ -8,13 +8,18 @@ using namespace pottrace::beauty::preview;
 using namespace std::chrono_literals;
 
 namespace {
-void serve(Link& link,HANDLE player,HANDLE ui,const wchar_t* dir) {
-    ModelWorker model(dir,SkinMode::FaceOnly);
+struct SessionModels {
+    ModelWorker model;
     std::unique_ptr<PoseModel> body;
-    try {body=std::make_unique<PoseModel>(dir);}
-    catch (const std::exception&) { /* A missing optional asset must not disable face editing. */ }
+    PersonSession person;
+    explicit SessionModels(const wchar_t* dir):model(dir,SkinMode::FaceOnly),person(dir) {
+        try {body=std::make_unique<PoseModel>(dir);}
+        catch (const std::exception&) { /* A missing optional asset must not disable face editing. */ }
+    }
+};
+void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
+    auto& [model,body,person]=models;
     std::optional<Pose> pausedPose;
-    PersonSession person(dir);
     auto& c=*link.c;
     InterlockedExchange(&c.worker,LONG(GetCurrentProcessId()));
     if (InterlockedCompareExchange(&c.online,1,0)!=0) return;
@@ -202,9 +207,13 @@ int wmain(int argc,wchar_t** argv) {
     Handle player(OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
     Handle ui(OpenProcess(SYNCHRONIZE,FALSE,parent));
     if (!ui.h || !player.h) return 3;
+    // Destruction is in reverse declaration order. Release the per-player
+    // mapping and events before slow model shutdown so the panel can create
+    // a fresh channel when switching back to basic effects.
+    std::optional<SessionModels> models;
     Link link(name(pid,start(player.h)));
     if (!link.c || DWORD(link.c->panel)!=parent || link.c->playerStart!=start(player.h)) return 4;
-    try { serve(link,player.h,ui.h,argv[3]); }
+    try { serve(link,player.h,ui.h,models.emplace(argv[3])); }
     catch (...) {InterlockedExchange(&link.c->online,-1);return 5;}
     if (InterlockedExchange(&link.c->online,0)==1) {
         // Panel disappeared without its usual Reset. Repaint the bound

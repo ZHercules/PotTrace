@@ -2,7 +2,7 @@ param(
  [Parameter(Mandatory=$true)][string]$Archive,
  [Parameter(Mandatory=$true)][string]$PlayerDirectory,
  [switch]$Portable,
- [string]$ExpectedVersion='0.3.4',
+ [string]$ExpectedVersion='0.4.0',
  [string]$UpgradeArchive
 )
 $ErrorActionPreference='Stop'

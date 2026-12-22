@@ -12,6 +12,110 @@
 
 ## 复现
 
+### 隐私播放实测
+
+使用与当前源码匹配的已解压 PotPlayer 测试包和干净的 x64 播放器目录。先关闭其他 PotPlayer 实例。运行前需具备 .NET 10 桌面运行时及 SDK、Python、psutil 和 imageio-ffmpeg。Studio 画面测试使用 Studio Full、Pillow、pywin32 和 pywinauto。
+
+```powershell
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -MatchRegisteredPlayer -DelayConfirmationMs 1200 -Scenario folder,locked,deny,outside
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -MatchRegisteredPlayer -DelayConfirmationMs 1200 -ConfirmationDelivery SkipFirst -Scenario folder
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -MatchRegisteredPlayer -DelayConfirmationMs 1200 -ConfirmationDelivery BatchSecond -Scenario folder
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -MatchRegisteredPlayer -Scenario mixed
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -DelayConfirmationMs 5000 -Scenario folder,locked
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -MatchRegisteredPlayer -Scenario delayed,timeout,cycles,approve
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -Scenario resume,soak
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $studioFullDir -Scenario beauty,original,originalFolder
+```
+
+脚本只复制白名单内的播放器组件，在 `out/pp-private-*` 创建独立 INI、宿主数据、WebView2 目录和随机通信通道。它使用真实播放器、安装包中的采集器和宿主，默认播放 15 秒的合成静音片段。本人设置、验证和结果读取使用同一源码构建的数据进程，凭据随机生成且不写进命令行。只向本次启动进程的窗口发送暂停、恢复和关闭命令。另有[需要前台按键的遮蔽场景](#隔离实播验证快捷遮蔽)，默认不执行。测试退出时清理该临时安装自己的本机绑定，测试目录仅供排查。
+
+默认场景依次覆盖上锁期间暂停和恢复、正常结束后只公开别名和次数、全局停记、中文目录内仅本人记录、目录内禁记及目录外恢复。每次解锁前先检查访客结果和统计目录中是否含有本次合成片名的明文，再核对本人的会话、片段和中断。可在 `-Scenario` 中重复 `locked` 进行多次启动验证。测试不检查播放器自己的播放列表、Windows 最近文件、真实影片或鼠标验证入口。
+
+`mixed` 需要 pywinauto。它在同一个临时安装内同时打开两个窗口，播放文件名相同、所在目录不同的合成影片，第二个目录禁止记录。脚本短暂打开该测试宿主的访客窗口，读取底栏，核对「部分窗口记录中」、未显示合成片名且只保存第一条。它会关闭自己打开的窗口。
+
+`-MatchRegisteredPlayer` 只读取当前用户的播放器登记路径和渲染器配置，核对启动器和核心库的 SHA-256、无相邻 INI 和 DWORD 类型的 `VideoRen2=15`。实播使用新建的独立 INI，不会把日用用户配置复制给测试播放器。
+
+`-DelayConfirmationMs` 默认为 0，使用原有回调。正值只改动一次性播放器副本中的统计脚本，等首次达到指定媒体位置的真实进度回调到达后再发送打开、开始及进度。在此之前，脚本不转发暂停和恢复。播放器、DirectShow 实际采样及数据库写入均按正常时钟运行。参数表示最早允许报告的媒体位置，实际送达时间可能更晚。
+
+`-ConfirmationDelivery` 默认值为 `Together`。`SkipFirst` 在发送打开和开始后跳过第一次进度。`BatchSecond` 缓存第二次进度，等第三次到达时按顺序一起发送。两项仅影响测试副本的回调，不修改采集时钟或原始媒体位置。
+
+对正常完整播放的每条记录，检查实播毫秒数与 PotPlayer 报告片长的绝对差不超过 500 毫秒。对 `folder`、`outside`、`approve` 和 `soak` 还检查首个详细片段起点不晚于 500 毫秒。暂停时间单独核对。刻意制造中断的 `resume` 和 `timeout` 保留各自的缺口检查，停记场景检查没有新增记录。
+
+| 场景 | 操作与预期 |
+| --- | --- |
+| `delayed` | 暂停再继续，播放器保持前进，单独挂起测试统计进程 2.6 秒。检查恢复后没有中断。 |
+| `timeout` | 同样挂起统计进程 6.3 秒。检查超时重连产生一次缺口，已配置自动公开的记录仍仅本人可见。 |
+| `cycles` | 交替暂停和继续 12 次。检查每次状态变化以及所有短段的合计播放时长。 |
+| `resume` | 暂停视频，挂起本次播放器进程 4 秒后恢复。检查缺口未计时且没有自动公开。电脑保持运行。 |
+| `soak` | 实播 180 秒合成动态图，每 30 秒核对实际位置，最后核对总时长和中断。 |
+| `beauty` | 显示合成色块和 Studio 面板，在同一暂停帧上开启提亮再关闭，检查绑定、色值及恢复。 |
+| `original`、`originalFolder` | 分别由全局隐私播放和隐私目录强制保持原画。尝试开启效果，检查视频未绑定且色值不变。 |
+
+Studio 场景需保持测试视频窗口无遮挡。仅从测试视频区域读取单点色值，不保存截图。故障注入前按路径和进程身份核对测试对象。不要在挂起测试进程期间强制终止脚本。
+
+#### 实播检查播放记录管理与整理
+
+`-CheckRecords` 只操作本次新建的隔离库。请至少安排两次可入库播放，将唯一一次 `approve` 放在最后。该项会在本人验证后检查按次查询、详情与总时长、收藏、标签、清单排序、撤销、待核对及恢复、选择性 CSV 和 JSON 导出、授权调整、上锁与精确删除。导出的临时文件只位于副本目录，核对后立即删除。导出内容和私密文件还会接受明文标记检查。
+
+```powershell
+$probe = './probes/DirectShowProbe/Verify-PrivatePlayback.ps1'
+& $probe -PlayerDirectory $playerDir -Package $standardDir -MatchRegisteredPlayer -Scenario resume,folder,approve -DelayConfirmationMs 1200 -ConfirmationDelivery SkipFirst -CheckRecords
+& $probe -PlayerDirectory $mpvDir -Package $mpvStandardDir -Mpv -Scenario idle,locked,folder,approve -CheckRecords
+& $probe -PlayerDirectory $mpvDir -Package $mpvStandardDir -Mpv -Scenario conceal,concealFour,concealCustom,concealPaused,approve -CheckRecords
+```
+
+mpv 使用安装副本和本地合成影片，通过独立 IPC 读取片长和进度。`idle` 在打开前设为暂停，检查停留超过十秒且实播为零。普通实播使用包内原始插件。仅 mpv 遮蔽用例会用本地源码临时构建带 `POTTRACE_MPV_STOP_PROBE` 的插件，替换隔离副本内的插件。请使用与测试包对应的工作树。这个探针只在测试进程预建的共享内存中写入首次停记的性能计数器值。计时从调用 Windows SendInput 前开始，到采集关闭且当前影片采样状态已清空为止。
+
+遮蔽测试会短暂置前统计窗口。先关闭其他播放器和统计窗口，测试时避免操作键盘。四窗口和改键用例将测试进程限制到两个逻辑处理器，增加短时负载并挂起测试窗口的界面线程 450 毫秒。脚本在发送前检查前台窗口与按键状态。播放器继续推进至少两秒后，核对密文哈希、待处理采样、入库时间线、片段截止时间、重启后停记状态和访客可见范围。
+
+#### 实播检查统计和 Studio 快捷键
+
+仅在明确允许前台输入的交互桌面上运行。先退出两款播放器、统计窗口、后台与 Studio。逐个运行下面的命令，期间不要使用键盘和鼠标。使用解压后的 Studio Full 测试包和本机已校验的公开测试图片 `.tools/beauty-runtime/astronaut.png`。精准面部依赖本机 MediaPipe，可能向 Google 发送使用和性能指标。确认接受后再使用 `-AcceptMetrics`。
+
+```powershell
+.\probes\DirectShowProbe\Verify-PrivatePlayback.ps1 -PlayerDirectory out/beauty-player -Package artifacts/v0.3.4-privacy.12-win11-x64-potplayer-dev-studio-full -MatchRegisteredPlayer -ShortcutTest -AcceptMetrics
+.\probes\DirectShowProbe\Verify-PrivatePlayback.ps1 -PlayerDirectory out/source-mpv -Package artifacts/v0.3.4-mpv.12-win11-x64-mpv-dev-studio-full -Mpv -ShortcutTest -AcceptMetrics
+```
+
+mpv 的源目录应只含播放器原始文件。每次运行创建全新的播放器、凭据和历史目录。探针在三个独立进程周期内依次验证默认快捷键、通过实际设置界面改键、重启后的新旧快捷键。使用 Ctrl + Shift + F1 至 F9 依次测试面板、美颜、原画、撤销、重做、打开统计、本人入口、上锁和遮蔽。未占用的组合才可参与测试。若默认面板或原画组合已被占用，测试 Studio 的加 Shift 备用组合，跳过已被占用的原组合。
+
+发键前核对进程路径、窗口归属、前台和按键状态。按住原画时检查渲染器回执，精修通过已校验的测试窗口产生一笔，再核对撤销和重做后的笔画数。检查临时占用解除后的重新注册、切出统计窗口时释放、管理记录不进入本人验证、重复遮蔽不恢复、加密样本与归档时间。不会在开始菜单注册热键。另用 `tests/packaging/Verify-StartMenuMigration.ps1` 的 `-Previous`、`-Package` 和 `-PlayerDirectory` 在工作区验证 PotPlayer 的旧入口迁移。
+
+#### 隔离实播验证快捷遮蔽
+
+**仅在允许短暂切换前台窗口的交互桌面上执行。** 先退出其他 PotPlayer，执行期间避免操作键盘或切换焦点。只有显式指定本节的遮蔽场景才会用 Windows `SendInput` 发送 Ctrl + Shift + P。`concealCustom` 还会发送 Ctrl + Shift + F9。脚本在发键前核对测试宿主、窗口归属、焦点和相关按键状态，不满足条件就中止。请勿把这组场景加入无人值守测试。
+
+```powershell
+$package = 'artifacts/v0.3.4-privacy.11-win11-x64-potplayer-dev-standard-lite'
+.\probes\DirectShowProbe\Verify-PrivatePlayback.ps1 -PlayerDirectory out/beauty-player -Package $package -MatchRegisteredPlayer -Scenario conceal,concealEarly,concealPaused,concealDual,approve
+```
+
+- `conceal` 在已超过有效时长门槛后遮蔽，核对保留的历史、片段和时间线。
+- `concealEarly` 在约 4.5 秒时遮蔽，继续播放至片尾，不能因此新增有效历史。
+- `concealPaused` 暂停后遮蔽，再让影片播放，统计应保持暂停。
+- `concealDual` 同一安装启动两个播放器，一次按键分别计时。退出后保持遮蔽，重新启动播放器播放另一部完整影片，检查是否产生新样本或改写加密文件。
+- `approve` 可放在最后，使用测试凭据恢复并正常播完影片，验证自动公开只展示许可的别名及一次观看。
+
+高负载场景至少需要 4 个可用逻辑处理器。只将本轮测试播放器、统计宿主及两个临时负载进程限制在相同的两个逻辑处理器上。每次负载进程最长运行 6 秒。脚本打印这两个处理器在发键前后测量区间内的占用率。模拟卡顿时只挂起已核对身份的测试窗口界面线程 450 毫秒，并在 `finally` 恢复。不要在此期间强制退出探针。
+
+```powershell
+.\probes\DirectShowProbe\Verify-PrivatePlayback.ps1 -PlayerDirectory out/beauty-player -Package $package -MatchRegisteredPlayer -Scenario concealLate,concealBusy,concealCustom,concealFour,concealLoad,concealBusy,concealFour,approve
+```
+
+| 场景 | 按键与检查 |
+| --- | --- |
+| `concealLoad` | 双窗口高负载，界面正常响应 |
+| `concealBusy`、`concealFour` | 分别启动两个和四个播放器，叠加高负载与界面卡顿 |
+| `concealCustom` | 保存自定义遮蔽组合，重启后先按旧键确认两路仍在记录，再在高负载和界面卡顿时按新键 |
+| `concealLate` | 片长约 15 秒，在约 14.6 秒处按键，检查片尾是否产生额外记录或自动公开 |
+
+退出播放器后先核对访客结果，再用本轮凭据只读核对加密待归档文件中的所有采集时间。`latest-minus-key` 是最晚采集时间相对按键的毫秒差，正数判为失败。检查不会移动归档位置，随后仍按正常流程解锁，逐条核对最终历史与授权。
+
+探针只给测试副本启用采集诊断。用同一台电脑的性能计数器计算 `key-to-stop`，从调用 `SendInput` 前到桥接拒绝采集、滤镜关闭并完成挂起。计时不含实体键盘硬件和显示器刷新。`last-accepted-minus-key` 是桥接最近一次接受样本与发键的时间差。正数表示消息传递期间内存中仍可能接收样本，是否写入历史需另查。探针比对停记后的密文摘要，解锁核对会话结束时间、片段、时间线和公开授权。停记时允许封存最后一条已确认的旧样本。
+
+### 原始采集探针
+
 本机使用 MSVC 19.51 / CMake Visual Studio 18 2026 / Windows SDK / Python 3.12。Python 依赖：`imageio-ffmpeg`（本次 0.8.1）、`psutil`（7.2.2）、Pillow；UI 配置辅助脚本另需 pywinauto / pywin32。工具路径沿用本仓库已有本机探针约定。
 
 ```powershell

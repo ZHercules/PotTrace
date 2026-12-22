@@ -3,12 +3,36 @@
 #include "PlaybackWarmup.h"
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 using namespace pottrace;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
 GraphFact ready(uint64_t binding,std::string path,uint64_t at,GraphState state=GraphState::Paused){
  GraphFact f;f.binding=binding;f.path=std::move(path);f.at=f.begin=at;f.state=state;f.qualified=true;return f;
 }
 int main(){try{
+ // Time since resume and backwards offset from real DirectShow samples.
+ auto resumePoint=[](uint64_t elapsed,int64_t position,bool resume=true){
+  GraphTimeline timeline;
+  auto fact=ready(1,"C:/resume.mp4",4000,resume?GraphState::Paused:GraphState::Playing);
+  timeline.apply(fact);
+  fact.kind=GraphFactKind::Sample;fact.position=2100;fact.duration=14966;
+  timeline.apply(fact);
+  fact.state=GraphState::Playing;fact.begin=fact.at=4130;
+  if(resume){
+   fact.kind=GraphFactKind::Ready;fact.generation=1;
+   check(timeline.apply(fact).at(0).kind=="Resumed","missing resume");
+  }
+  fact.kind=GraphFactKind::Sample;fact.begin=fact.at=4130+elapsed;fact.position=position;
+  return timeline.apply(fact).at(0);
+ };
+ for(auto [dt,offset]:std::vector<std::pair<int,int>>{{8,1},{2,7},{4,6},{7,2}}){
+  auto jitter=resumePoint(dt,2100-offset);
+  check(!jitter.gap&&jitter.kind=="PositionDiscontinuity"&&jitter.position==2100-offset,"resume clock adjustment caused a false gap");
+ }
+ check(resumePoint(8,2069).gap,"larger retreat after resume lost its gap");
+ check(resumePoint(80,2099).gap,"late retreat lost its gap");
+ check(resumePoint(8,2099,false).gap,"mid-playback retreat lost its gap");
+ check(resumePoint(1800,2099).gap,"missing heartbeat at resume ignored");
  PlaybackWarmup warm;
  auto observePoint=[&](uint64_t at,int64_t pos,uint64_t epoch){
   auto f=ready(1,"C:/one/episode.mp4",at,GraphState::Playing);f.kind=GraphFactKind::Sample;
@@ -56,6 +80,106 @@ int main(){try{
    recoveredStart=warm.accept(p);
   }
   check(recoveredStart.front().at==(playerRunning?1000:1150),"unverified or omitted foreground opening observation");
+ }
+ for(int shift:{-8,0,600}){
+  warm.reset();
+  std::vector<GraphFact> trace;
+  for(int ms=0;ms<=5100;ms+=25){
+   auto state=ms>=2000&&ms<4000?GraphState::Paused:GraphState::Playing;
+   auto p=ready(8,"D:/film.mp4",1000+ms,state);p.opening=42;p.generation=ms<2000?7:ms<4000?9:11;
+   p.confirmationRequired=true;p.foregroundStart=ms==0;
+   if(ms>=1875){p.identityEpoch=2;p.witnessFirst=1489;p.witnessDuration=p.witnessStartDuration=14966;}
+   if(ms==5100)p.witnessNext=2976;
+   auto append=[&]{auto events=warm.accept(p);trace.insert(trace.end(),events.begin(),events.end());};
+   append();
+   p.kind=GraphFactKind::Sample;p.duration=14966;p.position=ms<2000?ms:ms<4000?2000:ms-2000+shift;
+   append();
+  }
+  if(shift==600){
+   check(trace.empty()||std::none_of(trace.begin(),trace.end(),[](auto& e){return e.identityEpoch&&e.at<2875;}),
+         "seek during pause credited earlier playback");
+   continue;
+  }
+  GraphTimeline timeline;std::vector<GraphTransition> boundaries;
+  for(auto& fact:trace)for(auto& e:timeline.apply(fact)){
+   if(e.kind=="MediaOpened"||e.kind=="Paused"||e.kind=="Resumed")boundaries.push_back(e);
+  }
+  check(boundaries.size()==3&&boundaries[0].at==1000&&boundaries[1].at==3000&&boundaries[2].at==5000,
+        "early pause expired the opening or lost pause boundaries");
+ }
+ // Confirmation was held until after a four-second suspension during an
+ // early pause. Keep the observed opening and the hole, never fill the gap.
+ for(bool stable:{false,true}){
+  warm.reset();GraphTimeline timeline;std::vector<GraphTransition> events;
+  for(int ms=0;ms<=11000;ms+=25){
+   if(ms>=3000&&ms<7000)continue;
+   bool pausedNow=ms>=2000&&ms<8000;
+   auto p=ready(8,"D:/film.mp4",1000+ms,pausedNow?GraphState::Paused:GraphState::Playing);
+   p.opening=42;p.generation=ms<2000?7:ms<8000?9:11;
+   p.confirmationRequired=true;p.foregroundStart=ms==0;
+   if(ms>=8250){p.identityEpoch=2;p.witnessFirst=2225;p.witnessDuration=p.witnessStartDuration=14966;}
+   if(ms>=9250)p.witnessNext=3225;
+   auto append=[&]{for(auto& f:warm.accept(p))for(auto& e:timeline.apply(f))events.push_back(e);};
+   append();p.kind=GraphFactKind::Sample;p.duration=14966;
+   p.position=(ms<2000?ms:pausedNow?2000:ms-6000)+(!stable&&ms>=7000?600:0);append();
+  }
+  auto closed=ready(8,"D:/film.mp4",12100);closed.kind=GraphFactKind::Closed;
+  for(auto& f:warm.accept(closed))for(auto& e:timeline.apply(f))events.push_back(e);
+  check(!events.empty()&&std::any_of(events.begin(),events.end(),[](const auto& e){return e.gap;}),
+        "confirmation after suspension allowed publication");
+  check(stable?events.front().at==1000:events.front().at>=9250,"unconfirmed early playback or missing verified start");
+ }
+ for(int first:{375,1375,5375})for(bool foreground:{false,true})for(bool started:{false,true}){
+  warm.reset();
+  std::vector<GraphFact> result;
+  for(int ms=0;ms<=first+1400;ms+=25){
+   auto p=ready(8,"D:/film.mp4",1000+ms,GraphState::Playing);p.kind=GraphFactKind::Sample;
+   p.confirmationRequired=true;p.duration=14966;p.position=ms;p.foregroundStart=foreground&&ms==0;
+   p.positionDiscontinuity=ms==0;
+   if(ms>=first+400){
+    p.identityEpoch=2;p.witnessFirst=first;p.witnessDuration=14966;
+    if(started)p.witnessStartDuration=14966;
+    if(ms==first+1400)p.witnessNext=first+1000;
+   }
+   result=warm.accept(p);
+  }
+  auto expected=foreground&&started?0:first;
+  check(!result.empty()&&result.front().at==uint64_t(1000+expected)&&result.front().position==expected,
+        "delayed callback lost a verified opening or credited unobserved playback");
+ }
+ for(int delay:{1800,1825,2000,3000,4050})for(bool missingFirst:{false,true}){
+  warm.reset();GraphTimeline clock;std::vector<uint64_t> opens;
+  for(int ms=0;ms<=6200;ms+=25){
+   auto p=ready(8,"D:/film.mp4",1000+ms,GraphState::Playing);p.confirmationRequired=true;
+   if(ms>=2000){
+    p.identityEpoch=2;p.witnessDuration=p.witnessStartDuration=14966;
+    if(!missingFirst||ms>=3000)p.witnessFirst=missingFirst?2500:1500;
+    if(ms>=2000+delay)p.witnessNext=missingFirst?3500:2500;
+   }
+   auto apply=[&]{for(auto& fact:warm.accept(p))for(auto& e:clock.apply(fact))
+    if(e.kind=="MediaOpened")opens.push_back(e.at);};
+   apply();
+   p.kind=GraphFactKind::Sample;p.position=ms;p.duration=14966;p.foregroundStart=ms==0;
+   apply();
+  }
+  check(opens.size()==1&&opens.front()==(delay>4000?3000:1000),"split Time delivery lost verified start or exceeded deadline");
+ }
+ for(auto barrier:{"opening","policy","jump","missing","discontinuity"}){
+  warm.reset();
+  for(int ms=0;ms<=2500;ms+=25){
+   auto p=ready(8,"D:/film.mp4",1000+ms,GraphState::Playing);p.kind=GraphFactKind::Sample;
+   p.confirmationRequired=true;p.duration=14966;p.position=ms;p.foregroundStart=ms==0;
+   auto reason=std::string_view(barrier);
+   p.opening=reason=="opening"&&ms>=500?2:1;
+   p.policyEpoch=reason=="policy"&&ms>=500?2:1;
+   if(reason=="jump"&&ms==500)p.position=2000;
+   if(reason=="missing"&&ms>=500&&ms<700)continue;
+   p.positionDiscontinuity=reason=="discontinuity"&&ms==500;
+   if(ms>=1500){p.identityEpoch=2;p.witnessFirst=1375;p.witnessDuration=p.witnessStartDuration=14966;}
+   if(ms==2500)p.witnessNext=2375;
+   auto events=warm.accept(p);
+   check(events.empty()||events.front().at>=1500,"startup crossed a break in the evidence");
+  }
  }
  GraphTimeline t;
  check(t.apply(ready(1,"C:/not-ready.mp4",90,GraphState::Stopped)).empty(),"stopped connected renderer must not admit a movie");

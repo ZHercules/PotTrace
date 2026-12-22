@@ -3,6 +3,7 @@
 #include <cmath>
 #include <optional>
 #include <string_view>
+#include <string>
 
 namespace pottrace::mpv {
 struct Sample {
@@ -10,6 +11,33 @@ struct Sample {
     double rate;
     std::string_view kind, state;
     bool gap=false;
+    std::string stamp{};
+};
+
+// Keep the sampler at full resolution for discontinuity detection. This
+// second stage has no wire sequence or persistence state and is discarded
+// on policy changes. Flush the actual preceding point before every edge.
+class SnapshotGate {
+    std::optional<Sample> sent, held;
+public:
+    template<class Emit> void offer(const Sample& point,Emit emit) {
+        if(sent && point.kind=="Snapshot" && !point.gap && point.state==sent->state &&
+           point.rate==sent->rate && point.at>(held ? held->at : sent->at)){
+            auto elapsed=point.at-sent->at;
+            auto delta=point.position-sent->position;
+            bool paused=point.state=="Paused" && !delta && elapsed<=1500;
+            bool advancing=point.state=="Playing" && elapsed<=500 && delta<=500 &&
+                point.position>(held ? held->position : sent->position) &&
+                std::abs(delta-elapsed*point.rate)<=500;
+            if(paused || advancing){
+                if(elapsed<(paused ? 1000 : 250)){held=point;return;}
+                held.reset();
+            }
+        }
+        if(held){emit(*held);held.reset();}
+        emit(point);
+        sent=point;
+    }
 };
 
 // Position comes from mpv, elapsed time from the monotonic clock.
