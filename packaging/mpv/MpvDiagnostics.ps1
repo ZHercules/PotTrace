@@ -16,7 +16,7 @@ function Read-MpvBundle {
     $base=[IO.Path]::GetFullPath("$PSScriptRoot\payload\")
     $files=@{}
     foreach($file in $manifest.Files){
-        if($file.Path -cnotmatch '^(app/(?:[\w-]+/)?[\w-][\w.-]*(?<!\.)|portable_config/(scripts/PotTrace\.dll|mpv\.conf)|PotTraceFace\.addon64|ReShade\.ini|README\.md)\z' -or
+        if($file.Path -cnotmatch '^(app/(?:[\w-]+/)?[\w-][\w.-]*(?<!\.)|app/prerender/vs-coreplugins/README\.md|portable_config/(scripts/PotTrace\.dll|mpv\.conf)|PotTraceFace\.addon64|ReShade\.ini|README\.md)\z' -or
            $file.Path -match '^app/(mpv\.id$|mpv-(managed|repair)\.json$|backup-|data/)' -or
            $file.Path.Contains('..') -or $file.Sha256 -notmatch '^[a-f0-9]{64}\z'){throw 'Invalid package entry'}
         $path=[IO.Path]::GetFullPath((Join-Path $base $file.Path))
@@ -267,14 +267,17 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
                     Add-Check Plugin Core Fail (Get-MpvText 'C 插件缺失或已损坏。' 'C plugin missing or damaged.') (Get-MpvText '使用匹配包修复。' 'Repair with the matching package.')
                     $readyForProbe=$false
                 }
-                $coreBroken=@($fixes.Keys|Where-Object {$_ -ne $plugin -and $_ -notmatch '^(app/(models/|ReShade|PotTrace\.(BeautyPreview|FaceHost))|ReShade|PotTraceFace)'})
+                $coreBroken=@($fixes.Keys|Where-Object {$_ -ne $plugin -and (Get-MpvComponent $_) -eq 'Core'})
                 $imageBroken=@($fixes.Keys|Where-Object {$_ -ne $plugin -and $_ -notin $coreBroken})
                 if($coreBroken){
                     Add-Check Files Core Fail (Get-MpvText '统计组件缺失或校验异常。' 'Tracking files are missing or damaged.') (Get-MpvText '请修复后重新检测。' 'Repair and check again.')
                     $readyForProbe=$false
                 }
                 if($imageBroken){
-                    Add-Check Assets Studio Fail (Get-MpvText '图形组件或模型缺失或已损坏。' 'Graphics files or models missing or damaged.') (Get-MpvText 'Lite 修复需要本地资源目录。' 'Supply local resources for Lite repairs.')
+                    $advice=if(@($imageBroken|Where-Object {!$Bundle.Files.ContainsKey($_)}).Count){
+                        Get-MpvText 'Lite 修复需要本地资源目录。' 'Supply local resources for Lite repairs.'
+                    }else{Get-MpvText '请修复后重新检测。' 'Repair and check again.'}
+                    Add-Check Assets Studio Fail (Get-MpvText '图形组件或模型缺失或已损坏。' 'Graphics files or models missing or damaged.') $advice
                 }
                 if(!$fixes.Count){Add-Check Files Core Pass (Get-MpvText '已安装文件校验通过。' 'Installed file hashes verified.')}
             }
@@ -359,9 +362,12 @@ function Get-MpvCompatibility([string]$Player,$Bundle,[string]$AssetDirectory,[s
             $advice=Get-MpvText '备份或修复后的文件已变化，禁止覆盖。' 'Backup or repaired files changed. Automatic overwrite is blocked.'
             $backup=Read-MpvBackup $Player $Bundle $identity
             if($backup){
-                $canUndo=!$busy -and !$backup.Changed
+                $compatible=Test-MpvUndoCompatibility $Player $backup
+                $canUndo=!$busy -and !$backup.Changed -and $compatible
                 if($backup.Changed){
                     Add-Check Backup Core Warn (Get-MpvText '上次修复后文件有改动。' 'Files changed after the last repair.') $advice
+                }elseif(!$compatible){
+                    Add-Check Backup Core Info (Get-MpvText '无法确认撤销后核心组件的兼容性，已保留此次修复。' 'Undo is unavailable because compatibility of the previous core files cannot be verified.')
                 }else{Add-Check Backup Core Info (Get-MpvText '可撤销上一次文件修复。' 'You can undo the last repair.')}
             }
             $canFix=!$busy -and !$backup.Changed -and $fixes.Count -gt 0 -and !@($checks|Where-Object {$_.Status -eq 'Fail' -and $_.Id -notin 'Files','Plugin','Assets','Renderer','Scripts'}).Count

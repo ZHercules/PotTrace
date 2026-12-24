@@ -8,7 +8,7 @@ import time
 from run_collector_probe import ROOT, guard, psutil, send, u, windows
 
 
-def studio_frame(proc, handle, plugin, modules, query, original):
+def studio_frame(proc, handle, plugin, modules, query):
     """Measure only the owned, stationary color patch. Never save a screenshot."""
     import ctypes
     import json
@@ -106,14 +106,10 @@ def studio_frame(proc, handle, plugin, modules, query, original):
         current, bound = struct.unpack_from("<ii", signal)
         changed = patch()
         print("D3D11", w, h, "bound", bool(bound), "patch", baseline, changed, flush=True)
-        if original:
-            if current or bound or baseline != changed:
-                raise RuntimeError("Original-only policy exposed an effect")
-        else:
-            if not current or abs(current) != bound or changed[1] - baseline[1] < 10:
-                raise RuntimeError("Expected a visible lift on the bound Studio frame")
-            toggle.invoke()
-            until(lambda: patch() == baseline)
+        if not current or abs(current) != bound or changed[1] - baseline[1] < 10:
+            raise RuntimeError("Expected a visible lift on the bound Studio frame")
+        toggle.invoke()
+        until(lambda: patch() == baseline)
         if query(0x5006) != 1:
             raise RuntimeError("Studio changed playback state")
     query(0x5007, 2)
@@ -484,9 +480,9 @@ def play(folder, media, mode):
         print(mode, "playing", duration, "loaded", loaded, flush=True)
         if len(loaded) != 2:
             raise RuntimeError("The installed collector and bridge must both load")
-        studio = mode in ("beauty", "original", "originalFolder")
+        studio = mode in ("beauty", "beautyStopped", "beautyDenied")
         if studio:
-            studio_frame(proc, handle, plugin, modules, query, mode != "beauty")
+            studio_frame(proc, handle, plugin, modules, query)
         if mode in ("locked", "resume", "delayed", "timeout"):
             query(0x5007, 1)
             time.sleep(1)

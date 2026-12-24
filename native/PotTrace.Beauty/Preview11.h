@@ -33,16 +33,16 @@ struct __declspec(uuid("488A49C1-F60C-45E6-ABB2-913821A736DE")) Preview11 {
             r.right-r.left>=160 && r.bottom-r.top>=90;
     }
 
-    bool prepare(ID3D11Device* d,ID3D11Texture2D* back,RECT r) {
+    bool prepare(ID3D11Device* d,ID3D11Texture2D* back,RECT r,unsigned extent=edge) {
         if (!d || !back || d->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0) return false;
         D3D11_TEXTURE2D_DESC desc{};
         back->GetDesc(&desc);
         if (!supports(desc,r)) return false;
         const unsigned width=r.right-r.left,height=r.bottom-r.top;
-        if (blend && format==desc.Format && width==w && height==h) return true;
+        if (blend && format==desc.Format && width==w && height==h && std::max(tw,th)==extent) return true;
         *this={};
         w=width; h=height; format=desc.Format;
-        tw=w*edge/std::max(w,h); th=h*edge/std::max(w,h);
+        tw=w*extent/std::max(w,h); th=h*extent/std::max(w,h);
         if (!validSize(tw,th) || FAILED(d->CreateDeferredContext(0,&commands))) return false;
         D3D11_TEXTURE2D_DESC tex{w,h,1,1,format,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_SHADER_RESOURCE,0,0};
         if (FAILED(d->CreateTexture2D(&tex,nullptr,&source)) ||
@@ -109,7 +109,8 @@ struct __declspec(uuid("488A49C1-F60C-45E6-ABB2-913821A736DE")) Preview11 {
         if (hr==DXGI_ERROR_WAS_STILL_DRAWING) return expired?Late:Waiting;
         return SUCCEEDED(hr)?Rendered:DeviceError;
     }
-    Status shrink(ID3D11Device* d,ID3D11Texture2D* back,RECT r,Channel& c) {
+    Status shrink(ID3D11Device* d,ID3D11Texture2D* back,RECT r,Channel& c,
+                  std::chrono::milliseconds workerWait={}) {
         ComPtr<ID3D11DeviceContext> ctx;
         d->GetImmediateContext(&ctx);
         copy(back,r);
@@ -122,7 +123,9 @@ struct __declspec(uuid("488A49C1-F60C-45E6-ABB2-913821A736DE")) Preview11 {
         // GetTickCount64 may advance by an entire scheduler tick between
         // adjacent polls, even if only microseconds actually elapsed.
         using Clock=std::chrono::steady_clock;
-        const auto limit=Clock::now()+std::chrono::milliseconds(c.paused?50:10);
+        const auto liveUs=c.paused?50000:c.ticket.fps>=45?
+            std::min(4000,presentationBudget(c.ticket.fps,false)*2/5):10000;
+        const auto limit=Clock::now()+(workerWait.count()>0?workerWait:std::chrono::microseconds(liveUs));
         for (;;) {
             HRESULT hr=ctx->Map(read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&mapped);
             const auto status=readStatus(hr,Clock::now()>=limit);
@@ -130,6 +133,11 @@ struct __declspec(uuid("488A49C1-F60C-45E6-ABB2-913821A736DE")) Preview11 {
             if (status!=Waiting) return status;
             SwitchToThread();
         }
+        unpackThumbnail(mapped,c);
+        ctx->Unmap(read.Get(),0);
+        return Rendered;
+    }
+    void unpackThumbnail(const D3D11_MAPPED_SUBRESOURCE& mapped,Channel& c) const {
         for (unsigned y=0;y<th;++y) {
             auto row=static_cast<unsigned char*>(mapped.pData)+y*mapped.RowPitch;
             auto out=&c.rgb[y*tw*3];
@@ -138,8 +146,6 @@ struct __declspec(uuid("488A49C1-F60C-45E6-ABB2-913821A736DE")) Preview11 {
                 out+=3;
             }
         }
-        ctx->Unmap(read.Get(),0);
-        return Rendered;
     }
     bool draw(ID3D11Device* d,ID3D11Texture2D* back,RECT r,Channel& c,Settings s) {
         ComPtr<ID3D11RenderTargetView> target;

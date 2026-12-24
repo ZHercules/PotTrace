@@ -102,6 +102,8 @@ public sealed partial class PrivacyAccess
             {
                 CheckVisibility();
                 service.CheckBulkSpace(path);
+                // Cancellation and locking can interrupt a slow volume probe.
+                CheckVisibility();
                 File.Move(temp, path, true);
                 return true;
             }));

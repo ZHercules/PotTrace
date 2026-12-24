@@ -3,7 +3,9 @@
 #include "PipeTransport.h"
 #include "Samples.h"
 #include "Surface.h"
+#include "StudioPrerender.h"
 #include "TemporaryTiming.h"
+#include "MotionClock.h"
 #include "../PotTrace.Collector/include/CollectorConfig.h"
 #include <filesystem>
 #include <fstream>
@@ -41,6 +43,50 @@ long long now() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
+
+// Expose only clock and binding information to Studio.
+struct Studio {
+    SRWLOCK gate=SRWLOCK_INIT;
+    Surface* screen{};
+    mpv_handle* client{};
+    pottrace::motion::PlaybackClock time;
+    struct Binding {
+        Studio& owner;
+        Binding(Studio& movie,mpv_handle* player,Surface* target):owner(movie){
+            AcquireSRWLockExclusive(&owner.gate);
+            owner.time.change();
+            owner.client=player;
+            owner.screen=target;
+            ReleaseSRWLockExclusive(&owner.gate);
+        }
+        ~Binding(){
+            AcquireSRWLockExclusive(&owner.gate);
+            owner.time.change();
+            owner.client=nullptr;
+            owner.screen=nullptr;
+            ReleaseSRWLockExclusive(&owner.gate);
+        }
+    };
+    uint64_t segment(LONG token) noexcept {
+        if(!TryAcquireSRWLockShared(&gate))return 0;
+        auto result=time.segment(screen,token);
+        ReleaseSRWLockShared(&gate);
+        return result;
+    }
+    double fps(LONG token) noexcept {
+        if(!TryAcquireSRWLockShared(&gate))return 0;
+        auto result=time.fps(screen,token);
+        ReleaseSRWLockShared(&gate);
+        return result;
+    }
+    bool clock(LONG token,pottrace::motion::Clock* out) noexcept {
+        if(!TryAcquireSRWLockShared(&gate))return false;
+        auto valid=time.read(screen,token,out);
+        ReleaseSRWLockShared(&gate);
+        return valid;
+    }
+};
+Studio studio;
 
 void startPanel(const fs::path& root) {
     auto program=root/L"app/PotTrace.BeautyPreview.exe";
@@ -92,15 +138,17 @@ class Playback {
     SnapshotGate snapshots;
     LONG generation=0;
     bool seeking=false, refresh=false;
+    bool studioWaiting=true;
     long long next=0, nextPolicy=0;
     bool loaded=false, anchored=false, capturing=false;
-    bool blocked=false,original=false,lockSent=false;
+    bool blocked=false,lockSent=false;
     bool decided=false,withdrawn=false,signalFailed=false;
     TemporaryTiming timing;
+    StudioPrerender prerender;
     std::string openId;
     void setSurface(bool paused) {
         if (!surface) return;
-        auto current=loaded && !original && !wire.rules->original ? (paused?-generation:generation) : 0;
+        auto current=loaded ? (paused?-generation:generation) : 0;
         InterlockedExchange(&surface->current,current);
         if (!current) InterlockedExchange(&surface->bound,0);
     }
@@ -174,8 +222,9 @@ class Playback {
         loaded=anchored=false;
         openId.clear();
         decided=withdrawn=signalFailed=false;
-        blocked=original=lockSent=false;
+        blocked=lockSent=false;
         setSurface(false);
+        if(surface)prerender.end();
         if (auto end=sampler.close(now(),eof)) {
             push(*end);
             wire.path.clear(); wire.epoch.clear(); wire.playState="Unknown";
@@ -193,18 +242,26 @@ class Playback {
         begin();
     }
     void begin() {
-        // Statistics and Studio have separate permissions. Keep the current
-        // Studio token on a privacy toggle, including when recording is off.
+        // The playback binding is independent of recording and directory policy.
         const bool paused=flag(h,"pause");
-        if ((!capturing || withdrawn) && !wire.rules->needsEffectDecision()) { setSurface(paused); return; }
+        if ((!capturing || withdrawn) && !wire.rules->needsLockDecision()) { setSurface(paused); return; }
         const auto unknown=[&]{
             if (wire.rules->hasDirectories()) {
-                blocked=original=true;
+                blocked=true;
                 if (!lockSent) { emit(wire,"InstanceStarted",now(),utc(),false,true); lockSent=true; }
             }
             setSurface(paused);
         };
         const auto path=property(h,"path");
+        // stdin has no history path. A block-only directory rule is already
+        // satisfied by not recording it. An unresolved lock rule
+        // keeps the same fail-closed behavior as other unknown sources.
+        if(path=="-" || path=="fd://0"){
+            blocked=true;
+            if(wire.rules->needsLockDecision())unknown();
+            else setSurface(paused);
+            return;
+        }
         if (path.empty() || path.find("://")!=std::string::npos) { unknown();return; }
         auto file=fs::path(wide(path));
         if (file.empty()) { unknown();return; }
@@ -216,7 +273,6 @@ class Playback {
         auto decision=wire.rules->decide(candidate);
         decided=true;
         blocked|=decision.block;
-        original|=decision.original;
         setSurface(paused);
         const bool notify=decision.lock && !lockSent;
         lockSent|=notify;
@@ -262,6 +318,17 @@ class Playback {
         if (auto s=sampler.tick(at,ms(pos),rate,paused,flag(h,"paused-for-cache"),seeking)) push(*s);
         seeking=false;
     }
+    void sampleStudio(){
+        if(!loaded || studioWaiting || !surface || !surface->matches(generation))return;
+        const auto epoch=studio.time.segment(surface,generation);
+        const auto tick=GetTickCount64();
+        auto pos=number(h,"time-pos",-1);
+        auto rate=number(h,"speed",-1);
+        int jumping=0,buffering=0;
+        if(pos<0 || rate<=0 || mpv_get_property(h,"seeking",MPV_FORMAT_FLAG,&jumping)<0 ||
+           mpv_get_property(h,"paused-for-cache",MPV_FORMAT_FLAG,&buffering)<0 || jumping || buffering)return;
+        studio.time.sample(surface,generation,epoch,ms(pos),tick,rate);
+    }
     void temporary(){
         if(wire.rules->protectedInstall() && (wire.connection.load()&1))
             wire.activity.report(wire.instance,!loaded ? Activity::Idle :
@@ -289,10 +356,18 @@ class Playback {
     }
 public:
     Playback(mpv_handle* handle,Transport& sender,Surface* view,const fs::path& root)
-        :h(handle),wire(sender),surface(view){wire.policyFile=root/L"Data/capture-policy.json";}
+        :h(handle),wire(sender),surface(view),prerender(handle,root){wire.policyFile=root/L"Data/capture-policy.json";}
     void run() {
-        if (surface) mpv_observe_property(h,2,"current-vo",MPV_FORMAT_NONE);
-        for (auto key:{"pause","speed","paused-for-cache"})
+        Studio::Binding binding(studio,h,surface);
+        if (surface) {
+            mpv_observe_property(h,2,"current-vo",MPV_FORMAT_NONE);
+            mpv_observe_property(h,3,"current-tracks/video/id",MPV_FORMAT_NONE);
+            mpv_observe_property(h,4,"container-fps",MPV_FORMAT_NONE);
+            mpv_observe_property(h,5,"vf",MPV_FORMAT_NONE);
+            mpv_observe_property(h,5,"cscale",MPV_FORMAT_NONE);
+        }
+        mpv_observe_property(h,4,"speed",MPV_FORMAT_NONE);
+        for (auto key:{"pause","paused-for-cache"})
             mpv_observe_property(h,1,key,MPV_FORMAT_NONE);
         checkPolicy(now());
         emit(wire,"InstanceStarted",now(),utc());
@@ -303,9 +378,22 @@ public:
             if (event->event_id==MPV_EVENT_START_FILE || event->event_id==MPV_EVENT_END_FILE ||
                 event->event_id==MPV_EVENT_FILE_LOADED || event->event_id==MPV_EVENT_SHUTDOWN ||
                 event->event_id==MPV_EVENT_QUEUE_OVERFLOW) {
+                studio.time.setFps(0,0);
+                studio.time.change();
+                studioWaiting=true;
                 loaded=false;
                 setSurface(false);
                 nextPolicy=0;
+            }
+            if(event->event_id==MPV_EVENT_SEEK){
+                studioWaiting=true;
+                studio.time.change();
+            }else if(event->event_id==MPV_EVENT_PLAYBACK_RESTART){
+                studioWaiting=false;
+                studio.time.change();
+            }else if(event->event_id==MPV_EVENT_VIDEO_RECONFIG ||
+                     (event->event_id==MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata==3)){
+                studio.time.change();
             }
             checkPolicy(now());
             if (surface && (event->event_id==MPV_EVENT_VIDEO_RECONFIG ||
@@ -329,8 +417,21 @@ public:
                 case MPV_EVENT_PROPERTY_CHANGE: next=0; break;
                 default: break;
             }
+            if(surface && loaded && (event->event_id==MPV_EVENT_FILE_LOADED ||
+               event->event_id==MPV_EVENT_VIDEO_RECONFIG || event->event_id==MPV_EVENT_PLAYBACK_RESTART ||
+               (event->event_id==MPV_EVENT_PROPERTY_CHANGE &&
+                (event->reply_userdata==3 || event->reply_userdata==4)))){
+                studio.time.setFps(number(h,"container-fps",0),number(h,"speed",0));
+            }
             auto at=now();
             if (at>=next) sample(at);
+            // Let mpv start and seek on its own clock. No pause, audio
+            // offset or transport commands are required to build a reserve.
+            if(surface && anchored && !studioWaiting)
+                prerender.update(surface->matches(generation),event->event_id==MPV_EVENT_VIDEO_RECONFIG ||
+                    event->event_id==MPV_EVENT_PLAYBACK_RESTART ||
+                    (event->event_id==MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata==5));
+            sampleStudio();
             temporary();
             if (surface && InterlockedExchange(&surface->redraw,0) && surface->current<0) {
                 // A transparent OSD change requests a new Present without
@@ -343,6 +444,21 @@ public:
         }
     }
 };
+}
+
+extern "C" __declspec(dllexport) double PotTrace_MotionFpsV1(LONG token) noexcept {
+    return studio.fps(token);
+}
+extern "C" __declspec(dllexport) const pottrace::motion::Source* PotTrace_MotionSourceV2() noexcept {
+    using namespace pottrace::motion;
+    static const Source api{
+        sizeof(Source),
+        [](LONG token) noexcept {return studio.segment(token);},
+        [](LONG token,Clock* out) noexcept {return studio.clock(token,out);},
+        // Retain the V2 ABI for old add-ons. A file reader is no longer available.
+        [](LONG,uint64_t,uint64_t,Valid,void*) noexcept {return INVALID_HANDLE_VALUE;}
+    };
+    return &api;
 }
 
 extern "C" __declspec(dllexport) int mpv_open_cplugin(mpv_handle *h) try {

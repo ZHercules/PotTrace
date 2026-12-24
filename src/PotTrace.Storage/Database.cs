@@ -167,6 +167,7 @@ public sealed class Database
             }
             stop.ThrowIfCancellationRequested();
             DiskSpace.Require(path);
+            stop.ThrowIfCancellationRequested();
             File.Move(staged,path,true);
         }
         finally { File.Delete(staged); }

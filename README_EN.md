@@ -145,7 +145,9 @@ Open a local SDR movie with tracking enabled. Choose **Beauty & body** in the hi
 | Body | Head size, waist, leg width and length, smoothing and lightening. Unreliable pose estimates skip affected adjustments. |
 | Person sync | Temporary letters such as A, B and C identify people within the current movie. Manual edits can return after a cut. Sliders apply globally. Changing movies clears person data. |
 
-Use one player instance and keep the filename in its title. Studio needs a confirmed session and video window. Pausing immediately after opening a file can delay the connection. Playback and paused previews depend on the supported renderer. HDR is unsupported. Occlusion, profile views and fast motion can affect tracking.
+Studio uses player signals to identify the current movie and video window. Statistics locks, recording preferences, directory rules and hiding history leave Studio unchanged. Turn effects off in Studio or use the effect toggle shortcut. Playback and paused previews depend on the supported renderer. HDR is unsupported.
+
+Fast turns, occlusion and uncertain tracking can temporarily reduce or disable individual adjustments. At high frame rates, automatic shaping can locate subjects in the background and verify contours in the current picture. Regular playback aligns the previous confirmed displacement field using local motion to reduce jitter. Each frame keeps its own image and masks. On PotPlayer’s built-in D3D11 renderer, automatic adjustments briefly delay the current picture to even out frame timing. The target delay is at most 25 ms and the audio clock stays unchanged. Playback takes priority when an effect misses its deadline. Studio never opens a second copy of the movie. Supported Studio installations offer an optional pre-rendering checkbox, off by default. PotPlayer can request more buffers the next time you open a video. mpv Studio includes a private runtime. Unsupported formats or clocks fall back to live processing. See [setup, buffer depth and timing tests](docs/studio-installed-prerender.md). See the [dynamic reserve, playlist and occlusion tests](docs/studio-dynamic-reserve-validation.md), [frame consistency tests](docs/studio-continuity-validation.md) and [measurements and limits](docs/studio-motion-validation.md).
 
 **Privacy.** PotTrace keeps video frames, face features and manual strokes out of the history database. Person features stay in memory for the current movie. The bundled MediaPipe notice says it may send performance and usage metrics to Google. Review this before opting into AI components. Standard and Basic beauty work without MediaPipe.
 
@@ -240,7 +242,7 @@ python tests/packaging/verify_mpv_editions.py 0.4.0
 python scripts/check-package-paths.py --index
 ```
 
-Packaging writes ZIP files and SHA-256 sidecars to `artifacts`. It checks manifests, paths, runtimes and collector consistency. Keep third-party binaries, models and personal test media out of Git.
+Packaging writes ZIP files such as `v0.4.0-win11-x64-potplayer-dev-studio-lite.zip` and their SHA-256 sidecars to `artifacts`. It checks manifests, paths, runtimes and collector consistency. Keep third-party binaries, models and personal test media out of Git.
 
 For the dedicated PotPlayer Windows 10 build, pass `-Product Studio -Edition Full -Win10Compat` with the same version and asset arguments. See the [maintenance package build instructions](docs/maintenance.md) for Update, Upgrade and resource indexes.
 

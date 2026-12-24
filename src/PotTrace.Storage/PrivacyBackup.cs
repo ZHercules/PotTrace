@@ -52,6 +52,8 @@ public sealed partial class PrivacyService
             {
                 cancel.Token.ThrowIfCancellationRequested();
                 CheckBulkSpace(destination);
+                ObjectDisposedException.ThrowIf(owner.Revoked, owner);
+                cancel.Token.ThrowIfCancellationRequested();
                 File.Move(request.Stage, destination);
                 return true;
             });

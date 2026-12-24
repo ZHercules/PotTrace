@@ -114,19 +114,21 @@ $managedNames=$pluginNames+@('pottrace-bridge.ini')
 if($collector){
  $managedNames+='pottrace-collector.ini'
  $ax=Join-Path $pluginDir 'PotTrace.Collector.ax'
+ $withFeed=[bool]($modern -and $beauty)
+ $oldFeed=[bool]$previous.StudioFeed
  if([bool]$previous.RegistryBackend -ne [bool]$registryBackend -and $previous.Collector){throw (Get-SetupText '播放器配置方式已改变，请先检查原有安装。')}
  if($registryBackend){
   $playerProfileKey=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\DAUM\PotPlayerMini64',$true)
   if(-not $playerProfileKey){throw (Get-SetupText '无法访问播放器当前用户配置。')}
-  if($previous.Collector){Assert-RegistryCollectorList $playerProfileKey $ax}
+  if($previous.Collector){Assert-RegistryCollectorList $playerProfileKey $ax $oldFeed}
   elseif($playerProfileKey.GetSubKeyNames() -contains 'Override'){throw (Get-SetupText '已有外部滤镜配置，无法以空列表方式安装。')}
  }elseif($previous.Collector){
   $hadTerminator=[bool]$previous.HadTerminator
-  $null=Remove-CollectorOverride $iniBefore $ax $hadTerminator
-  $iniAfter=$iniBefore
+  $clean=Remove-CollectorOverride $iniBefore $ax $hadTerminator $oldFeed
+  $iniAfter=if($withFeed -ne $oldFeed){Add-CollectorOverride $clean $ax $withFeed}else{$iniBefore}
  }else{
   $hadTerminator=@(Get-OverrideSections $iniBefore).Count -gt 0
-  $iniAfter=Add-CollectorOverride $iniBefore $ax
+  $iniAfter=Add-CollectorOverride $iniBefore $ax $withFeed
  }
 }elseif($previous.Collector){throw (Get-SetupText '请先卸载正式采集器再切换后端。')}
 foreach($name in $managedNames){
@@ -155,6 +157,7 @@ $setupChange=$null
 $rollbackOK=$true
 $iniChanged=$false
 $registryChanged=$false
+$registryRemoved=$false
 try{
  [void][IO.Directory]::CreateDirectory($versionDir)
  $studio="$PackagePath\studio"
@@ -253,9 +256,14 @@ try{
   $record.LibraryHash=$build.Dll
   $record.Collector=$true
   $record.HadTerminator=$hadTerminator
+  if($withFeed){$record.StudioFeed=$true}
   if($registryBackend){
    $record.RegistryBackend=$true
-   if(-not $previous.Collector){New-RegistryCollectorList $playerProfileKey $ax;$registryChanged=$true}
+   if($previous.Collector -and $withFeed -ne $oldFeed){
+    Remove-RegistryCollectorList $playerProfileKey $ax $oldFeed
+    $registryRemoved=$true
+   }
+   if(!$previous.Collector -or $registryRemoved){New-RegistryCollectorList $playerProfileKey $ax $withFeed;$registryChanged=$true}
   }elseif($iniBefore -cne $iniAfter){Save-PlayerIni $playerIni $iniBefore $iniAfter;$iniChanged=$true}
  }
  if($withMenu){$record.MenuShortcut=$menuLink}
@@ -265,8 +273,8 @@ try{
   foreach($name in 'pottrace-bridge.ini','pottrace-collector.ini'){$record.ConfigHashes[$name]=(Get-FileHash -LiteralPath "$pluginDir\$name").Hash}
   Assert-PlayerPayload $record $pluginDir $manifest $PackagePath
   Assert-DesktopRuntime $versionDir $edition
-  if($registryBackend){Assert-RegistryCollectorList $playerProfileKey $ax}
-  else{$null=Remove-CollectorOverride (Read-PlayerIni $playerIni) $ax $hadTerminator}
+  if($registryBackend){Assert-RegistryCollectorList $playerProfileKey $ax $withFeed}
+  else{$null=Remove-CollectorOverride (Read-PlayerIni $playerIni) $ax $hadTerminator $withFeed}
  }
  [IO.File]::WriteAllText($ownership,($record|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
  if($ConfigureEnvironment -and $collector){
@@ -283,7 +291,12 @@ try{
 }catch{
  $originalError=$_
  if($receiptCreated){[IO.File]::Delete($receiptPath)}
- if($registryChanged){try{Remove-RegistryCollectorList $playerProfileKey $ax}catch{$rollbackOK=$false;Write-Warning (Get-SetupText '注册表滤镜回退失败：{0}' $_)}}
+ if($registryChanged -or $registryRemoved){
+  try{
+   if($registryChanged){Remove-RegistryCollectorList $playerProfileKey $ax $withFeed}
+   if($registryRemoved){New-RegistryCollectorList $playerProfileKey $ax $oldFeed}
+  }catch{$rollbackOK=$false;Write-Warning (Get-SetupText '注册表滤镜回退失败：{0}' $_)}
+ }
  if($iniChanged){try{Save-PlayerIni $playerIni $iniAfter $iniBefore}catch{$rollbackOK=$false;Write-Warning (Get-SetupText '滤镜配置回退失败：{0}' $_)}}
  if($changed){
   try{Restore-Activation $paths $before}catch{throw (Get-SetupText '安装失败，无法自动恢复，请保留 {0} 下的回退文件。{1} / {2}' $versionDir $originalError $_)}

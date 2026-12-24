@@ -188,7 +188,12 @@ public sealed partial class PrivacyService
             // Concealment can revoke the sample during projection or serialization.
             // A disconnect only closes the last already-confirmed observation.
             if (sample!=null && CaptureStopped) return false;
-            vault.Append(bytes);
+            vault.Append(bytes,publications.Count switch
+            {
+                0 => null,
+                1 => Guid.ParseExact(publications[0].Row.Key,"N"),
+                _ => Guid.Empty
+            });
         }
         finally { CryptographicOperations.ZeroMemory(bytes); }
         foreach (var s in update.Sessions) current.Remove(s.InstanceId);

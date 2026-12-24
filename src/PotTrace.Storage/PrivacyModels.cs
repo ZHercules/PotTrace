@@ -20,7 +20,7 @@ public sealed record SharingSnapshot(bool Hidden, PrivacyGrant[] Grants);
 public sealed record RuleGroup(string Alias, int Count, VisibleFields Fields);
 public sealed record RuleImpact(int Withdrawn, int Narrowed, RuleGroup[] Groups, SharingSnapshot Expected);
 public sealed record PrivacyDirectory(string Path, bool Recursive = true, bool Record = false,
-    bool HideExisting = true, bool AllowPublish = false, bool Lock = true, bool Original = false, bool Exception = false);
+    bool HideExisting = true, bool AllowPublish = false, bool Lock = true, bool Exception = false);
 public sealed record PublishRule(string Directory, string Alias, VisibleFields Fields = VisibleFields.Summary,
     bool Recursive = true, bool IncludePrivacy = false, CaptureMode? Mode = null, DayOfWeek? Day = null,
     bool Enabled = true, bool FileSource = false, DateOnly? From = null, DateOnly? To = null, DayOfWeek? ThroughDay = null)
@@ -64,7 +64,6 @@ public sealed record PrivacySettings
     public bool Hidden { get; init; } = true;
     public bool MouseEntry { get; init; } = true;
     public int IdleMinutes { get; init; } = 5;
-    public bool Original { get; init; }
     public PrivacyDirectory[] Directories { get; init; } = [];
     public PublishRule[] Rules { get; init; } = [];
 }

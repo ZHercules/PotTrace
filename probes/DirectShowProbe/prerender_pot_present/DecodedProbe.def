@@ -1,0 +1,4 @@
+LIBRARY DecodedProbe.ax
+EXPORTS
+ DllGetClassObject PRIVATE
+ DllCanUnloadNow PRIVATE

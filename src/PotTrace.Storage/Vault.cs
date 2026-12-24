@@ -176,16 +176,23 @@ public sealed partial class PrivacyVault
         if(signed.Length>8*1024*1024) throw new InvalidDataException("Policy too large.");
         var previous=PolicyFile(state.Revision);
         Write(PolicyFile(revision),signed,replace:true);
-        Save(next with { Revision=revision,PolicyHash=SHA256.HashData(signed),NextCapture=0 });
+        Save(next with { Revision=revision,PolicyHash=SHA256.HashData(signed),NextCapture=0,PendingPublicId=null });
         this.policy=policy.ToArray();
         Retire(()=>File.Delete(previous));
     }
 
-    public void Append(byte[] plaintext)
+    public void Append(byte[] plaintext) => Append(plaintext,null);
+
+    internal void Append(byte[] plaintext,Guid? publication)
     {
         Check();
         var next=Inbox.Append(state.Tail,state.WriterSeed,plaintext);
-        Save(state with { Tail=next });
+        // Commit the obligation together with the sealed grant. An existing
+        // obligation must not be replaced by a later, unrelated publication.
+        // Multiple outstanding grants require an owner rebuild.
+        var pending=publication==null ? state.PendingPublicId :
+            state.PendingPublicId==null ? publication : Guid.Empty;
+        Save(state with { Tail=next,PendingPublicId=pending });
     }
 
     public void Drain(VaultOwner owner,Action<byte[]> import) =>
@@ -354,7 +361,7 @@ public sealed partial class PrivacyVault
                 previous?.MatchingKey ?? VaultKeys.RandomKey(),previous?.PublicKeyMaterial ?? VaultKeys.RandomKey(),
                 VaultPosition.First(),VaultPosition.First(),UserPaused:previous?.UserPaused ?? false,
                 Restrictions:previous?.state.Restrictions, Published:previous?.state.Published,
-                Concealed:previous?.Concealed ?? false);
+                Concealed:previous?.Concealed ?? false,PendingPublicId:previous?.state.PendingPublicId);
             var result=new PrivacyVault(directory,binding);
             using var verifyPassword=result.Decrypt(password,false);
             using var verifyRecovery=result.Decrypt(recovery,true);

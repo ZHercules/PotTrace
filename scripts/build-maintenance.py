@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+from history_contract import require_history_reader
 
 SETUP = Path(__file__).resolve().parents[1] / 'packaging'
 VERSION = r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?'
@@ -85,6 +86,7 @@ def load_source(path, identity, blobs):
                 raise ValueError(f'Invalid payload: {key}')
             blobs.setdefault(sha, data)
             item.update(Sha256=sha, Size=len(data))
+        require_history_reader(meta, lambda name: source.read(files[prefix + name]))
         return meta
 
 
@@ -101,7 +103,9 @@ def dependency(key):
     if key.startswith(('app/SQLitePCLRaw.', 'app/e_sqlite3.', 'app/Microsoft.Data.Sqlite.',
                        'app/e_sqlcipher.', 'app/libsodium.', 'app/Sodium.Core.')):
         return 'sqlite'
-    if key.startswith('app/') and not key.startswith(('app/PotTrace', 'app/ReShade',
+    # Keep the private mpv filter in both Studio programs. It does not
+    # require the large shared .NET runtime archive on Lite.
+    if key.startswith('app/') and not key.startswith(('app/PotTrace', 'app/ReShade', 'app/prerender/',
             'app/Assets.json', 'app/installation.json', 'app/DirectShow-')):
         return 'runtime'
     return None

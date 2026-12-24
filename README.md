@@ -145,7 +145,9 @@ mpv 用户请按上面的 [mpv 安装](#mpv-安装)步骤使用 Studio。以下�
 | 美体 | 小头、瘦身、瘦腿、长腿、磨皮、美白。定位不可靠时跳过受影响的效果。 |
 | 人物同步 | 用 A、B、C 等临时代号区分人物。仅同步手动精修，滑块对全局生效。切镜后可恢复，换片清除。 |
 
-**使用边界**　美颜需要可确认的统计会话和视频窗口。请使用单个播放器实例并在标题中保留文件名。首次打开后过早暂停，可能需要等待统计连接才能启用效果。暂不支持 HDR，未验证的渲染器不会被自动切换。人脸和身体定位仍受遮挡、侧脸和快速运动影响。
+**使用边界**　Studio 通过播放器信号确认当前影片和视频窗口。统计上锁、停记、目录规则和快捷遮蔽都不影响美颜。需要停止时在 Studio 关闭效果，或使用效果开关快捷键。暂不支持 HDR，未验证的渲染器不会被自动切换。
+
+**运动稳定**　人物快速转向、被挡住或定位不可靠时，受影响的部位会减弱或暂时恢复原画。高帧率播放时，常用的自动塑形会在后台定位，在当前画面核对轮廓。常规播放会按局部运动对齐上一帧已确认的形变，减轻细微抖动。每帧只使用自身的画面和遮罩。PotPlayer 内置 D3D11 自动调节会按片源帧率短暂延迟当前画面的显示，目标最多 25 毫秒，音频时钟不变。效果赶不上时优先播放视频。Studio 不额外打开影片。支持的常规 Studio 安装可在面板勾选「提前渲染，稳定画面」，默认关闭。PotPlayer 在下次打开影片时可争取更多缓冲，mpv 随 Studio 提供专用运行库。片源、渲染器或时钟不满足条件时使用当前帧。见[启用方法、成片储备与音画同步实测](docs/studio-installed-prerender.md)。详见[动态储备、换片与遮挡实测](docs/studio-dynamic-reserve-validation.md)、[跨帧实测](docs/studio-continuity-validation.md)、[运动稳定实测](docs/studio-motion-validation.md)及[成片储备和限制](docs/studio-reserve-validation.md)。
 
 **隐私**　PotTrace 不将视频帧、人脸特征或精修笔画写入历史库。人物特征仅在本次影片的处理进程内使用。MediaPipe 随附的 NOTICE 说明其可能向 Google 发送性能和使用指标。安装 AI 组件前请确认接受，基础美颜与 Standard 不需要 MediaPipe。
 
@@ -273,7 +275,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 python -m unittest discover -s tests/probes
 
 # 仅构建 Standard Lite 和 Standard Full
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -Product Standard
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -Product Standard -Version 0.4.0-local
 ```
 
 ### 构建 Studio
@@ -288,7 +290,7 @@ python tests/packaging/verify_editions.py 0.4.0
 python scripts/check-package-paths.py --index
 ```
 
-此命令生成 Standard Lite、Standard Full 和 Studio Lite，文件名形如 `v0.3.4-win11-x64-potplayer-dev-studio-lite.zip`。用 `-Product` 和 `-Edition` 限定组合。若要同时构建 Studio Full，另传 `-OfflineSetup $setup`，其中 `$setup` 指向固定版本的 ReShade Addon 安装文件。第三方运行库、模型与本地测试素材不提交 Git。打包脚本只写入本地 artifacts，检查文件清单、隐私路径、运行时、采集器一致性和 SHA-256，并为每个 ZIP 生成校验文件。
+此命令生成 Standard Lite、Standard Full 和 Studio Lite，文件名形如 `v0.4.0-win11-x64-potplayer-dev-studio-lite.zip`。用 `-Product` 和 `-Edition` 限定组合。若要同时构建 Studio Full，另传 `-OfflineSetup $setup`，其中 `$setup` 指向固定版本的 ReShade Addon 安装文件。第三方运行库、模型与本地测试素材不提交 Git。打包脚本只写入本地 artifacts，检查文件清单、隐私路径、运行时、采集器一致性和 SHA-256，并为每个 ZIP 生成校验文件。
 
 另建 Windows 10 兼容包时，使用同一版本号和资源参数，并指定 `-Product Studio -Edition Full -Win10Compat`。维护包和资源索引的构建见[维护包说明](docs/maintenance.md#生成与验收)。
 

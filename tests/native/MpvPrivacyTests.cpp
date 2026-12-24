@@ -1,5 +1,6 @@
 #include "../../native/PotTrace.Mpv/Plugin.cpp"
 #include "PrivacyFixture.h"
+#include "MotionSourceFixture.h"
 #include <iostream>
 #include <functional>
 
@@ -12,6 +13,8 @@ struct mpv_handle {
     mpv_event event{};
     unsigned step=0,pathQueries=0,clockQueries=0;
     unsigned stateQueries=0;
+    double sourceFps=59.94,speed=1.5;
+    unsigned fpsQueries=0;
     bool paused=false,buffering=false,unreliable=false;
     std::function<mpv_event_id()> next;
 };
@@ -25,7 +28,12 @@ int main() try {
         return nullptr;
     };
     mpv_get_property=[](mpv_handle* h,const char* name,mpv_format format,void* data){
-        if(format==MPV_FORMAT_DOUBLE){++h->clockQueries;*static_cast<double*>(data)=73.445;}
+        if(format==MPV_FORMAT_DOUBLE){
+            const std::string_view key(name);
+            if(key=="container-fps"){++h->fpsQueries;*static_cast<double*>(data)=h->sourceFps;}
+            else if(key=="speed")*static_cast<double*>(data)=h->speed;
+            else {++h->clockQueries;*static_cast<double*>(data)=73.445;}
+        }
         else if(format==MPV_FORMAT_FLAG){
             const std::string_view key(name);
             if(key=="paused-for-cache"){
@@ -84,7 +92,7 @@ int main() try {
             recording=wire.epoch;
             f.protect(2,{{32,{}}});f.update(2,true);Sleep(60);return MPV_EVENT_NONE;
         case 5:
-            require(view.current==0 && wire.outgoing.empty() && wire.path.empty(),"forced original retained old playback");
+            require(view.current>0 && wire.outgoing.empty() && wire.path.empty(),"legacy pause interfered with Studio or retained history");
             f.protect(3,{});f.update(3);Sleep(60);return MPV_EVENT_NONE;
         case 6:
             require(!recording.empty() && recording==wire.epoch,"policy change invented a new open");
@@ -93,7 +101,7 @@ int main() try {
             h.path=utf8(f.blocked.native());h.pathQueries=h.clockQueries=0;
             return MPV_EVENT_FILE_LOADED;
         case 8:
-            require(h.pathQueries==0 && h.clockQueries==0 && view.current==0,"manual stop still sampled media");
+            require(h.pathQueries==0 && h.clockQueries==0 && view.current>0,"manual stop still sampled media");
             f.protect(5,{});f.update(5);Sleep(60);return MPV_EVENT_NONE;
         default:
             require(!wire.epoch.empty() && wire.epoch!=recording && view.current>0,"new open did not reset epoch");
@@ -230,5 +238,116 @@ int main() try {
         Sleep(125);return MPV_EVENT_NONE;
     };
     Playback(&h,preview,nullptr,f.root).run();
+    // Drive a bound Studio movie while recording is off. Policy changes
+    // must not invent a seek or resume reading the history clock.
+    f.protect(10,{{128,{}}});f.update(10,true);
+    Transport motion;
+    Surface screen{};screen.rendererReady=1;
+    h={};h.path=utf8(f.ordinary.native());
+    auto& api=motion_fixture::api();
+    motion_fixture::Clock stamp{};
+    uint64_t epoch=0;
+    LONG token=0;
+    h.next=[&]{
+        switch(++h.step){
+        case 1:return MPV_EVENT_FILE_LOADED;
+        case 2:
+            token=screen.current;
+            require(token>0&&!api.segment(token)&&!h.pathQueries&&!h.clockQueries,"queried an unbound movie");
+            require(!motion_fixture::fps(token),"unbound mpv frame rate visible");
+            screen.bound=token;
+            require(std::abs(motion_fixture::fps(token)-89.91)<1e-9,"missing rate at file load before restart");
+            return MPV_EVENT_PLAYBACK_RESTART;
+        case 3:
+            epoch=api.segment(token);
+            require(epoch && api.clock(token,&stamp) && stamp.segment==epoch && stamp.positionMs==73445 &&
+                    stamp.rate==1.5 && !stamp.paused,"Studio clock unavailable with history stopped");
+            require(api.acquire(token,epoch,0,motion_fixture::allowed,nullptr)==INVALID_HANDLE_VALUE && !h.pathQueries,
+                    "an unapproved attempt queried the source");
+            require(api.acquire(token,epoch,1,motion_fixture::allowed,nullptr)==INVALID_HANDLE_VALUE,
+                    "path-only movie received read access");
+            f.protect(11,{{129,{}}});f.update(11,true);Sleep(65);
+            return MPV_EVENT_NONE;
+        case 4:
+            require(api.segment(token)==epoch,"statistics policy reset the Studio segment");
+            require(motion.path.empty()&&motion.epoch.empty(),"Studio forced an open in history");
+            for(auto& packet:motion.outgoing)
+                require(packet.json.find("\"positionMs\":73445")==packet.json.npos &&
+                        packet.json.find(h.path)==packet.json.npos,"Studio disclosed the clock or file to history");
+            return MPV_EVENT_SEEK;
+        case 5:
+            require(api.segment(token)!=epoch&&!api.clock(token,&stamp),"seek retained the previous timeline");
+            return MPV_EVENT_PLAYBACK_RESTART;
+        case 6:
+            require(api.clock(token,&stamp)&&stamp.segment!=epoch,"playback restart reused the old timeline");
+            epoch=stamp.segment;
+            h.event.reply_userdata=3;
+            return MPV_EVENT_PROPERTY_CHANGE;
+        case 7:
+            require(api.segment(token)!=epoch,"video track change retained the previous segment");
+            h.sourceFps=120;
+            return MPV_EVENT_VIDEO_RECONFIG;
+        case 8:
+            require(motion_fixture::fps(token)==180,"video reconfiguration lost high source frame rate");
+            h.speed=0.5;h.event.reply_userdata=4;
+            return MPV_EVENT_PROPERTY_CHANGE;
+        case 9:{
+            auto count=h.fpsQueries;
+            for(int i=0;i<200;++i)require(motion_fixture::fps(token)==60,"speed change lost");
+            require(h.fpsQueries==count&&!motion_fixture::fps(token+1),"frame-rate query polled player or crossed films");
+            h.sourceFps=0;
+            return MPV_EVENT_VIDEO_RECONFIG;
+        }
+        case 10:
+            require(!motion_fixture::fps(token),"missing source rate reused previous reconfiguration");
+            return MPV_EVENT_END_FILE;
+        default:
+            require(!api.segment(token)&&!api.clock(token,&stamp)&&!motion_fixture::fps(token),"ended movie still published a time");
+            return MPV_EVENT_SHUTDOWN;
+        }
+    };
+    Playback(&h,motion,&screen,f.root).run();
+    // Redirected input has no recordable name, even when "-" happens to
+    // exist in the working directory. A block-only rule must not evict the
+    // Studio binding on resume. Keep the conservative unknown-source lock.
+    for(auto input:{"-","fd://0"}){
+        Transport redirected;
+        f.protect(12,{{129,{}},{67,f.hidden}});f.update(12,true);
+        h={};h.path=input;
+        h.next=[&]{
+            switch(++h.step){
+            case 1:return MPV_EVENT_FILE_LOADED;
+            case 2:
+                token=screen.current;
+                require(token>0,"paused history removed redirected Studio binding");
+                screen.bound=token;
+                return MPV_EVENT_PLAYBACK_RESTART;
+            case 3:
+                epoch=api.segment(token);
+                f.protect(13,{{67,f.hidden}});f.update(13);Sleep(65);
+                return MPV_EVENT_NONE;
+            case 4:
+                require(screen.current==token && epoch && api.segment(token)==epoch,
+                        "block-only history rule disabled redirected Studio");
+                require(redirected.path.empty()&&redirected.epoch.empty(),"redirected input entered history");
+                f.protect(14,{{11,f.hidden}});f.update(14);Sleep(65);
+                return MPV_EVENT_NONE;
+            default:
+                require(screen.current==token&&screen.bound==token&&!redirected.outgoing.empty()&&
+                    redirected.outgoing.back().json.find("\"privacyLock\":true")!=std::string::npos,
+                    "unknown directory bypassed lock safety");
+                return MPV_EVENT_SHUTDOWN;
+            }
+        };
+        Playback(&h,redirected,&screen,f.root).run();
+        f.protect(15,{{5,f.hidden}});f.update(15);
+        h={};h.path=input;
+        h.next=[&]{
+            if(++h.step==1)return MPV_EVENT_FILE_LOADED;
+            require(screen.current>0 && redirected.path.empty(),"legacy directory flag disabled Studio or recorded stdin");
+            return MPV_EVENT_SHUTDOWN;
+        };
+        Playback(&h,redirected,&screen,f.root).run();
+    }
     return 0;
 } catch(const std::exception& ex){std::cerr<<ex.what()<<'\n';return 1;}

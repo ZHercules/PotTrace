@@ -13,6 +13,24 @@ public sealed class PrivacyServiceTests : IDisposable
     private string Media => Path.Combine(root, "unique_private_test_name.mp4");
 
     [Fact]
+    public async Task PasswordSetupAndPrivacyChangesLeaveStudioSettingsAlone()
+    {
+        Directory.CreateDirectory(root);
+        var setting = Path.Combine(root, "studio-prerender-v1.txt");
+        File.WriteAllText(setting, "1");
+        File.WriteAllText(Path.Combine(root, "studio-read-ahead.txt"), "12345");
+        var service = await Create();
+        service.Pause();
+        service.Conceal();
+        using (var owner = service.Unlock(Password))
+            owner.Save(owner.Settings with { Active=true, Directories=[new(root)] });
+        service.Lock();
+        Assert.Equal("1", File.ReadAllText(setting));
+        var policy = PrivacyVault.Open(root).Policy;
+        Assert.DoesNotContain("Studio", System.Text.Encoding.UTF8.GetString(policy));
+    }
+
+    [Fact]
     public async Task LockedSnapshotsStaySmallWithoutCoalescingOrDroppingConfirmedObservations()
     {
         var svc=await Create();
@@ -373,6 +391,51 @@ public sealed class PrivacyServiceTests : IDisposable
             Assert.Equal("original", File.ReadAllText(path));
         }
         finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnpublishedRestrictionNeverRevivesOldGuestFields(bool restart)
+    {
+        var service=await Create();
+        var first=Directory.CreateDirectory(Path.Combine(root,"first")).FullName;
+        var other=Directory.CreateDirectory(Path.Combine(root,"other")).FullName;
+        void Finish(int start,string folder)
+        {
+            var epoch=Guid.NewGuid();
+            var path=Path.Combine(folder,"film.mp4");
+            File.WriteAllBytes(path,[]);
+            Observe(service,epoch,start,path:path);
+            Observe(service,epoch,start+12000,true,path);
+        }
+        using (var owner=service.Unlock(Password))
+        {
+            Finish(0,first);
+            var session=Assert.Single(owner.History()).Session;
+            owner.Share(false,[new(session.SessionId,"Group",VisibleFields.Summary)]);
+            owner.Save(owner.Settings with { Rules=[new(first,"Group",VisibleFields.Count),
+                new(other,"Other",VisibleFields.Count)] });
+        }
+        Assert.NotNull(Assert.Single(service.Guest()).PlayedMs);
+        var revision=PrivacyPolicy.Decode(PrivacyVault.Open(root).Policy).Revision;
+        // The sealed grant succeeds while the independent public ledger is busy.
+        using (File.Open(PublicationLedger.PathFor(root,revision),FileMode.Open,FileAccess.Read,FileShare.None))
+            Finish(13000,first);
+        Assert.Empty(service.Guest());
+        if (restart) service=PrivacyService.Open(root);
+        else Finish(26000,other); // A different alias cannot settle the missing grant.
+        Assert.Empty(service.Guest());
+        service=PrivacyService.Open(root);
+        Assert.Empty(service.Guest());
+        using var recovered=service.Unlock(Password);
+        int expected=restart ? 2 : 3;
+        Assert.Equal(expected,recovered.History().Count);
+        var visible=service.Guest();
+        Assert.Equal(expected-1,visible.Count);
+        Assert.Equal(2,Assert.Single(visible,row=>row.Name=="Group").Count);
+        if (!restart) Assert.Equal(1,Assert.Single(visible,row=>row.Name=="Other").Count);
+        Assert.All(visible,row=>Assert.Null(row.PlayedMs));
     }
 
     private sealed class OnProgress(Action callback) : IProgress<int>
@@ -746,6 +809,53 @@ public sealed class PrivacyServiceTests : IDisposable
             Assert.Empty(recovered.Settings.Rules);
         }
         finally { File.Delete(backup); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscardingAShortSessionAlsoDiscardsItsPrivateChoice(bool crash)
+    {
+        var svc=await Create();
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,1000);
+        using (var owner=svc.Unlock(Password))
+        {
+            var id=Assert.Single(owner.Current()).Session.SessionId;
+            owner.KeepPrivate(instance,id);
+        }
+        if (!crash) Observe(svc,epoch,1500,true);
+        using var result=PrivacyService.Open(root).Unlock(Password);
+        Assert.Empty(result.History());
+        using var c=result.Owner.Database.Open();
+        using var cmd=Database.Command(c,null,"SELECT COUNT(*) FROM Authorization");
+        Assert.Equal(0L,cmd.ExecuteScalar());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task KeepPrivateSurvivesInterruptedPlaybackBeforeOwnerReturns(bool anotherMovie)
+    {
+        var svc=await Create();
+        var epoch=Guid.NewGuid();
+        Observe(svc,epoch,0);
+        Observe(svc,epoch,12500);
+        Guid id;
+        using (var owner=svc.Unlock(Password))
+        {
+            id=Assert.Single(owner.Current()).Session.SessionId;
+            owner.KeepPrivate(instance,id);
+        }
+        svc=PrivacyService.Open(root);
+        if (anotherMovie) Observe(svc,Guid.NewGuid(),14000);
+        using var result=svc.Unlock(Password);
+        var recovered=Assert.Single(result.History(),x=>x.Session.SessionId==id);
+        Assert.Equal("Interrupted",recovered.Session.EndReason);
+        Assert.True(recovered.ExplicitPrivate);
+        Assert.Null(recovered.Grant);
+        Assert.Empty(svc.Guest());
     }
 
     [Fact]

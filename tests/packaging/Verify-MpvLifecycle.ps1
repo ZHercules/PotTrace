@@ -35,6 +35,7 @@ function Apply-Selection([string[]]$Items){
     Verify-Data
     $state=Read-State
     Check (($state.Components -join ',') -ceq ($Items -join ',')) 'selection not applied'
+    Check ((Test-Path -LiteralPath "$player\app\prerender\VSScript.dll") -eq ('Beauty' -in $Items)) 'wrong private runtime selection'
     $report="$root\$([guid]::NewGuid().ToString('N')).json"
     & "$Studio\Manage.ps1" -Action Diagnose -MpvDirectory $player -ReportPath $report | Out-Null
     $check=Get-Content $report -Encoding UTF8 -Raw |ConvertFrom-Json
@@ -85,12 +86,15 @@ Check ([IO.File]::ReadAllText($extra) -eq 'keep') 'unmanaged data lost'
 [IO.File]::Delete($extra)
 Apply-Selection Core,Beauty
 Check (!(Test-Path "$player\app\models") -and !(Test-Path "$player\app\PotTrace.FaceHost.exe")) 'unwanted AI installed'
+Apply-Selection Core
+Check (!(Test-Path -LiteralPath "$player\app\prerender")) 'Core kept a private runtime'
 Apply-Selection Core,Beauty,Face,Body
 Check ((Test-Path "$player\app\models\pose_landmarker_lite.task") -and !(Test-Path "$player\app\models\*.onnx")) 'wrong body selection'
 Apply-Selection Core,Beauty,Face,Person
 Check (!(Test-Path "$player\app\models\pose_landmarker_lite.task") -and (Test-Path "$player\app\models\*.onnx")) 'wrong identity selection'
 & "$Standard\Manage.ps1" -Action Apply -MpvDirectory $player
 Check ((Read-State).Product -eq 'Standard' -and !(Test-Path "$player\PotTraceFace.addon64")) 'Standard switch failed'
+Check (!(Test-Path -LiteralPath "$player\app\prerender")) 'Standard kept a private runtime'
 Verify-Data
 Apply-Selection Core,Beauty,Face,Person
 Reject { & "$Studio\Manage.ps1" -Action Uninstall -MpvDirectory $source }
@@ -110,6 +114,7 @@ Check ($keep.KeepData -and $keep.Allowed) 'default removal should keep data'
 Check ([IO.File]::ReadAllText($custom) -ceq ("volume=33"+[Environment]::NewLine)) 'Renderer not restored by uninstall'
 Check (!(Test-Path "$player\Data\pottrace-environment.json")) 'Environment backup remains after uninstall'
 Check (!(Test-Path "$player\app\PotTrace.exe") -and !(Test-Path "$player\portable_config\scripts\PotTrace.dll")) 'plugin not removed'
+Check (!(Test-Path -LiteralPath "$player\app\prerender")) 'private runtime not removed'
 Check ((Get-FileHash -LiteralPath $history).Hash -eq $historyHash) 'uninstall lost history'
 Check ([IO.File]::ReadAllText("$player\portable_config\input.conf") -eq 'custom') 'uninstall lost profile'
 if($legacyData){

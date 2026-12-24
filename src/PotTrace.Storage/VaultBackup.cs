@@ -80,6 +80,7 @@ public sealed partial class PrivacyVault
             }
             stop.ThrowIfCancellationRequested();
             DiskSpace.Require(staging);
+            stop.ThrowIfCancellationRequested();
             File.Move(staging,destination);
         }
         finally

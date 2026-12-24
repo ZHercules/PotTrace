@@ -345,6 +345,13 @@ Describe 'DirectShow private filter configuration' {
             try{$tempList.DeleteSubKey('0001')}finally{$tempList.Dispose()}
             Remove-RegistryCollectorList $tempKey $ax
             $tempKey.SubKeyCount | Should Be 0
+            New-RegistryCollectorList $tempKey $ax $true
+            Assert-RegistryCollectorList $tempKey $ax $true
+            {Remove-RegistryCollectorList $tempKey $ax} | Should Throw
+            $tempList=$tempKey.OpenSubKey('Override',$true)
+            try{$tempList.DeleteSubKey('0002')}finally{$tempList.Dispose()}
+            Remove-RegistryCollectorList $tempKey $ax $true
+            $tempKey.SubKeyCount | Should Be 0
         }finally{$tempKey.Dispose();$owner.DeleteSubKeyTree($testKey)}
     }
     It 'classifies third party lists without editing them, including duplicate paths and absent terminators' {
@@ -376,6 +383,12 @@ Describe 'DirectShow private filter configuration' {
         $before="[Settings]`r`nVolume=30`r`n[Override\0000]`r`nType=1`r`nName=Existing`r`n[Override\0001]`r`nType=-2`r`n[Other]`r`nKey=value`r`n"
         $installed=Add-CollectorOverride $before $ax
         (Remove-CollectorOverride ($installed.Replace('Volume=30','Volume=40')) $ax $true) | Should Be ($before.Replace('Volume=30','Volume=40'))
+        $studio=Add-CollectorOverride $before $ax $true
+        $studio | Should Match 'PotTrace Studio Feed'
+        (Remove-CollectorOverride $studio $ax $true $true) | Should Be $before
+        {Remove-CollectorOverride $studio $ax $true} | Should Throw
+        {Remove-CollectorOverride ($studio.Replace('Studio Feed','Changed')) $ax $true $true} | Should Throw
+        {Remove-CollectorOverride ($studio.Replace('PotTrace Collector','Changed')) $ax $true $true} | Should Throw
     }
     It 'does not remove an externally modified collector or accept duplicate registration' {
         $installed=Add-CollectorOverride "[Settings]`n" $ax

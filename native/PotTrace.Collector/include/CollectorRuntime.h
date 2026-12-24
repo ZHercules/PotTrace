@@ -9,6 +9,7 @@
 
 namespace pottrace {
 struct GraphControl {
+ std::atomic<double> sourceFps{0},playbackRate{1};
  std::atomic<bool> windowVerified{false};
  std::atomic<bool> retired{false};std::atomic<uint64_t> binding{0};ObservationFence fence;
  bool (*onClose)(uint64_t,uint64_t) noexcept=nullptr;
@@ -64,6 +65,20 @@ public:
   }return {};
  }
  void Retire(const GraphLease& lease) noexcept{if(lease){const auto at=GetTickCount64();lease->fence.retire();lease->retired=true;lease->Close(at);}}
+ // Manager thread only. No graph calls or history permission checks.
+ // Multiple attached video graphs cannot supply an unambiguous frame rate.
+ struct VideoRate {double source=0,speed=0;};
+ VideoRate StudioRate() const noexcept {
+  std::lock_guard lock(state->gate);
+  GraphLease active;
+  for(auto& slot:state->controls){
+   auto graph=slot.lock();
+   if(!graph || graph->retired)continue;
+   if(active)return {};
+   active=graph;
+  }
+  return active?VideoRate{active->sourceFps.load(),active->playbackRate.load()}:VideoRate{};
+ }
  void SuspendCapture(uint64_t at) noexcept{
   std::array<GraphLease,2> controls;{std::lock_guard lock(state->gate);for(unsigned i=0;i<2;++i)controls[i]=state->controls[i].lock();}
   for(auto& control:controls)if(control){auto change=control->fence.changing();control->Close(at);}

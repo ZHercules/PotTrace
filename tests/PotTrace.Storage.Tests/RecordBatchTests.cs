@@ -45,6 +45,39 @@ public sealed class RecordBatchTests
         await Assert.ThrowsAsync<InvalidOperationException>(()=>batch.DeleteReviewedAsync(review,default));
     }
 
+    [Theory]
+    [InlineData("records")]
+    [InlineData("text")]
+    [InlineData("backup")]
+    public async Task CancellationDuringFinalSpaceCheckPreservesOriginal(string operation)
+    {
+        using var f=await Fixture.Create();
+        var id=await Watch(f,0);
+        using var cancel=new CancellationTokenSource();
+        var folder=Directory.CreateTempSubdirectory("PotTrace-test-export-");
+        var path=Path.Combine(folder.FullName,"export");
+        var staged=operation=="records" ? "*.tmp" : "*.part";
+        File.WriteAllText(path,"original");
+        try
+        {
+            DiskSpace.Probe.Value=directory=>
+            {
+                if (directory==folder.FullName && folder.EnumerateFiles(staged).Any(file=>file.Length>0))
+                    cancel.Cancel();
+                return long.MaxValue;
+            };
+            if (operation=="backup")
+                await Assert.ThrowsAsync<OperationCanceledException>(()=>new BackupService(f.Db,f.Writer).CreateAsync(path,cancel.Token));
+            else if (operation=="text")
+                await Assert.ThrowsAsync<OperationCanceledException>(()=>f.Repo.SaveExportAsync(path,"replacement",false,cancel.Token));
+            else
+                Assert.Throws<OperationCanceledException>(()=>f.Repo.ExportRecords([id],path,false,true,cancel.Token));
+            Assert.Equal("original",File.ReadAllText(path));
+            Assert.Single(folder.GetFiles());
+        }
+        finally { DiskSpace.Probe.Value=null; folder.Delete(true); }
+    }
+
     [Fact] public async Task ANewMatchRequiresAnUpdatedPreviewOfTheSameIds()
     {
         using var f=await Fixture.Create();

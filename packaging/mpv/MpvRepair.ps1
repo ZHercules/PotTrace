@@ -23,6 +23,17 @@ function Read-MpvBackup([string]$Player,$Bundle,[string]$Identity){
     [pscustomobject]@{Id=$data.Id;Hash=$hash;Items=$data.Items;Previous=$data.Previous;Changed=$changed}
 }
 
+function Test-MpvUndoCompatibility([string]$Player,$Backup){
+    # The package verifies the repaired files. The previous core files in the
+    # journal can be missing or incompatible. Keep mixed repairs atomic.
+    foreach($item in $Backup.Items){
+        if((Get-MpvComponent $item.Key) -eq 'Core'){
+            return !(Test-ManagedHistory "$Player\Data")
+        }
+    }
+    return $true
+}
+
 # Each replacement happens on the target volume. Keep both sides until verification.
 function Set-MpvFile([string]$Target,[string]$Source,[string]$Before,[string]$After){
     if((Get-MpvFileHash $Target) -ne $Before){throw 'Target changed'}
@@ -47,7 +58,7 @@ function Invoke-MpvRepair([string]$Player,$Result,[string]$AssetDirectory,[switc
     $now=Get-MpvCompatibility $Player $bundle $AssetDirectory -ExpectInstalled
     $bundle=Select-MpvBundle $bundle $selection
     if($now.Token -ne $Result.Token -or ($Undo -and !$now.CanUndo) -or (!$Undo -and !$now.CanFix)){
-        $reasons=@($now.Checks|Where-Object {$_.Id -eq 'Closed' -or $_.Status -eq 'Fail'}|ForEach-Object {"[$($_.Id)] $($_.Message) $($_.Advice)"})
+        $reasons=@($now.Checks|Where-Object {$_.Id -eq 'Closed' -or $_.Status -eq 'Fail' -or ($Undo -and !$now.CanUndo -and $_.Id -eq 'Backup')}|ForEach-Object {"[$($_.Id)] $($_.Message) $($_.Advice)"})
         if($now.Token -ne $Result.Token){$reasons+=Get-MpvText '文件或修复记录已变化。' 'Files or repair history changed.'}
         throw ((Get-MpvText '无法安全修改，请退出便携副本和托盘，重新检测。' 'Cannot safely modify this copy. Exit the player and tray and recheck.')+' '+($reasons -join ' '))
     }
@@ -94,6 +105,9 @@ function Invoke-MpvRepair([string]$Player,$Result,[string]$AssetDirectory,[switc
                 [IO.File]::Copy("$Player\$key",$copy)
                 Assert-Digest $copy $item.Before
             }
+        }
+        if($Undo -and !(Test-MpvUndoCompatibility $Player $now.Backup)){
+            throw (Get-SetupText '无法确认数据目录的兼容性。请保留原数据并使用兼容版本。')
         }
         foreach($item in $pending){
             Set-MpvFile "$Player\$($item.Key)" $item.Source $item.Before $item.After

@@ -13,6 +13,7 @@
 #include "../include/PlaybackWarmup.h"
 #include "../../PotTrace.Collector/include/CollectorConfig.h"
 #include "../include/MpscQueue.h"
+#include "../include/MotionClock.h"
 #include "../../PotTrace.Mpv/Surface.h"
 
 namespace {
@@ -34,23 +35,23 @@ struct GraphRetirement {std::atomic<uint64_t> binding{0};uint64_t at=0;};
 struct CurrentOpen {
  std::mutex gate;
  LONG generation=0;
- bool open=false,started=false,paused=false,resolved=false,studioReady=false,lockSent=false;
+ bool open=false,started=false,paused=false,resolved=false,lockSent=false;
  std::string pending,approved;
  DirectoryDecision restrictions;
  void close(){
-  open=started=paused=resolved=studioReady=lockSent=false;
+  open=started=paused=resolved=lockSent=false;
   pending.clear();approved.clear();restrictions={};
  }
- void display(mpv::Surface* view,const CaptureRules& rules)const{
+ void display(mpv::Surface* view)const{
   if(!view)return;
-  bool visible=started && !rules.original && !restrictions.original && (studioReady||resolved||!rules.needsLocalDecision());
-  InterlockedExchange(&view->current,visible?(paused?-generation:generation):0);
-  if(!visible)InterlockedExchange(&view->bound,0);
+  InterlockedExchange(&view->current,started?(paused?-generation:generation):0);
+  if(!started)InterlockedExchange(&view->bound,0);
  }
 };
 struct State : Transport {
  PlaybackIdentity item;bool confirmCallbackPath=false;
  mpv::SurfaceLink surface{true,true};
+ motion::PlaybackClock studioClock;
  CurrentOpen current;
  // A worker resolves each source outside the fence. A packet must match its
  // approved binding and name before it can enter the warmup queue.
@@ -87,7 +88,6 @@ void forgetCapture(State& s){
  for(size_t i=0;i<4096&&s.graphRaw.pop(stale);++i)s.graphBytes-=sizeof(GraphRaw)+stale.fact.path.size();
 }
 void updateCapture(State& s){
- auto previous=s.rules;
  auto changed=refreshPolicy(s);
  const bool concealed=s.rules->concealed();
  if(!changed&&(!concealed||s.concealHandled))return;
@@ -99,9 +99,8 @@ void updateCapture(State& s){
  forgetCapture(s);
  std::lock_guard lock(s.current.gate);
  auto& c=s.current;
- c.studioReady=(c.studioReady||c.resolved)&&s.rules->sameDirectories(*previous);
  c.pending.clear();c.approved.clear();c.resolved=!s.rules->needsLocalDecision();
- c.display(s.surface.view,*s.rules);
+ c.display(s.surface.view);
 }
 void withdrawCapture(State& s){
  if(!stopped(s.stopSignal)||s.signalEpoch.empty()||s.signalEpoch==s.withdrawnEpoch)return;
@@ -119,15 +118,20 @@ void withdrawCapture(State& s){
  std::lock_guard lock(s.outGate);
  pruneStopped(s);
 }
-bool currentCallback(State& s,std::string_view kind,std::string_view path,RuleSnapshot rules){
+bool currentCallback(State& s,std::string_view kind,std::string_view path,RuleSnapshot rules,int64_t position=-1){
  auto& c=s.current;
  std::lock_guard lock(c.gate);
- if(s.published.load()!=rules)return false;
  if(kind=="Close"||kind=="Complete"){
-  bool accepted=c.resolved&&!c.restrictions.block&&(c.approved.empty()||path==c.approved);
-  c.close();c.display(s.surface.view,*rules);return accepted;
+  if(s.surface.view)InterlockedExchange(&s.surface.view->redraw,0);
+  s.studioClock.setFps(0,0);
+  s.studioClock.change();
+  bool accepted=s.published.load()==rules&&c.resolved&&!c.restrictions.block&&(c.approved.empty()||path==c.approved);
+  c.close();c.display(s.surface.view);return accepted;
  }
  if(kind=="Open"||(!c.open&&(kind=="Start"||kind=="Time"||kind=="Pause"||kind=="Resume"))){
+  if(c.generation&&s.surface.view)InterlockedExchange(&s.surface.view->redraw,0);
+  s.studioClock.setFps(0,0);
+  s.studioClock.change();
   s.item.forget();
   c.close();c.open=true;
   c.generation=c.generation==LONG_MAX?1:c.generation+1;
@@ -136,10 +140,16 @@ bool currentCallback(State& s,std::string_view kind,std::string_view path,RuleSn
  if(kind=="Start"||kind=="Time"||kind=="Pause"||kind=="Resume")c.started=true;
  if(kind=="Pause")c.paused=true;
  if(kind=="Resume")c.paused=false;
- if(c.restrictions.block && !rules->needsEffectDecision()){c.display(s.surface.view,*rules);return false;}
+ // A policy refresh may race dispatch. Apply player state even if history
+ // must discard this callback before examining or retaining its path.
+ c.display(s.surface.view);
+ // PlaybackTime comes from the active player callback. Only a bound Studio
+ // window needs this clock, including when history has no permitted path.
+ if(kind=="Time")s.studioClock.sample(s.surface.view,c.generation,position);
+ if(s.published.load()!=rules || (c.restrictions.block && !rules->needsLockDecision()))return false;
  if(!rules->needsLocalDecision())c.resolved=true;
  if(c.resolved&&!c.approved.empty()&&path!=c.approved){
-  c.approved.clear();c.resolved=c.studioReady=false;
+  c.approved.clear();c.resolved=false;
  }
  // The graph worker can finish the directory check before PotPlayer
  // dispatches Open, Start and Time together. Reuse only its exact verdict
@@ -158,7 +168,6 @@ bool currentCallback(State& s,std::string_view kind,std::string_view path,RuleSn
   if(path.empty()){c.restrictions=DirectoryDecision::uncertain();c.resolved=true;}
   else c.pending=path;
  }
- c.display(s.surface.view,*rules);
  return c.resolved&&!c.restrictions.block;
 }
 void resolveCurrent(State& s){
@@ -177,7 +186,7 @@ void resolveCurrent(State& s){
    c.approved=candidate;
    if(s.confirmCallbackPath)s.item.callback("Open",candidate,GetTickCount64());
   }
-  c.display(s.surface.view,*s.rules);
+  c.display(s.surface.view);
  }
  if(c.started && c.restrictions.lock && (c.restrictions.block||!s.rules->capture()) && !c.lockSent){
   c.lockSent=true;lock.unlock();emit(s,"InstanceStarted",GetTickCount64(),utc(),false,true);
@@ -414,7 +423,16 @@ extern "C" __declspec(dllexport) int32_t PotTrace_Initialize(const uint8_t* byte
 extern "C" __declspec(dllexport) int32_t PotTrace_Enqueue(const uint8_t* bytes,uint32_t length){
  auto p=state;if(!p||p->stop||!bytes||length>262144)return -1;
  std::string_view message(reinterpret_cast<const char*>(bytes),length);
- if(message.starts_with("Ready\t")){p->pluginDisabled=false;p->scriptKnown=true;return 0;}
+ if(message.starts_with("Ready\t")){
+  std::lock_guard lock(p->current.gate);
+  p->pluginDisabled=false;
+  // PotPlayer repaints by HWND. Its unused redraw word distinguishes the
+  // first delayed callback batch from a close, reload or later film. This
+  // marker never supplies a token or changes capture permission.
+  if(!p->scriptKnown.exchange(true)&&!p->current.generation&&p->surface.view)
+   InterlockedExchange(&p->surface.view->redraw,-1);
+  return 0;
+ }
  if(p->pluginDisabled)return 0;
  auto kindEnd=message.find('\t');
  auto second=kindEnd==message.npos?message.npos:message.find('\t',kindEnd+1);
@@ -423,13 +441,13 @@ extern "C" __declspec(dllexport) int32_t PotTrace_Enqueue(const uint8_t* bytes,u
  auto rules=p->published.load();
  auto kind=message.substr(0,kindEnd),path=message.substr(third+1);
  try{
-  if(!currentCallback(*p,kind,path,rules)||!rules->capture()||p->suppressed)return 0;
+  auto number=[](std::string_view field){int64_t n=-1;auto result=std::from_chars(field.data(),field.data()+field.size(),n);return result.ec==std::errc()&&result.ptr==field.data()+field.size()?n:int64_t(-1);};
+  auto position=number(message.substr(second+1,third-second-1));
+  if(!currentCallback(*p,kind,path,rules,position)||!rules->capture()||p->suppressed)return 0;
   if(p->graphMode){
    if(p->confirmCallbackPath){
     const auto now=GetTickCount64();
-    auto number=[](std::string_view field){int64_t n=-1;auto result=std::from_chars(field.data(),field.data()+field.size(),n);return result.ec==std::errc()&&result.ptr==field.data()+field.size()?n:int64_t(-1);};
-    p->item.callback(kind,path,now,
-     number(message.substr(kindEnd+1,second-kindEnd-1)),number(message.substr(second+1,third-second-1)));
+    p->item.callback(kind,path,now,number(message.substr(kindEnd+1,second-kindEnd-1)),position);
     uint64_t unset=0;if(p->item.current(now+1))p->firstCallback.compare_exchange_strong(unset,now);
    }
    return 0;
@@ -448,9 +466,48 @@ extern "C" __declspec(dllexport) int32_t PotTrace_Shutdown(){
   state->pluginDisabled=true;state->item.enable(false);state->scriptKnown=true;
   if(!state->graphMode)state->stop=true;
   std::lock_guard lock(state->current.gate);
-  state->current.close();state->current.display(state->surface.view,*state->published.load());
+  if(state->surface.view)InterlockedExchange(&state->surface.view->redraw,0);
+  state->studioClock.change();
+  state->current.close();state->current.display(state->surface.view);
  }
  return 0;
+}
+extern "C" __declspec(dllexport) void PotTrace_MotionSegmentV1(double rate) noexcept {
+ if(auto p=state){
+  p->studioClock.setFps(0,0);
+  p->studioClock.change(rate);
+ }
+}
+extern "C" __declspec(dllexport) void PotTrace_MotionRateV1(double nominal,double rate) noexcept {
+ if(auto p=state)p->studioClock.setFps(nominal,rate);
+}
+extern "C" __declspec(dllexport) uint64_t PotTrace_GraphSegmentV1(LONG token) noexcept {
+ auto p=state;
+ return p&&!p->stop&&!p->pluginDisabled?p->studioClock.graphSegment(p->surface.view,token):0;
+}
+extern "C" __declspec(dllexport) double PotTrace_MotionFpsV1(LONG token) noexcept {
+ auto p=state;
+ return p&&!p->stop&&!p->pluginDisabled?p->studioClock.fps(p->surface.view,token):0;
+}
+extern "C" __declspec(dllexport) const pottrace::motion::Source* PotTrace_MotionSourceV2() noexcept {
+ using namespace pottrace::motion;
+ static const Source api{
+  sizeof(Source),
+  [](LONG token) noexcept ->uint64_t {
+   auto p=state;
+   return p&&!p->stop&&!p->pluginDisabled?p->studioClock.segment(p->surface.view,token):0;
+  },
+  [](LONG token,Clock* out) noexcept {
+   auto p=state;
+   return p&&!p->stop&&!p->pluginDisabled&&p->studioClock.read(p->surface.view,token,out);
+  },
+  [](LONG,uint64_t,uint64_t,Valid,void*) noexcept ->HANDLE {
+   // IFileSourceFilter::GetCurFile and the script supply names only.
+   // Neither authorizes opening a possibly replaced file by that name.
+   return INVALID_HANDLE_VALUE;
+  }
+ };
+ return &api;
 }
 extern "C" __declspec(dllexport) void PotTrace_ConfirmationTiming(uint64_t* values){
  auto p=state;if(!p||!values)return;

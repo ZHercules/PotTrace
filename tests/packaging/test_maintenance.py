@@ -21,28 +21,43 @@ class MaintenancePackages(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.out = self.root / 'output'
-        self.prefix = 'v0.7.0-win11-x64-potplayer-dev'
+        self.make_sources('potplayer')
+
+    def make_sources(self, player):
+        self.prefix = f'v0.7.0-win11-x64-{player}-dev'
         self.sources = []
         for product in ['Standard', 'Studio']:
             for edition in ['Full', 'Lite']:
                 name = f'{self.prefix}-{product.lower()}-{edition.lower()}'
                 payload = {'app/PotTrace.exe': b'app', 'app/PotTrace.dll': b'core',
+                           'app/PotTrace.Storage.dll': b'storage',
+                           'app/SQLitePCLRaw.provider.e_sqlcipher.dll': b'provider',
+                           'app/PotTrace.runtimeconfig.json': b'{"runtimeOptions":{"configProperties":{"PotTrace.HistoryFormat":"PTC1"}}}',
                            'app/PotTrace.deps.json': edition.encode(), 'app/e_sqlite3.dll': b'sqlite',
                            'app/e_sqlcipher.dll': b'sqlcipher', 'app/libsodium.dll': b'sodium',
                            'app/Sodium.Core.dll': b'managed-sodium'}
                 if edition == 'Full':
                     payload['app/coreclr.dll'] = b'framework'
-                if product == 'Studio':
+                if product == 'Studio' and player == 'mpv':
+                    payload['app/prerender/python312.zip'] = b'private'
+                    payload['app/prerender/portable.vs'] = b''
+                    if edition == 'Full':
+                        payload['app/ReShade64.dll'] = b'graphics'
+                elif product == 'Studio':
                     payload['studio/PotTrace.BeautyPreview.exe'] = b'beauty'
                     if edition == 'Full':
                         payload['studio/offline/ReShade64.dll'] = b'graphics'
                 files = [dict(Path=k, Sha256=digest(v)) for k, v in payload.items()]
                 meta = dict(Product=product, Edition=edition, Channel='dev', Version='0.7.0',
-                            CaptureBackend='DirectShow', Files=files)
+                            CaptureBackend='DirectShow', HistoryProbe=True, Files=files)
+                if player == 'mpv':
+                    meta['Player'] = player
+                    del meta['CaptureBackend']
+                prefix = name + ('/payload/' if player == 'mpv' else '/')
                 path = self.root / (name + '.zip')
                 with ZipFile(path, 'w') as archive:
                     for key, data in payload.items():
-                        archive.writestr(name + '/' + key, data)
+                        archive.writestr(prefix + key, data)
                     archive.writestr(name + '/manifest.json', json.dumps(meta))
                 path.with_suffix('.zip.sha256').write_text(digest(path.read_bytes()) + '  ' + path.name)
                 self.sources.append(path)
@@ -96,6 +111,51 @@ class MaintenancePackages(unittest.TestCase):
             stream.write(b'changed')
         self.assertNotEqual(self.build().returncode, 0)
         self.assertFalse(self.out.exists() and list(self.out.glob('*-index.json')))
+
+    def test_mpv_private_files_ship_in_studio_updates_and_upgrades(self):
+        self.make_sources('mpv')
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for operation in ('update', 'upgrade'):
+            name = f'{self.prefix}-{operation}'
+            with ZipFile(self.out / (name + '.zip')) as package:
+                meta = json.loads(package.read(name + '/maintenance.json'))
+                for target in meta['Targets']:
+                    private = [f for f in target['Files'] if f['Path'].startswith('app/prerender/')]
+                    self.assertEqual(len(private), 2 if target['Product'] == 'Studio' else 0)
+                    for item in private:
+                        self.assertEqual(item['Group'], 'program')
+                        self.assertEqual(digest(package.read(f"{name}/files/{item['Sha256']}")), item['Sha256'])
+                    if target['Edition'] == 'Lite':
+                        self.assertNotIn('runtime', {f['Group'] for f in target['Files']})
+
+    def test_incomplete_protected_history_cannot_ship(self):
+        source = self.sources[0]
+        with ZipFile(source) as archive:
+            original = {name: archive.read(name) for name in archive.namelist()}
+        prefix = source.stem + '/'
+        for missing in ('HistoryProbe', 'app/PotTrace.Storage.dll', 'app/libsodium.dll', 'app/Sodium.Core.dll',
+                        'app/SQLitePCLRaw.provider.e_sqlcipher.dll',
+                        'app/e_sqlcipher.dll', 'app/PotTrace.runtimeconfig.json'):
+            with self.subTest(missing=missing):
+                files = original.copy()
+                meta = json.loads(files[prefix + 'manifest.json'])
+                if missing == 'HistoryProbe':
+                    del meta[missing]
+                elif missing.endswith('.json'):
+                    files[prefix + missing] = b'{"runtimeOptions":{}}'
+                    next(f for f in meta['Files'] if f['Path'] == missing)['Sha256'] = digest(files[prefix + missing])
+                else:
+                    del files[prefix + missing]
+                    meta['Files'] = [f for f in meta['Files'] if f['Path'] != missing]
+                files[prefix + 'manifest.json'] = json.dumps(meta)
+                with ZipFile(source, 'w') as archive:
+                    for name, content in files.items():
+                        archive.writestr(name, content)
+                source.with_suffix('.zip.sha256').write_text(digest(source.read_bytes()) + '  ' + source.name)
+                self.out = self.root / ('out-' + Path(missing).name)
+                self.assertNotEqual(self.build().returncode, 0)
+                self.assertFalse(list(self.out.glob('*-index.json')))
 
     def test_no_upgrade_when_only_studio_is_published(self):
         self.sources = self.sources[2:]

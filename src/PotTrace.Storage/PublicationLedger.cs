@@ -12,16 +12,22 @@ internal sealed record PublicationHead(Guid Version,Guid Ticket);
 public sealed partial class PrivacyVault
 {
     internal Guid ActiveGeneration => state.Generation;
-    internal void CheckPublication(Guid version,Guid current,Guid previous,bool confirm)
+    internal void CheckPublication(Guid version,Guid current,Guid previous,bool confirm,
+        IReadOnlyDictionary<Guid,byte[]> receipts,Guid? preparing=null)
     {
         Check();
         if (PrivacyPolicy.Decode(policy).Revision!=version) throw new CryptographicException();
+        // A matching ticket alone can still describe the older, broader
+        // guest view if the writer stopped before staging a narrower grant.
+        if (state.PendingPublicId is {} expected &&
+            (expected==Guid.Empty || (preparing is {} id ? id!=expected : !receipts.ContainsKey(expected))))
+            throw new InvalidDataException("Incomplete publication");
         var accepted=state.Published?.Version==version ? state.Published.Ticket : Guid.Empty;
         if (accepted==current) return;
         // A crash can leave at most one in-flight transaction. Two old files
         // replayed together must not override the independent binding.
         if (accepted!=previous || current==Guid.Empty) throw new CryptographicException();
-        if (confirm) Save(state with { Published=new(version,current) });
+        if (confirm) Save(state with { Published=new(version,current),PendingPublicId=null });
     }
 
     internal PublicationPermit Issue(PrivacyMovie movie,VisibleFields fields,Guid revision,Guid before)
@@ -112,9 +118,9 @@ internal static class PublicationLedger
         try
         {
             var state=Load(root,key,version);
-            vault.CheckPublication(version,state.Ticket,state.Previous,false);
+            vault.CheckPublication(version,state.Ticket,state.Previous,false,state.Receipts);
             var rows=Recover(root,key,version,state);
-            vault.CheckPublication(version,state.Ticket,state.Previous,true);
+            vault.CheckPublication(version,state.Ticket,state.Previous,true,state.Receipts);
             return rows;
         }
         finally { CryptographicOperations.ZeroMemory(key); }
@@ -127,7 +133,7 @@ internal static class PublicationLedger
         {
             var state=Load(root,key,version);
             if (state.Pending!=null) throw new InvalidOperationException("Unconfirmed publication");
-            vault.CheckPublication(version,state.Ticket,state.Previous,true);
+            vault.CheckPublication(version,state.Ticket,state.Previous,true,state.Receipts,Guid.ParseExact(row.Key,"N"));
             return vault.Issue(row,fields,version,state.Ticket);
         }
         finally { CryptographicOperations.ZeroMemory(key); }

@@ -17,7 +17,7 @@ public sealed partial class PrivacyWindow : Window
     private readonly Grid shell = new();
     private readonly ContentControl page = new();
     private readonly DispatcherTimer clock;
-    private readonly ListState guestList = new();
+    private ListState guestList = new();
     private ListState ownerList = new() { Details = true };
     private PrivacyAccess? access;
     private PrivacySettings settings = new();
@@ -139,10 +139,10 @@ public sealed partial class PrivacyWindow : Window
             e.Handled = true;
             if (!e.IsRepeat) ConcealAll();
         }
-        else if (HotkeyManager.Matches(e,service.Shortcuts.Lock) && !IsGuest)
+        else if (HotkeyManager.Matches(e,service.Shortcuts.Lock))
         {
             e.Handled = true;
-            LockAll();
+            if (!e.IsRepeat) LockAll();
         }
         else if (e.Key == Key.Escape && (cancelModal ?? back) is { } close &&
                  Keyboard.FocusedElement is not ComboBox { IsDropDownOpen: true } && activeMenu?.IsOpen != true)
@@ -178,6 +178,8 @@ public sealed partial class PrivacyWindow : Window
         var windows=app.Windows.OfType<PrivacyWindow>().ToArray();
         foreach(var window in windows)
         {
+            // Preserve display preferences only. A guest filter can contain a movie title.
+            window.guestList = new() { Layout = window.guestList.Layout, Details = window.guestList.Details };
             window.Lock();
             window.guestLoad++;
             window.guest=[];

@@ -59,6 +59,18 @@ function Test-Repair([string]$Bundle,[string]$Selection){
     if((Get-FileHash -LiteralPath $plugin).Hash -ne $expected){throw 'Repair did not restore the plugin'}
     Assert-Selection ($Selection -eq 'Beauty')
 }
+function Test-MpvProtectedUndo {
+    $manager="$Standard\Manage.ps1"
+    $library="$player\app\e_sqlcipher.dll"
+    $expected=(Get-FileHash -LiteralPath $library).Hash
+    [IO.File]::Delete($library)
+    & $manager -MpvDirectory $player -Action Repair | Out-Null
+    if((& $manager -MpvDirectory $player -Action Undo -Preview).Allowed){throw 'Unsafe undo offered'}
+    $refused=$false
+    try{& $manager -MpvDirectory $player -Action Undo | Out-Null}catch{$refused=$true}
+    if(!$refused -or (Get-FileHash -LiteralPath $library).Hash -ne $expected){throw 'Storage repair lost'}
+    Assert-Selection $false
+}
 function Remove-Edition([bool]$Delete){
     if($mpv){& "$Standard\Manage.ps1" -Action Uninstall -MpvDirectory $player -DeleteData:$Delete | Out-Null}
     else{& "$Standard\Uninstall.ps1" -PotPlayerPath $player -RemoveHistory:$Delete | Out-Null}
@@ -92,6 +104,7 @@ try{
     Install-Edition $Standard 'Core'
     Assert-Selection $false
     Test-Repair $Standard 'Core'
+    if($mpv){Test-MpvProtectedUndo}
     Install-Edition $Studio 'Beauty'
     Test-Repair $Studio 'Beauty'
     Assert-Protection

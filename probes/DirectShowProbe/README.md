@@ -25,7 +25,7 @@
 ./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -DelayConfirmationMs 5000 -Scenario folder,locked
 ./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -MatchRegisteredPlayer -Scenario delayed,timeout,cycles,approve
 ./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $standardDir -Scenario resume,soak
-./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $studioFullDir -Scenario beauty,original,originalFolder
+./probes/DirectShowProbe/Verify-PrivatePlayback.ps1 -PlayerDirectory $playerDir -Package $studioFullDir -Scenario beauty,beautyStopped,beautyDenied
 ```
 
 脚本只复制白名单内的播放器组件，在 `out/pp-private-*` 创建独立 INI、宿主数据、WebView2 目录和随机通信通道。它使用真实播放器、安装包中的采集器和宿主，默认播放 15 秒的合成静音片段。本人设置、验证和结果读取使用同一源码构建的数据进程，凭据随机生成且不写进命令行。只向本次启动进程的窗口发送暂停、恢复和关闭命令。另有[需要前台按键的遮蔽场景](#隔离实播验证快捷遮蔽)，默认不执行。测试退出时清理该临时安装自己的本机绑定，测试目录仅供排查。
@@ -50,7 +50,7 @@
 | `resume` | 暂停视频，挂起本次播放器进程 4 秒后恢复。检查缺口未计时且没有自动公开。电脑保持运行。 |
 | `soak` | 实播 180 秒合成动态图，每 30 秒核对实际位置，最后核对总时长和中断。 |
 | `beauty` | 显示合成色块和 Studio 面板，在同一暂停帧上开启提亮再关闭，检查绑定、色值及恢复。 |
-| `original`、`originalFolder` | 分别由全局隐私播放和隐私目录强制保持原画。尝试开启效果，检查视频未绑定且色值不变。 |
+| `beautyStopped`、`beautyDenied` | 分别测试全局停记和目录禁记。确认开启美颜能改变色值，关闭后恢复，统计库不新增观看记录。 |
 
 Studio 场景需保持测试视频窗口无遮挡。仅从测试视频区域读取单点色值，不保存截图。故障注入前按路径和进程身份核对测试对象。不要在挂起测试进程期间强制终止脚本。
 

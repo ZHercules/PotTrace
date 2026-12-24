@@ -200,13 +200,16 @@ class Session:
         for chord in [*self.old, *self.new]:
             check(free(chord), "External hotkey busy, no input sent: " + chord)
 
+    def player_options(self):
+        return ["--ao=null"]
+
     def start(self):
         guard()
         print("START", "mpv" if self.mpv else "PotPlayer", self.phase)
         self.check_shortcuts()
         check(not find_process(self.host) and not find_process(self.studio), "Prior instance still active")
         ipc = r"\\.\pipe\PotTrace-Test-" + uuid.uuid4().hex
-        args = ["--input-ipc-server=" + ipc, "--no-osc", "--ao=null", "--geometry=720x405+20+20",
+        args = ["--input-ipc-server=" + ipc, "--no-osc", *self.player_options(), "--geometry=720x405+20+20",
                 "--", self.movie] if self.mpv else [self.movie, "/new", "/seek=0"]
         self.proc = subprocess.Popen([self.exe, *args], cwd=self.exe.parent, startupinfo=self.startup, env=self.env)
         self.player = psutil.Process(self.proc.pid)
@@ -302,7 +305,10 @@ class Session:
             self.mem = None
             return False
 
-        wait(ready, "Precise face render" if precise else "Basic render", 10)
+        # Only the first installed PotPlayer callback can take up to 12 s.
+        pending = (not self.mpv and hasattr(self, "signal") and
+                   struct.unpack_from("<iii", self.signal) == (0, 0, -1))
+        wait(ready, "Precise face render" if precise else "Basic render", 14 if pending else 10)
 
     def original(self):
         return (self.word(40) == 6 and self.word(84) == self.word(128) > 0 and
@@ -388,7 +394,7 @@ class Session:
         rest = (c.c_longlong * 3)()
         check(kernel.GetProcessTimes(c.c_void_p(int(self.proc._handle)), c.byref(created), c.byref(rest, 0),
                                      c.byref(rest, 8), c.byref(rest, 16)), "Player clock")
-        name = f"Local\\PotTrace.Face5.{self.proc.pid}.{created.value}"
+        name = f"Local\\PotTrace.Face7.{self.proc.pid}.{created.value}"
         self.wait_for_mode(name, True)
         print("PASS effect enabled and rendered", self.active[1])
         for precise in (False, True):

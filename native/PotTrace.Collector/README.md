@@ -8,6 +8,24 @@
 
 输出为 `out/collector/Release/PotTrace.Collector.ax`。生产与诊断包装器共用当前来源、连接渲染器和复合观测逻辑；诊断包装器仍可独立构建。
 
+## Studio 解码帧接入
+
+同一 AX 还提供私有 CLSID `{D2B62792-14F3-408C-82D0-B4F47D400346}`。此滤镜单独连接软件解码器输出，仅接受逐行、有限范围 SDR NV12，最大 1920×1080，15 至 120 帧/秒。缺少色彩标记时按常规有限范围处理，576 行及以下使用 BT.601，其余使用 BT.709。该类不启动统计服务，不读取采集授权或媒体文件。仅在进程内已加载的 `PotTraceFace.addon64` 通过 `PotTrace_StudioSampleV1` 允许后才向其传递样本数据。
+
+在播放器建立连接时，滤镜从邻接 INI 的 `PolicyPath` 取得数据目录，仅读取其中的 `studio-prerender-v1.txt`。只有内容为单个 ASCII 字符 `1` 才会在原分配器提交前尝试增加缓冲区数量。申请量按帧率、尺寸和可用内存计算，给解码与显示保留三个槽。分配器或下游拒绝时恢复原参数。播放过程中开关效果不重新分配播放器缓冲区，新的池容量在下次建图时生效。
+
+DirectShow 新段已建立且参考时钟正常、仍在等待 `Run` 时，插件可以暂存尚未定时的解码副本。滤镜在 `Run` 确认后发送一次时钟偏移。正常暂停、时钟丢失、刷新和停止不能借用上一次起点。刷新时仅允许同一滤镜和同一绑定在相同显卡上交接空闲设备，不复用任何画面。
+
+队列保留原始 DirectShow 样本，原样传递时间戳。下游可以立即收帧时不等待补满。60 fps 及以下异步交付最多 30 个样本，分配器扩容按 96 MiB 限制。更高帧率最多 40 个样本，扩容按 120 MiB 限制。实际深度还受插件请求、可用内存和分配器容量约束。非 1 倍速播放段仅透传原画。关闭效果时先按序交付已有原画，正常片尾交付完毕才发出 EOS，跳转清空和停止时释放旧段。实测见[成片储备与音画同步](../../docs/studio-installed-prerender.md)。
+
+无界面测试使用临时图和独立测试插件，可在开发者 PowerShell 中执行。测试插件仅供该测试使用。
+
+```powershell
+cmake -S native/PotTrace.Collector -B out/regular-feed -G "Visual Studio 18 2026" -A x64
+cmake --build out/regular-feed --config Release --target StudioFeedTests
+ctest --test-dir out/regular-feed -C Release --output-on-failure
+```
+
 ## 隔离配置
 
 AX 邻接的 UTF-16 `pottrace-collector.ini`：

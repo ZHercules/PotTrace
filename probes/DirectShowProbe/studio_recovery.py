@@ -36,13 +36,13 @@ class Recovery(Session):
         # Only UI Automation, process-specific commands and show events.
         self.owns(hwnd)
 
-    def open_panel(self):
+    def open_controls(self):
         self.start()
         times = (c.c_longlong * 4)()
         check(kernel.GetProcessTimes(c.c_void_p(int(self.proc._handle)),
               *[c.byref(times, i) for i in range(0, 32, 8)]), "Player clock")
         suffix = f"{self.proc.pid}.{times[0]}"
-        self.face = "Local\\PotTrace.Face5." + suffix
+        self.face = "Local\\PotTrace.Face7." + suffix
         signal = "Local\\PotTrace." + ("Mpv." if self.mpv else "PotPlayer.") + suffix
         handle = kernel.OpenFileMappingW(4, False, signal)
         check(handle, "Missing media token")
@@ -50,8 +50,6 @@ class Recovery(Session):
             self.signal = mmap.mmap(-1, 16, tagname=signal, access=mmap.ACCESS_READ)
         finally:
             kernel.CloseHandle(w.HANDLE(handle))
-        self.token = abs(self.channel()[0])
-        check(self.token > 0, "Studio not permitted")
         mark = "mpv-" + (self.app / "mpv.id").read_text().strip() if self.mpv else self.app.name
         event = win32event.OpenEvent(2, False, "Local\\PotTrace.Studio." + mark)
         win32event.SetEvent(event)
@@ -64,11 +62,18 @@ class Recovery(Session):
         self.original_control = self.panel_control("Original")
         self.precise = self.panel_control("Precise")
         self.feedback = self.panel_control("Feedback")
+
+    def open_panel(self):
+        self.open_controls()
+        # Exercise Studio's actual first-open behavior, without waiting
+        # for the playback callback before the user can open the panel.
         self.precise.toggle()
         time.sleep(.15)
         wait(self.effect.is_enabled, "Prepare model", 12)
         self.effect.invoke()
         self.wait_for_mode(self.face, True)
+        active, self.token = self.channel()
+        check(self.token > 0 and abs(active) == self.token, "Missing verified playback token")
 
     def channel(self):
         return struct.unpack_from("<ii", self.signal)

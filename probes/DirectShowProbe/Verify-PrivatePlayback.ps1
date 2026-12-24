@@ -11,7 +11,7 @@ param(
     [switch]$MatchRegisteredPlayer,
     [ValidateRange(0,10000)][int]$DelayConfirmationMs=0,
     [ValidateSet('Together','SkipFirst','BatchSecond')][string]$ConfirmationDelivery='Together',
-    [ValidateSet('locked','approve','disabled','folder','deny','outside','idle','mixed','resume','soak','beauty','original','originalFolder','cycles','delayed','timeout','conceal','concealEarly','concealPaused','concealDual','concealLoad','concealBusy','concealFour','concealCustom','concealLate')]
+    [ValidateSet('locked','approve','disabled','folder','deny','outside','idle','mixed','resume','soak','beauty','beautyStopped','beautyDenied','cycles','delayed','timeout','conceal','concealEarly','concealPaused','concealDual','concealLoad','concealBusy','concealFour','concealCustom','concealLate')]
     [string[]]$Scenario=@('locked','approve','disabled','folder','deny','outside')
 )
 $ErrorActionPreference='Stop'
@@ -95,7 +95,7 @@ try {
     Set-Content -LiteralPath "$player\PotPlayerMini64.ini" -Encoding Unicode -Value '[Settings]',
         'VideoRen2=15','RepeatPlay2=1','SeamlessPlay=0','PauseOnMin=0','AutoPauseResume=0',
         '[PotTraceFixture]','Isolated=1'
-    $studio=@($Scenario | Where-Object {$_ -in 'beauty','original','originalFolder'}).Count -gt 0
+    $studio=@($Scenario | Where-Object {$_ -in 'beauty','beautyStopped','beautyDenied'}).Count -gt 0
     $component=if($ShortcutTest){'Face'}elseif($studio){'Beauty'}else{'Core'}
     & "$bundle\Install.ps1" -PotPlayerPath $player -InstallRoot "$case\Programs" -DataRoot $data -Components $component -ConfigureEnvironment
     $bridge="$player\Extension\Playback\Statistics\pottrace-bridge.ini"

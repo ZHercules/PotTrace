@@ -269,7 +269,7 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
     if($backend -eq 'Registry'){
      $key=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($profileKey)
      if(!$key){throw 'profile'}
-     if($state.Collector){Assert-RegistryCollectorList $key $ax}
+     if($state.Collector){Assert-RegistryCollectorList $key $ax ([bool]$state.StudioFeed)}
      else{
       $layout=Get-RegistryFilterLayout $key $ax
       if($layout -ne 'Absent'){
@@ -282,7 +282,7 @@ function Get-PlayerCompatibility([string]$Player,$Manifest,[switch]$ProfileOnly)
       }
      }
     }elseif($backend -eq 'INI' -and $iniText){
-     if($state.Collector){$null=Remove-CollectorOverride $iniText $ax ([bool]$state.HadTerminator)}
+     if($state.Collector){$null=Remove-CollectorOverride $iniText $ax ([bool]$state.HadTerminator) ([bool]$state.StudioFeed)}
      else{$null=Add-CollectorOverride $iniText $ax}
     }else{throw 'unknown'}
     Add-Check Filters Core Pass (Get-SetupText '采集滤镜列表检查通过。')

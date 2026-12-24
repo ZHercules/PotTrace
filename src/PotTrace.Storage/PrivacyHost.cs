@@ -118,7 +118,7 @@ public sealed partial class PrivacyService
 
     private bool CaptureChanged(PrivacyPolicy previous,PrivacyPolicy next) =>
         captureRevision < 0 || previous.Stopped != next.Stopped || previous.Paused != next.Paused ||
-        previous.Options.Active != next.Options.Active || previous.Options.Original != next.Options.Original ||
+        previous.Options.Active != next.Options.Active ||
         !previous.Folders.SequenceEqual(next.Folders) || !previous.Excluded.SequenceEqual(next.Excluded);
 
     // Use only the durable, signed state. A worker can exit after switching

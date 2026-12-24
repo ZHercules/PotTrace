@@ -111,6 +111,7 @@ internal sealed partial class PrivacyArchive(Database db, Guid revision)
                 "INSERT OR REPLACE INTO PendingSession VALUES($id,$at)",
                 ("$id",row.SessionId.ToString()),("$at",(batch.LastObservation??row.StartedUtc).ToString("O")));
             observed.ExecuteNonQuery();
+            if (row.EndedUtc!=null && !row.IsValid) ForgetShortSession(c,tx,row.SessionId);
         }
         foreach (var pair in batch.Endings)
         {
@@ -118,6 +119,15 @@ internal sealed partial class PrivacyArchive(Database db, Guid revision)
             var entry = batch.Revision == revision ? pair.Value : new Authorization(null,true,false);
             Store(c,tx,pair.Key,entry);
         }
+    }
+
+    // A live "keep private" choice can arrive before the session qualifies.
+    // Discard it in the transaction that discards the corresponding session.
+    private void ForgetShortSession(SqliteConnection c, SqliteTransaction tx, Guid id)
+    {
+        using var cmd=Database.Command(c,tx,"DELETE FROM Authorization WHERE Revision=$r AND Id=$id",
+            ("$r",revision.ToString()),("$id",id.ToString()));
+        cmd.ExecuteNonQuery();
     }
 
     // After a crash, only the last acknowledged observation survives.
@@ -144,6 +154,7 @@ internal sealed partial class PrivacyArchive(Database db, Guid revision)
                 DELETE FROM Session WHERE Id=$id AND Valid=0;
                 """,("$p",JsonSerializer.Serialize(s)),("$id",s.SessionId.ToString()));
             update.ExecuteNonQuery();
+            if (!s.IsValid) ForgetShortSession(c,tx,s.SessionId);
         }
         tx.Commit();
     }

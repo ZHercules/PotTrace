@@ -8,11 +8,10 @@
 
 namespace pottrace {
 struct DirectoryDecision {
-    bool block=false, original=false, lock=false;
-    static DirectoryDecision uncertain(){return {true,true,true};}
+    bool block=false, lock=false;
+    static DirectoryDecision uncertain(){return {true,true};}
     void tighten(DirectoryDecision other){
         block|=other.block;
-        original|=other.original;
         lock|=other.lock;
     }
 };
@@ -78,12 +77,12 @@ public:
 // and keyed tags are available to the player. All integers are little endian.
 class CaptureRules {
     using Tag=std::array<BYTE,32>;
-    enum Flags { Recursive=1, Block=2, Original=4, Lock=8, Exception=16, AlwaysOriginal=32, Excluded=64, Stop=128 };
+    enum Flags { Recursive=1, Block=2, Lock=8, Exception=16, LegacyOriginal=32, Excluded=64, Stop=128 };
     CaptureInputs inputs;
     std::shared_ptr<ConcealSignal> signal;
     Tag key{};
     std::map<Tag,std::vector<BYTE>> directories;
-    bool valid=false, stopped=false, manualStop=false, directoryLock=false, directoryOriginal=false;
+    bool valid=false, stopped=false, manualStop=false, directoryLock=false;
     bool load(){
         if(!inputs.policy.valid)return false;
         if(inputs.envelope.empty())return !inputs.protectedInstall;
@@ -100,22 +99,22 @@ class CaptureRules {
         if(revision!=inputs.policy.revision || count>4096 || plain.cbData!=48+33*count) return false;
         std::memcpy(key.data(),plain.pbData+12,key.size());
         if(key==Tag{})return false;
+        bool globalSeen=false;
         for(uint32_t i=0;i<count;++i){
             const auto row=plain.pbData+48+33*i;
             Tag tag{};
             std::memcpy(tag.data(),row+1,tag.size());
             // Bit 0 on a global stop (zero tag) is an explicit owner choice.
             // Old hosts, guest pause and disabled capture never grant timing.
-            if(tag==Tag{} && (*row==AlwaysOriginal || (*row&~(AlwaysOriginal|1))==Stop)){
-                if(original||stopped)return false;
-                original=(*row&AlwaysOriginal)!=0;
+            if(tag==Tag{} && (*row==LegacyOriginal || (*row&~(LegacyOriginal|1))==Stop)){
+                if(globalSeen)return false;
+                globalSeen=true; // Accept old 0x20/0x04 flags without controlling Studio.
                 stopped=(*row&Stop)!=0;
                 manualStop=(*row&1)!=0;
                 continue;
             }
-            if((*row>=AlwaysOriginal && *row!=(Excluded|Recursive|Block)) || tag==Tag{})return false;
+            if((*row>=LegacyOriginal && *row!=(Excluded|Recursive|Block)) || tag==Tag{})return false;
             directoryLock|=(*row&Lock)!=0;
-            directoryOriginal|=(*row&Original)!=0;
             directories[tag].push_back(*row);
         }
         return true;
@@ -147,7 +146,7 @@ class CaptureRules {
                 excluded|=bool(flags&Excluded);
                 any=true;
                 relax&=bool(flags&Exception);
-                child.tighten({bool(flags&Block),bool(flags&Original),bool(flags&Lock)});
+                child.tighten({bool(flags&Block),bool(flags&Lock)});
             }
             if(any && relax)result=child;
             else result.tighten(child);
@@ -156,8 +155,7 @@ class CaptureRules {
         return result;
     }
 public:
-    bool original=false;
-    explicit CaptureRules(CaptureInputs value):inputs(std::move(value)){valid=load();if(!valid)original=true;}
+    explicit CaptureRules(CaptureInputs value):inputs(std::move(value)){valid=load();}
     CaptureRules(const CaptureRules&)=delete;
     ~CaptureRules(){SecureZeroMemory(key.data(),key.size());}
     // Bound before publishing this snapshot to any other thread.
@@ -173,9 +171,9 @@ public:
             ((manualStop && inputs.policy.paused) || (ownerStoppedOpen && capture()));
     }
     bool hasDirectories() const{return valid && !directories.empty();}
-    bool needsEffectDecision() const{return directoryLock || (!original && directoryOriginal);}
+    bool needsLockDecision() const{return directoryLock;}
     bool needsLocalDecision() const{
-        return hasDirectories() && (capture() || needsEffectDecision());
+        return hasDirectories() && (capture() || needsLockDecision());
     }
     bool trusted() const{return valid;}
     bool protectedInstall() const{return inputs.protectedInstall || !inputs.envelope.empty();}

@@ -23,11 +23,22 @@ struct Pose {
     std::array<Joint,33> joints{};
     std::vector<float> mask;
 };
+struct BodyMotion {
+    FrameKey key{};
+    unsigned width{},height{};
+    uint64_t ms{};
+    std::array<Joint,33> joints{};
+    std::array<unsigned char,27> colors{},localColors{};
+    MotionStrength waist{},slim{},length{},skin{},head{};
+    float shoulderWidth{},hipWidth{},reach{};
+    float sharedRisk{};
+};
 class PoseModel {
     struct Impl;
     std::unique_ptr<Impl> impl;
 public:
     explicit PoseModel(const std::filesystem::path& folder);
+    PoseModel(const std::filesystem::path& folder,int threads);
     ~PoseModel();
     Pose detect(unsigned w,unsigned h,const unsigned char* rgb);
 };
@@ -35,5 +46,5 @@ public:
 // output + displacement. A negative skin weight selects body-only controls.
 enum class ShapeStatus : int { FaceOnly, Applied, NoPose, NoLegs };
 ShapeStatus applyShape(FaceRegions& map,const ShapeSettings& settings,const std::vector<Face>& faces,
-                const Pose& pose,const unsigned char* rgb);
+                const Pose& pose,const unsigned char* rgb,BodyMotion* motion=nullptr,MotionSample sample={});
 }

@@ -344,7 +344,7 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
         rest=(ctypes.c_longlong*3)()
         require(ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(int(player._handle)),ctypes.byref(created),
             ctypes.byref(rest,0),ctypes.byref(rest,8),ctypes.byref(rest,16)), "clock unavailable")
-        name=f"Local\\PotTrace.Face5.{pid}.{created.value}"
+        name=f"Local\\PotTrace.Face7.{pid}.{created.value}"
         # Do not create a 128-byte mapping before the panel has allocated the channel.
         kernel=ctypes.windll.kernel32
         kernel.OpenFileMappingW.restype=ctypes.c_void_p

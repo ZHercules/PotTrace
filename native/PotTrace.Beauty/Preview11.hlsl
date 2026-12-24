@@ -9,7 +9,14 @@ Quad fullscreen(uint id : SV_VertexID) {
 Texture2D<float4> image : register(t0);
 SamplerState linearClamp : register(s0);
 float4 thumbnail(Quad v) : SV_Target {
-    return image.SampleLevel(linearClamp,v.uv,0);
+    // A single bilinear sample aliases small features under fractional pans.
+    // Integrate over the thumbnail pixel only. The video texture stays sharp.
+    float2 d = float2(ddx(v.uv.x),ddy(v.uv.y));
+    float4 c = 0;
+    [unroll] for (int y=0; y<4; ++y)
+        [unroll] for (int x=0; x<4; ++x)
+            c += image.SampleLevel(linearClamp,v.uv+d*(float2(x,y)*0.25-0.375),0);
+    return c * 0.0625;
 }
 
 cbuffer Preview : register(b0) { float4 viewport; };

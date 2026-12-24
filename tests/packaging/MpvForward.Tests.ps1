@@ -4,9 +4,15 @@ Describe 'mpv forward maintenance' {
     function Set-FixtureVersion([string]$Version){
         $manifest=@{Player='mpv';Product='Standard';Edition='Lite';Variant='win11';Channel='dev';Version=$Version}
         [IO.File]::WriteAllText("$pkg\payload\app\installation.json",($manifest|ConvertTo-Json))
-        $manifest.Files=@(foreach($key in 'app/PotTrace.exe','app/PotTrace.dll','app/installation.json','portable_config/scripts/PotTrace.dll'){
+        $files=@('app/PotTrace.exe','app/PotTrace.dll','app/installation.json','portable_config/scripts/PotTrace.dll')
+        if($Version -eq '0.4.0'){
+            $files+=@('app/PotTrace.runtimeconfig.json','app/PotTrace.Storage.dll','app/e_sqlcipher.dll','app/libsodium.dll')
+        }
+        $manifest.Files=@(foreach($key in $files){
             $file="$pkg\payload\$key"
-            if($key -ne 'app/installation.json'){[IO.File]::WriteAllText($file,"$key $Version")}
+            if($key -eq 'app/PotTrace.runtimeconfig.json'){
+                [IO.File]::WriteAllText($file,'{"runtimeOptions":{"configProperties":{"PotTrace.HistoryFormat":"PTC1"}}}')
+            }elseif($key -ne 'app/installation.json'){[IO.File]::WriteAllText($file,"$key $Version")}
             @{Path=$key;Sha256=(Get-FileHash -LiteralPath $file).Hash}
         })
         [IO.File]::WriteAllText("$pkg\manifest.json",($manifest|ConvertTo-Json -Depth 4))
@@ -80,6 +86,43 @@ Describe 'mpv forward maintenance' {
         [IO.File]::ReadAllText("$player\app\mpv.id") | Should Be $id
         [IO.File]::ReadAllText("$player\portable_config\scripts\PotTrace.dll") | Should Match '0\.4\.0'
         Test-Path -LiteralPath $previous | Should Be $false
+    }
+    It 'keeps a repaired storage dependency when undo would remove it from a protected copy' {
+        & $manager -MpvDirectory $player -Action Apply | Out-Null
+        $marker="$player\Data\privacy.enabled"
+        [IO.File]::WriteAllText($marker,'PTC1')
+        $file="$activeApp\e_sqlcipher.dll"
+        [IO.File]::Delete($file)
+        & $manager -MpvDirectory $player -Action Repair | Out-Null
+        $journal=(Get-FileHash "$activeApp\mpv-repair.json").Hash
+        $plan=& $manager -MpvDirectory $player -Action Undo -Preview
+        $plan.Allowed | Should Be $false
+        { & $manager -MpvDirectory $player -Action Undo } | Should Throw
+        [IO.File]::ReadAllText($file) | Should Be 'app/e_sqlcipher.dll 0.4.0'
+        (Get-FileHash "$activeApp\mpv-repair.json").Hash | Should Be $journal
+        [IO.File]::ReadAllText($marker) | Should Be 'PTC1'
+    }
+    It 'rechecks protection before undoing a mixed repair and leaves both files intact' {
+        & $manager -MpvDirectory $player -Action Apply | Out-Null
+        $config="$player\portable_config\mpv.conf"
+        [IO.File]::WriteAllText($config,'no-load-scripts')
+        [IO.File]::WriteAllText("$activeApp\PotTrace.dll",'damaged')
+        & $manager -MpvDirectory $player -Action Repair | Out-Null
+        (& $manager -MpvDirectory $player -Action Undo -Preview).Allowed | Should Be $true
+        [void][IO.Directory]::CreateDirectory("$player\Data\vault")
+        { & $manager -MpvDirectory $player -Action Undo } | Should Throw
+        [IO.File]::ReadAllText("$activeApp\PotTrace.dll") | Should Be 'app/PotTrace.dll 0.4.0'
+        [IO.File]::ReadAllText($config) | Should Be 'load-scripts=yes'
+    }
+    It 'allows undo of a configuration-only repair with protected history' {
+        & $manager -MpvDirectory $player -Action Apply | Out-Null
+        [IO.File]::WriteAllText("$player\Data\privacy.enabled",'PTC1')
+        $config="$player\portable_config\mpv.conf"
+        [IO.File]::WriteAllText($config,'no-load-scripts')
+        & $manager -MpvDirectory $player -Action Repair | Out-Null
+        (& $manager -MpvDirectory $player -Action Undo -Preview).Allowed | Should Be $true
+        & $manager -MpvDirectory $player -Action Undo | Out-Null
+        [IO.File]::ReadAllText($config) | Should Be 'no-load-scripts'
     }
     It 'blocks an older package for apply, file repair and reconnect including preview' {
         Set-FixtureVersion '0.3.3'

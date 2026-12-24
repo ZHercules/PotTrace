@@ -16,7 +16,7 @@ function Get-MpvComponent([string]$Key){
         '^app/models/pose_' {return 'Body'}
         '^app/models/.*\.onnx$|^app/models/(SFace|ORT)-LICENSE$' {return 'Person'}
         '^app/(models/|PotTrace\.FaceHost\.)' {return 'Face'}
-        '^(app/(PotTrace\.BeautyPreview\.|ReShade|Assets\.json)|ReShade\.ini|PotTraceFace\.addon64|portable_config/mpv\.conf)' {return 'Beauty'}
+        '^(app/(prerender/|PotTrace\.BeautyPreview\.|ReShade|Assets\.json)|ReShade\.ini|PotTraceFace\.addon64|portable_config/mpv\.conf)' {return 'Beauty'}
         default {return 'Core'}
     }
 }

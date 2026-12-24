@@ -6,6 +6,8 @@
 #include <vector>
 #include <memory>
 #include "CollectorRuntime.h"
+#include "VideoRate.h"
+#include "StudioFeed.h"
 #include "CollectorConfig.h"
 #include "GraphSink.h"
 #include "EffectiveRate.h"
@@ -51,6 +53,26 @@ bool playerObservedStart(const RendererMeasurement& r){
 
 struct Service {
  CollectorConfig config;CollectorSink sink;CaptureGate gate;CollectorRuntime runtime;
+ // Supply segment boundaries and a nominal frame rate without starting the
+ // statistics bridge, sending graph packets, querying names or waiting on COM.
+ using Boundary=void(*)(double) noexcept;
+ using PublishRate=void(*)(double,double) noexcept;
+ PublishRate publishRate=nullptr;
+ std::atomic<Boundary> studioBoundary{nullptr};
+ void NotifySegment(double rate) const noexcept {
+  if(auto boundary=studioBoundary.load())boundary(rate);
+ }
+ void ConnectStudio() noexcept {
+  if(!config.valid || studioBoundary.load())return;
+  HMODULE bridge=nullptr;
+  if(!GetModuleHandleExW(0,config.bridge.c_str(),&bridge))return;
+  auto boundary=reinterpret_cast<Boundary>(GetProcAddress(bridge,"PotTrace_MotionSegmentV1"));
+  if(boundary){
+   publishRate=reinterpret_cast<PublishRate>(GetProcAddress(bridge,"PotTrace_MotionRateV1"));
+   studioBoundary.store(boundary);
+  }
+  else FreeLibrary(bridge);
+ }
  std::filesystem::path healthFile,moduleFile;uint64_t healthAt=0;
  // Optional diagnostics use the system-wide QPC clock. No media identifiers,
  // paths or positions are emitted. Only the manager writes stoppedAt.
@@ -92,6 +114,11 @@ struct Service {
     gate.update({},false);
     runtime.SuspendCapture(GetTickCount64());
     if(diagnostics)stoppedAt=ticks();
+   }
+   ConnectStudio();
+   if(publishRate){
+    const auto rate=runtime.StudioRate();
+    publishRate(rate.source,rate.speed);
    }
    auto policy=config.valid?ReadCapturePolicy(config.policy):CapturePolicy{};
    auto status=sink.State();if(status&4)gate.suppress();
@@ -225,13 +252,15 @@ struct Watch final : CollectorWork {
 
 class Collector final : public CTransInPlaceFilter {
  std::atomic<GraphLease> lease;std::shared_ptr<ObservationFence> idle=std::make_shared<ObservationFence>();
- void Retire() noexcept{auto held=lease.exchange(GraphLease{});if(held)service().runtime.Retire(held);}
+ void Retire() noexcept{auto held=lease.exchange(GraphLease{});if(held){service().NotifySegment(0);service().runtime.Retire(held);}}
  void Attach(){
   if(lease.load()||!m_pInput||!m_pOutput||!m_pGraph)return;
   ComPtr<IPin> input,output;
   // These calls are to this filter's own pins, not external graph traversal.
   if(FAILED(m_pInput->ConnectedTo(input.GetAddressOf()))||FAILED(m_pOutput->ConnectedTo(output.GetAddressOf())))return;
   auto work=std::make_shared<Watch>(input.Get(),output.Get(),m_pGraph);
+  work->control->sourceFps=videoRate(m_pInput->CurrentMediaType());
+  work->control->playbackRate=m_pInput->CurrentRate();
   auto attached=service().runtime.Attach(work);if(!attached){++service().rejected;return;}GraphLease empty;if(!lease.compare_exchange_strong(empty,attached))service().runtime.Retire(attached);
  }
 public:
@@ -239,6 +268,13 @@ public:
  ~Collector() override {Retire();}
  static CUnknown* WINAPI Create(LPUNKNOWN outer,HRESULT* hr){try{return new Collector(outer,hr);}catch(...){if(hr)*hr=E_OUTOFMEMORY;return nullptr;}}
  HRESULT CheckInputType(const CMediaType* type) override{return type&&type->majortype==MEDIATYPE_Video?S_OK:VFW_E_TYPE_NOT_ACCEPTED;}
+ HRESULT SetMediaType(PIN_DIRECTION direction,const CMediaType* type) override{
+  auto hr=CTransInPlaceFilter::SetMediaType(direction,type);
+  if(SUCCEEDED(hr)&&direction==PINDIR_INPUT){
+   if(auto held=lease.load())held->sourceFps=type?videoRate(*type):0;
+  }
+  return hr;
+ }
  HRESULT Transform(IMediaSample*) override{return S_OK;}
  STDMETHODIMP Pause() override {CAutoLock lock(m_pLock);Attach();auto held=lease.load();auto change=(held?held->fence:*idle).changing();return CTransInPlaceFilter::Pause();}
  STDMETHODIMP Run(REFERENCE_TIME start) override {CAutoLock lock(m_pLock);Attach();auto held=lease.load();auto change=(held?held->fence:*idle).changing();return CTransInPlaceFilter::Run(start);}
@@ -246,6 +282,8 @@ public:
  STDMETHODIMP JoinFilterGraph(IFilterGraph* graph,LPCWSTR name) override{CAutoLock lock(m_pLock);if(!graph)Retire();return CTransInPlaceFilter::JoinFilterGraph(graph,name);}
  HRESULT NewSegment(REFERENCE_TIME start,REFERENCE_TIME stop,double rate) override{
   auto held=lease.load();auto change=(held?held->fence:*idle).changing();auto& s=service();
+  if(held)held->playbackRate=rate;
+  s.NotifySegment(rate);
   if(held&&s.gate.allowed()&&held->binding){PotTraceGraphPacket p;p.captureRevision=s.gate.captureRevision();p.kind=2;p.qualified=1;p.binding=held->binding;p.generation=held->fence.capture().generation;p.begin=p.at=GetTickCount64();p.position=start/10000;
    if(s.config.confirmPlaybackPath&&!held->windowVerified){p.version=3;p.qualified=2;}
    s.sink.Send(p);}
@@ -256,7 +294,10 @@ const AMOVIESETUP_MEDIATYPE media={&MEDIATYPE_Video,&MEDIASUBTYPE_NULL};
 const AMOVIESETUP_PIN pins[]={{L"Input",FALSE,FALSE,FALSE,FALSE,&CLSID_NULL,nullptr,1,&media},{L"Output",FALSE,TRUE,FALSE,FALSE,&CLSID_NULL,nullptr,1,&media}};
 const AMOVIESETUP_FILTER setup={&CLSID_PotTraceCollector,L"PotTrace Collector",MERIT_DO_NOT_USE,2,pins};
 }
-CFactoryTemplate g_Templates[]={{L"PotTrace Collector",&CLSID_PotTraceCollector,Collector::Create,nullptr,&setup}};
+CFactoryTemplate g_Templates[]={
+ {L"PotTrace Collector",&CLSID_PotTraceCollector,Collector::Create,nullptr,&setup},
+ {L"PotTrace Studio Feed",&pottrace::studio::feedClass,pottrace::studio::create,nullptr,nullptr}
+};
 int g_cTemplates=sizeof(g_Templates)/sizeof(g_Templates[0]);
 STDAPI DllRegisterServer(){return E_ACCESSDENIED;}
 STDAPI DllUnregisterServer(){return E_ACCESSDENIED;}

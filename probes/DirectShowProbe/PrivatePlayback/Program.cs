@@ -37,12 +37,13 @@ try
     Require(args.Length>1,"Select a playback scenario");
     foreach (var mode in args.Skip(1).Where(mode=>mode!="records"))
     {
-        bool studio=mode is "beauty" or "original" or "originalFolder";
+        bool studio=mode is "beauty" or "beautyStopped" or "beautyDenied";
         bool load=mode is "concealLoad" or "concealBusy" or "concealFour" or "concealCustom";
         bool conceal=load || mode is "conceal" or "concealEarly" or "concealPaused" or "concealDual" or "concealLate";
         Require(studio || conceal || mode is "locked" or "idle" or "approve" or "disabled" or "folder" or "deny" or "outside" or "mixed" or "resume" or "soak" or "cycles" or "delayed" or "timeout","Unknown scenario");
-        bool active=mode is not ("folder" or "deny" or "outside" or "mixed" or "originalFolder");
-        bool recorded=mode is not ("deny" or "disabled" or "concealEarly");
+        bool active=mode is not ("folder" or "deny" or "outside" or "mixed" or "beautyDenied");
+        bool recording=mode is not ("disabled" or "beautyStopped");
+        bool recorded=recording && mode is not ("deny" or "beautyDenied" or "concealEarly");
         service.BindCapture((stop,_,encode,prepared)=>ProtectedCapture.Install(root,stop,encode,prepared));
         if (service.Concealed)
         {
@@ -53,21 +54,21 @@ try
         }
         using (var owner=service.Unlock(password))
             owner.Save(owner.Settings with {
-                Active=active,Record=mode!="disabled",Hidden=mode=="locked",Original=mode=="original",
+                Active=active,Record=recording,Hidden=mode=="locked",
                 Shortcuts=mode=="concealCustom" ? new() { Conceal=new(6,0x78) } : new(),
                 Rules=conceal || mode is "approve" or "resume" or "timeout" ? [new(fixture,"Allowed",VisibleFields.Count,IncludePrivacy:true)] : [],
-                Directories=active ? [] : [new(folder,Record:mode is "folder" or "originalFolder",Lock:true,Original:mode=="originalFolder")]
+                Directories=active ? [] : [new(folder,Record:mode=="folder",Lock:true)]
             });
         // Leaving non-recording mode retains the pause until the owner resumes.
         if (service.Paused)
         {
-            Require(mode=="folder","Unexpected pause");
+            Require(mode is "folder" or "beautyDenied","Unexpected pause");
             using var owner=service.Unlock(password);
             owner.Resume();
         }
         service.Lock();
         service.PrepareNextCapture();
-        var parent=mode is "folder" or "deny" or "originalFolder" ? folder : fixture;
+        var parent=mode is "folder" or "deny" or "beautyDenied" ? folder : fixture;
         string media=Path.Combine(parent,mode+"_"+Guid.NewGuid().ToString("N")+".mp4");
         File.Copy(Path.Combine(fixture,mode=="soak"?"long.mp4":load?"load.mp4":mode=="concealDual"?"dual.mp4":studio?"studio.mp4":"a.mp4"),media);
         if (mode=="mixed") File.Copy(media,Path.Combine(folder,Path.GetFileName(media)));
@@ -133,7 +134,7 @@ try
         int expectedRows = load ? (mode=="concealFour" ? 4 : 2) : mode=="concealDual" ? 2 : recorded ? 1 : 0;
         count+=expectedRows;
         Require(history.Count==count,"Unexpected number of private sessions");
-        Require(check.Settings.Active==active && check.Settings.Record==(mode!="disabled"),"Lost protected settings");
+        Require(check.Settings.Active==active && check.Settings.Record==recording,"Lost protected settings");
         if (conceal)
         {
             Require(check.Current().Count==0 && service.CaptureStopped && check.PreviewAfterResume().Count==0,

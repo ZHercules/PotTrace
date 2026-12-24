@@ -3,7 +3,7 @@ param(
     [ValidateSet('Standard','Studio','All')][string]$Product='Standard',
     [ValidateSet('Lite','Full','Both')][string]$Edition='Both',
     [ValidatePattern('^\d+\.\d+\.\d+(-mpv\.\d+)?$')][string]$Version='0.4.0',
-    [string]$ReShadeInclude,[string]$OfflineSetup
+    [string]$ReShadeInclude,[string]$OfflineSetup,[string]$PrerenderArchives
 )
 $ErrorActionPreference='Stop'
 $repo=Split-Path -Parent $PSScriptRoot
@@ -46,9 +46,9 @@ try {
         $sdk=(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
         $fxc=Get-ChildItem -Path (Join-Path $sdk 'bin\*\x64\fxc.exe') | Sort-Object FullName |
             Select-Object -Last 1 -ExpandProperty FullName
-        & $cmake -S native/PotTrace.Beauty -B out/beauty -G 'Visual Studio 18 2026' -A x64 "-DRESHADE_SDK=$ReShadeInclude" "-DFXC=$fxc"
+        & $cmake -S native/PotTrace.Beauty -B out/beauty -G 'Visual Studio 18 2026' -A x64 "-DRESHADE_SDK=$ReShadeInclude" "-DFXC=$fxc" -DPOTTRACE_CONTINUITY_PROBE=OFF
         if($LASTEXITCODE){throw 'Studio configure failed'}
-        & $cmake --build out/beauty --config Release --target MpvFace FaceHost Preview11Tests
+        & $cmake --build out/beauty --config Release --target MpvFace FaceHost StudioFrames Preview11Tests
         if($LASTEXITCODE){throw 'Studio build failed'}
         & $ctest --test-dir out/beauty -C Release -R Preview11 --output-on-failure
         if($LASTEXITCODE){throw 'D3D11 tests failed'}
@@ -72,7 +72,10 @@ try {
         foreach($name in $products){
             $path=Get-PackagePath $name $kind
             $parameters=@($path,'--published',"$repo\out\$publishRoot",'--product',$name,'--edition',$kind,'--version',$Version)
-            if($name -eq 'Studio'){$parameters+=@('--assets',$assets)}
+            if($name -eq 'Studio'){
+                $parameters+=@('--assets',$assets)
+                if($PrerenderArchives){$parameters+=@('--prerender-archives',$PrerenderArchives)}
+            }
             & python scripts/stage-mpv.py @parameters
             if($LASTEXITCODE){throw "Package failed: $name $kind"}
         }

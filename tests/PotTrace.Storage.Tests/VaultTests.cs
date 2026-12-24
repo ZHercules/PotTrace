@@ -128,6 +128,31 @@ public sealed class VaultTests : IDisposable
     }
 
     [Fact]
+    public async Task CancellationDuringFinalVaultBackupSpaceCheckDiscardsStage()
+    {
+        var vault = await Create();
+        using var owner = vault.Unlock(Password);
+        using var cancel = new CancellationTokenSource();
+        DiskSpace.Probe.Value = path =>
+        {
+            if (path == root && Directory.EnumerateFiles(root, "*.part").SingleOrDefault() is { } stage)
+            {
+                // The writer holds the staging file exclusively until it has finished.
+                try { using var file = File.OpenRead(stage); cancel.Cancel(); }
+                catch (IOException) { }
+            }
+            return long.MaxValue;
+        };
+        try
+        {
+            Assert.Throws<OperationCanceledException>(() =>
+                vault.Backup(owner, Path.Combine(root, "backup"), cancel.Token));
+        }
+        finally { DiskSpace.Probe.Value = null; }
+        Assert.Empty(Directory.GetFiles(root));
+    }
+
+    [Fact]
     public async Task BackupOfActiveHistoryRestoresOnlyHistoricalRows()
     {
         var legacy=await Database.CreateAsync(LegacyPath);

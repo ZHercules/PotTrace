@@ -12,7 +12,9 @@ internal sealed record VaultBinding(Guid Generation, Guid DatabaseId, byte[] Dat
     byte[] WriterSeed, byte[] Matching, byte[] Public, VaultPosition Head, VaultPosition Tail,
     int Failures=0, long RetryUtc=0, bool UserPaused=false,
     Dictionary<Guid,OpenRestriction>? Restrictions=null, PublicationHead? Published=null,
-    long NextCapture=0, bool Concealed=false);
+    long NextCapture=0, bool Concealed=false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Guid? PendingPublicId=null);
 
 internal static class VaultFiles
 {

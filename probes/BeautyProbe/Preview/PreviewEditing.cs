@@ -152,8 +152,14 @@ public partial class PreviewWindow
             layer?.Pause();
             return;
         }
-        var frame = player.Frame;
-        if (frame == null) return; // no completed result during a parameter change
+        var frame = player.ReadFrame(out bool expired);
+        if (frame == null)
+        {
+            // Cancel only the pending drag. A missing observation says
+            // nothing about whether the selected person is still visible.
+            if (expired) layer?.Pause();
+            return;
+        }
         if (Syncing)
         {
             PersonLegend.Text = compare || keyCompare ? L.T("原画对比") : frame.Legend();

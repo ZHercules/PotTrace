@@ -132,6 +132,16 @@
   </Expander>
   <TextBlock TextWrapping="Wrap" Text="{loc:Tr '拖动时实时预览，松手保留最终值。'}" Margin="0,5,0,0" Foreground="#E4BE86" FontSize="12"/>
   <TextBlock x:Name="KeyHint" Margin="0,6,0,0" Foreground="#8CBCD5" FontSize="12" TextWrapping="Wrap"/>
+  <StackPanel x:Name="PrerenderGroup" Margin="0,12,0,0" Visibility="Collapsed">
+   <CheckBox x:Name="Prerender" Content="{loc:Tr '提前渲染，稳定画面'}" Foreground="#90DFE9" VerticalContentAlignment="Center"/>
+   <TextBlock x:Name="PrerenderState" TextWrapping="Wrap" Margin="0,5,0,0" Foreground="#C4CBD1" FontSize="12"/>
+   <TextBlock x:Name="PrerenderWarning" Text="{loc:Tr '设置未保存，本次更改只在当前面板生效。'}"
+              TextWrapping="Wrap" Foreground="#E4BE86" FontSize="12" Visibility="Collapsed"/>
+   <Expander Header="{loc:Tr '播放性能说明'}" Foreground="#90DFE9" HorizontalContentAlignment="Stretch" Margin="0,4,0,0">
+    <TextBlock Text="{loc:Tr '在支持的播放模式下，使用播放器已解码的画面提前处理美颜和美体，无需重新打开影片。支持同步起播时，打开影片或跳转最多额外等待 0.5 秒。'}"
+               TextWrapping="Wrap" Foreground="#C4CBD1" FontSize="12" Margin="0,5,0,0"/>
+   </Expander>
+  </StackPanel>
   <Expander x:Name="ShortcutEditor" Header="{loc:Tr 'Studio 快捷键'}" Foreground="#90DFE9"
             HorizontalContentAlignment="Stretch" Margin="0,8,0,2">
    <Border Background="#292B2F" CornerRadius="5" Padding="11" Margin="0,6,0,0">

@@ -14,6 +14,7 @@ public partial class PreviewWindow : Window
     private readonly PreviewQueue queue = new();
     private readonly PreviewRecovery recovery = new();
     private bool enabled, compare, keyCompare, busy, flush, closing, finished, prepare;
+    private bool restoring;
     private long nextCheck;
     private string feedbackKey = "已连接播放器 · 效果关闭";
 
@@ -64,6 +65,25 @@ public partial class PreviewWindow : Window
         BodyGroup.IsEnabled = player.SupportsBody;
         Original.IsEnabled = false;
         Precise.IsEnabled = player.SupportsFace;
+        if (player.SupportsFace)
+        {
+            var preference = new PrerenderPreference(Path.GetDirectoryName(player.SettingsPath)!);
+            PrerenderGroup.Visibility = Visibility.Visible;
+            Prerender.IsChecked = preference.Load();
+            Prerender.Checked += ChangePrerender;
+            Prerender.Unchecked += ChangePrerender;
+            void ChangePrerender(object sender, RoutedEventArgs args)
+            {
+                Submit(true);
+                try
+                {
+                    preference.Save(Prerender.IsChecked == true);
+                    PrerenderWarning.Visibility = Visibility.Collapsed;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                { PrerenderWarning.Visibility = Visibility.Visible; }
+            }
+        }
         RefreshLanguage();
         Precise.Checked += OnModeChanged;
         Precise.Unchecked += OnModeChanged;
@@ -119,6 +139,20 @@ public partial class PreviewWindow : Window
         timer.Start();
     }
 
+    private void ShowPrerenderStatus()
+    {
+        if (!player.SupportsFace) return;
+        PrerenderState.Text = restoring ? L.T("正在等待播放器重绘") :
+            !enabled ? L.T("美颜已关闭") :
+            compare || keyCompare ? L.T("原画对比") :
+            Prerender.IsChecked != true ? L.T("当前帧 · 提前渲染已关闭") :
+            !player.D3D11 ? L.T("当前帧 · 当前渲染器不支持提前渲染") :
+            Precise.IsChecked != true ? L.T("当前帧 · 基础美颜无需提前渲染") :
+            Mesh.IsChecked == true || HasEdits || Syncing ? L.T("当前帧 · 网格和精修使用当前画面") :
+            !busy && !recovery.Active && queue.Command?.Look.Prerender == true && player.Status is {} status
+                ? status.Description() : L.T("当前帧 · 未检测到可用的提前画面");
+    }
+
     internal void RefreshLanguage()
     {
         ShortcutError.Text = "";
@@ -130,6 +164,7 @@ public partial class PreviewWindow : Window
         SwitchEffect.Content = L.T(enabled ? "关闭美颜" :
             RetryInfo.Visibility == Visibility.Visible ? "重新连接" : "开启美颜");
         SmoothLabel.Text = Precise.IsChecked == true ? L.T("精准磨皮") : L.T("磨皮");
+        ShowPrerenderStatus();
         ShowTools();
     }
 
@@ -193,8 +228,10 @@ public partial class PreviewWindow : Window
     internal void ToggleEffect()
     {
         if (closing || !SwitchEffect.IsEnabled) return;
+        restoring = enabled && player.IsMpv;
         SetEnabled(!enabled);
         Submit(true);
+        if (restoring) ShowFeedback("正在等待播放器重绘");
     }
 
     internal void ShortcutCompare(bool value)
@@ -242,7 +279,9 @@ public partial class PreviewWindow : Window
             (int)ThinLeg.Value, (int)LegLength.Value, (int)BodySmooth.Value, (int)BodyWhite.Value) : default;
         queue.Set(!enabled ? null : (compare || keyCompare) ? new Look(0, 0, 0, precise, Edit: edit) :
             new Look((int)Smooth.Value, (int)Lift.Value, (int)Tone.Value, precise,
-                precise ? (int)Slim.Value : 0, precise ? (int)Eyes.Value : 0, precise && Mesh.IsChecked == true, edit, shape));
+                precise ? (int)Slim.Value : 0, precise ? (int)Eyes.Value : 0, precise && Mesh.IsChecked == true, edit, shape)
+                .WithPrerender(player.D3D11 && Prerender.IsChecked == true));
+        ShowPrerenderStatus();
         if (immediate) { flush = true; Pump(); }
     }
 
@@ -255,6 +294,7 @@ public partial class PreviewWindow : Window
         long now = Environment.TickCount64;
         if (recovery.Active && !recovery.Expired(now) && !recovery.Due(now)) return;
         bool update = queue.Take(now, out var next, flush, retry: recovery.Active);
+        var command = queue.Command;
         flush = false;
         bool prime = prepare && !enabled;
         prepare = false;
@@ -281,26 +321,28 @@ public partial class PreviewWindow : Window
                 {
                     try
                     {
-                        if (update) player.Apply(next, deadline);
+                        if (update) player.Apply(command, deadline);
                         else player.Check();
                         return null;
                     }
                     catch (FrameUnavailableException error)
                     {
-                        if (!player.Suspend()) throw;
+                        if (!error.Initial && !player.Suspend()) throw;
                         return error;
                     }
                 });
+                if (command?.Cancelled == true) return;
                 if (transient != null)
                 {
                     if (!enabled || closing) return;
-                    recovery.Wait(Environment.TickCount64);
+                    recovery.Wait(Environment.TickCount64, transient.Initial, transient.WaitingForCallback);
                     RetryReason.Text = transient.Message;
                     layer?.Pause();
                     return;
                 }
                 recovery.Clear();
-                if (update) ShowFeedback(next == null ? "已连接播放器 · 效果关闭" :
+                if (update) ShowFeedback(next == null ?
+                    (player.OriginalConfirmed ? "已连接播放器 · 效果关闭" : "效果已关闭 · 未确认原画刷新") :
                     next == default(Look) ? "原画对比" : "实时预览 · 已发送最新参数");
             }
             if (player.FaceFeedback is { } feedback) Feedback.Text = feedback;
@@ -324,13 +366,14 @@ public partial class PreviewWindow : Window
             }
             try { await Task.Run(player.Reset); }
             catch (Exception) { ShowFeedback("恢复失败，请检查播放器和组件"); }
-            // A target change or forced-original rule must leave a hidden
-            // panel hidden. Feedback is available on the next explicit open.
+            // A target change leaves a hidden panel hidden until explicitly opened.
         }
         finally
         {
+            if (update && next == null) restoring = false;
             if (prime) Precise.IsEnabled = SwitchEffect.IsEnabled = true;
             busy = false;
+            ShowPrerenderStatus();
             if (closing) await Finish();
             else if (flush) Pump();
         }
@@ -343,6 +386,7 @@ public partial class PreviewWindow : Window
         if (closing) return;
         closing = true;
         timer.Stop();
+        queue.Set(null);
         layer?.Close();
         IsEnabled = false;
         if (!busy) _ = Finish();

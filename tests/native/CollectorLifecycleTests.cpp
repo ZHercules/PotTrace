@@ -2,6 +2,7 @@
 #include <stdexcept>
 #if __has_include("CollectorRuntime.h")
 #include "CollectorRuntime.h"
+#include "VideoRate.h"
 #include <future>
 #include <chrono>
 #include "GraphTimeline.h"
@@ -16,10 +17,26 @@ struct Work : pottrace::CollectorWork {
  void Observe(bool metadata) override {if(!metadata&&blocked.valid()){entered=true;blocked.wait();}++samples;}
 };
 int main(){try{
+ VIDEOINFOHEADER video{};video.AvgTimePerFrame=166833;
+ AM_MEDIA_TYPE type{};type.majortype=MEDIATYPE_Video;type.formattype=FORMAT_VideoInfo;
+ type.pbFormat=reinterpret_cast<BYTE*>(&video);type.cbFormat=sizeof(video);
+ check(pottrace::videoRate(type)>59.93&&pottrace::videoRate(type)<59.95,"fractional video rate lost");
+ type.cbFormat=4;
+ check(!pottrace::videoRate(type),"truncated DirectShow metadata accepted");
+ VIDEOINFOHEADER2 other{};other.AvgTimePerFrame=83333;
+ type.formattype=FORMAT_VideoInfo2;type.pbFormat=reinterpret_cast<BYTE*>(&other);type.cbFormat=sizeof(other);
+ check(pottrace::videoRate(type)>119.99&&pottrace::videoRate(type)<120.01,"high frame rate capped");
+ other.AvgTimePerFrame=-1;
+ check(!pottrace::videoRate(type),"invalid video duration accepted");
  pottrace::CollectorRuntime runtime;std::promise<void> release;
  auto first=std::make_shared<Work>();first->blocked=release.get_future().share();
  auto a=runtime.Attach(first);check(bool(a),"first attach failed");
+ a->sourceFps=120;a->playbackRate=1.5;
+ auto rate=runtime.StudioRate();
+ check(rate.source==120&&rate.speed==1.5,"graph frame rate or speed unavailable");
  auto second=std::make_shared<Work>();auto b=runtime.Attach(second);check(bool(b),"second attach failed");
+ b->sourceFps=24;
+ check(!runtime.StudioRate().source,"ambiguous graph published its rate");
  check(admissions==2,"binding IDs must be allocated on admission, not construction");
  auto third=runtime.Attach(std::make_shared<Work>());check(!third,"ExhaustedSlotsDoNotSpawnWorkers");
  check(admissions==2&&nextBinding==3,"rejected attachment consumed a binding ID");
@@ -28,6 +45,7 @@ int main(){try{
  auto ticket=a->fence.capture();auto start=GetTickCount64();runtime.Retire(a);
  check(GetTickCount64()-start<100,"BlockedQueryDoesNotBlockRetire");
  check(closedAt>=start,"retirement must reach bridge while readiness query is still blocked");
+ check(runtime.StudioRate().source==24,"retired graph kept its rate");
  check(!a->fence.publish(ticket,[]{throw std::runtime_error("stale publish");}),"RetiredGenerationCannotPublish");
  check(runtime.Snapshot().workerCount==4,"unbounded worker creation");
  runtime.Retire(b);second.reset();
@@ -37,7 +55,11 @@ int main(){try{
  runtime.Retire(replacement);release.set_value();first.reset();
  for(int i=0;i<200&&runtime.Snapshot().occupiedSlots;++i)Sleep(5);
  check(runtime.Snapshot().occupiedSlots==0,"graph references not reclaimed");
- auto fresh=runtime.Attach(std::make_shared<Work>());check(bool(fresh),"retired slots cannot be reused");runtime.Retire(fresh);
+ auto fresh=runtime.Attach(std::make_shared<Work>());check(bool(fresh),"retired slots cannot be reused");
+ fresh->sourceFps=90;runtime.SuspendCapture(GetTickCount64());
+ check(runtime.StudioRate().source==90,"stopping history removed Studio metadata");
+ runtime.Retire(fresh);
+ check(!runtime.StudioRate().source,"closed graph still has a video rate");
  check(runtime.StopForTests(2000),"idle shutdown did not complete");
  std::cout<<"Collector bounded lifecycle tests passed\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

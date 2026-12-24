@@ -1,5 +1,6 @@
 #pragma once
 #include "BeautyFrame.h"
+#include "MotionStrength.h"
 #include <array>
 #include <optional>
 #include <vector>
@@ -18,6 +19,9 @@ inline constexpr unsigned meshPoints=468, maxFaces=4;
 // Canonical clockwise outline. Index 18 is the chin, landmark 152.
 inline constexpr std::array<int,36> ovalIds{10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,
     377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109};
+struct FaceStrength {
+    float skin=1,jaw=1,eyes=1;
+};
 struct Face {
     Polygon oval;
     std::vector<Polygon> protect;
@@ -26,6 +30,9 @@ struct Face {
     int track=0;
     // Verified translation from the previous observation of this track.
     std::optional<Point> motion;
+    FaceStrength gain{},limits{};
+    bool timed=false;
+    void usePausedLimits() {gain=limits;}
     bool usable(unsigned w,unsigned h) const;
 };
 struct Segmentation {
@@ -35,6 +42,7 @@ struct Segmentation {
     // Semantic segmentation supplies a single confidence for both.
     std::vector<float> skin;
 };
+FaceStrength currentLimits(const Face& f,const Segmentation& masks);
 // Signed displacement in interocular distances, indexed like Face::oval.
 using JawOffsets=std::array<float,ovalIds.size()>;
 void refineJaw(Face& face, unsigned w, unsigned h, const std::vector<unsigned char>& rgb,
@@ -57,6 +65,7 @@ struct FaceRegions {
     const RegionPixel& at(unsigned x, unsigned y) const { return pixels.at(y*width+x); }
 };
 struct Edits;
+void constrainSampling(FaceRegions& map);
 class RegionBuilder {
 public:
     FaceRegions build(FrameKey key, const Segmentation& masks, std::vector<Face> faces);

@@ -31,6 +31,7 @@ public sealed partial class HistoryRepository(Database database)
             }
             ct.ThrowIfCancellationRequested();
             DiskSpace.Require(path);
+            ct.ThrowIfCancellationRequested();
             File.Move(staged,path,true);
         }
         finally { File.Delete(staged); }

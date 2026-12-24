@@ -106,6 +106,7 @@ public sealed partial class HistoryRepository
             ct.ThrowIfCancellationRequested();
             DiskSpace.Require(database.Path);
             DiskSpace.Require(path,bytes);
+            ct.ThrowIfCancellationRequested();
         }
         Check(0);
         using var pages=ExportBatches(selected,csv).GetEnumerator();

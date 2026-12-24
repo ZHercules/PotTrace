@@ -18,6 +18,33 @@ public sealed class PrivacyPolicyTests : IDisposable
     }
 
     [Fact]
+    public void LegacyEffectOptionsAreIgnoredWithoutDroppingRecordingOrLockRules()
+    {
+        var media = CreateMedia("restricted");
+        var policy = PrivacyPolicy.Compile(new PrivacySettings
+        {
+            Active = true, Record = false,
+            Directories = [new(Path.GetDirectoryName(media)!, Exception:true)]
+        }, false, [], key);
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(policy.Encode())!;
+        legacy["StudioVersion"] = 42;
+        legacy["Options"]!["StudioReadAhead"] = true;
+        legacy["Options"]!["Original"] = true;
+        legacy["Folders"]![0]!["Rule"]!["Original"] = true;
+        var restored = PrivacyPolicy.Decode(Encoding.UTF8.GetBytes(legacy.ToJsonString()));
+        var decision = restored.Decide(media,key,archived:true);
+        Assert.True(decision.Deny);
+        Assert.True(decision.Lock);
+        var wire = restored.NativePolicy(7,key);
+        Assert.Equal(2, BitConverter.ToInt32(wire,44));
+        Assert.Equal(1 | 2 | 8 | 16, wire[48]); // Recursive, deny, lock, exception
+        Assert.Equal(128 | 1, wire[81]); // Recording stopped, anonymous timer allowed
+        var saved = Encoding.UTF8.GetString(restored.Encode());
+        Assert.DoesNotContain("Studio",saved);
+        Assert.DoesNotContain("Original",saved);
+    }
+
+    [Fact]
     public void StrictDirectoryWinsUnlessExplicitExceptionAndExclusionsAlwaysWin()
     {
         var path=CreateMedia("unique_private_folder/sub");

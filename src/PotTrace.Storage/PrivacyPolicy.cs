@@ -180,15 +180,15 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
         writer.Write("PTC1"u8);
         writer.Write(revision);
         writer.Write(key);
-        var original = Options.Active && Options.Original;
-        int global=(original ? 32 : 0) | (Stopped || paused ? 128 : 0);
+        // Keep the wire layout stable. Retired bits 32 and 4 remain clear.
+        int global=Stopped || paused ? 128 : 0;
         // The anonymous timer may run only during deliberate non-recording.
         if (Options.Active && !Options.Record && !Paused && !paused) global |= 1;
         writer.Write(Folders.Length + Excluded.Length + (global!=0 ? 1 : 0));
         foreach (var item in Folders)
         {
             var r = item.Rule;
-            writer.Write((byte)((r.Recursive?1:0) | (!r.Record?2:0) | (r.Original?4:0) | (r.Lock?8:0) | (r.Exception?16:0)));
+            writer.Write((byte)((r.Recursive?1:0) | (!r.Record?2:0) | (r.Lock?8:0) | (r.Exception?16:0)));
             writer.Write(Convert.FromHexString(item.Token));
         }
         foreach (var excluded in Excluded)

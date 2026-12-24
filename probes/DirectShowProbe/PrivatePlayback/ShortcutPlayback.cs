@@ -21,7 +21,7 @@ internal static class ShortcutPlayback
         await store.SaveAsync(options with { HotKey=mpv?'P':'H', Language="zh-CN" },default);
         service.BindCapture((stop,_,encode,prepared)=>ProtectedCapture.Install(root,stop,encode,prepared));
         using (var owner=service.Unlock(password))
-            owner.Save(owner.Settings with { Active=true,Record=true,Hidden=true,Original=false });
+            owner.Save(owner.Settings with { Active=true,Record=true,Hidden=true });
         service.Lock();
 
         foreach (var phase in new[]{"default","change","custom"})

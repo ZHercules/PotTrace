@@ -3,8 +3,12 @@ import argparse
 import hashlib
 import json
 import struct
+import sys
 from pathlib import Path
 import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from history_contract import require_history_reader
 
 
 def require(condition, message):
@@ -67,6 +71,7 @@ def verify(path, version, edition, product):
         else:
             require(not extras, "Studio content in Standard")
         payload = {f["Path"]: f["Sha256"].lower() for f in manifest["Files"]}
+        require_history_reader(manifest, lambda name: archive.read(prefix + name))
         require(set(payload) == {n for n in files if n.startswith(("app/", "plugin/", "studio/"))}, "Incomplete manifest")
         require({"app/PotTrace.exe", "app/PotTrace.dll", "app/e_sqlcipher.dll", "app/libsodium.dll", "plugin/PotTrace.Collector.ax",
                  "plugin/PotTrace.Bridge.dll", "plugin/PlaybackStatistics - PotTrace.as",

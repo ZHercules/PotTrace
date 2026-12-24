@@ -25,10 +25,10 @@ if($record.Collector){
  if($record.RegistryBackend){
   $playerProfileKey=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\DAUM\PotPlayerMini64',$true)
   if(-not $playerProfileKey){throw (Get-SetupText '当前用户的播放器配置不存在。')}
-  Assert-RegistryCollectorList $playerProfileKey $ax
+  Assert-RegistryCollectorList $playerProfileKey $ax ([bool]$record.StudioFeed)
  }else{
   $before=Read-PlayerIni $playerIni
-  $after=Remove-CollectorOverride $before $ax ([bool]$record.HadTerminator)
+  $after=Remove-CollectorOverride $before $ax ([bool]$record.HadTerminator) ([bool]$record.StudioFeed)
  }
 }
 $targets=@()
@@ -71,7 +71,7 @@ try{
   $staged[$target]=$target+$suffix
  }
  Set-SetupStep $setupChange Profile
- if($record.RegistryBackend){Remove-RegistryCollectorList $playerProfileKey $ax}
+ if($record.RegistryBackend){Remove-RegistryCollectorList $playerProfileKey $ax ([bool]$record.StudioFeed)}
  elseif($record.Collector){Save-PlayerIni $playerIni $before $after}
  $filterRemoved=[bool]$record.Collector
  $restored=$false
@@ -95,10 +95,10 @@ try{
   try{[IO.File]::Move($staged[$target],$target)}catch{$reverted=$false;Write-Warning (Get-SetupText '请检查残留的恢复文件 {0}' $($staged[$target]))}
  }
  if($filterRemoved){
-  if($record.RegistryBackend){New-RegistryCollectorList $playerProfileKey $ax}
+  if($record.RegistryBackend){New-RegistryCollectorList $playerProfileKey $ax ([bool]$record.StudioFeed)}
   else{
    $current=Read-PlayerIni $playerIni
-   $restore=if($current -ceq $after){$before}else{Add-CollectorOverride $current $ax}
+   $restore=if($current -ceq $after){$before}else{Add-CollectorOverride $current $ax ([bool]$record.StudioFeed)}
    Save-PlayerIni $playerIni $current $restore
   }
  }

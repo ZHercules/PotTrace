@@ -103,7 +103,7 @@ public sealed partial class PrivacyWindow
         {
             draft.Options = tab switch
             {
-                0 => draft.Options with { Active = update.Active, Record = update.Record, Original = update.Original },
+                0 => draft.Options with { Active = update.Active, Record = update.Record },
                 1 => draft.Options with { FieldLimit = update.FieldLimit },
                 2 => draft.Options with { Directories = update.Directories },
                 3 => draft.Options with { Rules = update.Rules },
@@ -212,7 +212,7 @@ public sealed partial class PrivacyWindow
         }
         void Apply(bool active)
         {
-            var update = settings with { Active = active, Record = options.Record, Original = draft.Options.Original };
+            var update = settings with { Active = active, Record = options.Record };
             SaveOptions(update, 0);
         }
         void Start()
@@ -243,9 +243,7 @@ public sealed partial class PrivacyWindow
                 Choice("全部已有历史", draft.Existing, () => Scope(false, true))), 7),
             Gap(Bar(count,
                 Command("选择记录", () => SettingsPage(1))), 14),
-            Note("全部已有历史仅包含已结束的观看，明确仅本人的记录须单独选择。"),
-            HasBeauty ? Gap(Stack(Heading("隐私美颜"), Check("保持原画", options.Original,
-                v => draft.Options = draft.Options with { Original = v })), 17) : null);
+            Note("全部已有历史仅包含已结束的观看，明确仅本人的记录须单独选择。"));
         return Form(section, "隐私播放", "开启后覆盖当前安装的所有窗口，重启后保持。",
             Bar(Note(changed ? "可见范围将立即应用于当前安装。" : "更改记录方式将应用于当前安装的所有窗口。"),
                 changed ? Command("保存可见范围", () => SaveSelection(draft)) :

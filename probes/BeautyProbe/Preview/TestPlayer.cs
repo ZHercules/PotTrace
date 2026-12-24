@@ -21,6 +21,7 @@ internal sealed class TestPlayer
     private readonly MemoryMappedViewAccessor? mpv;
     private MemoryMappedViewAccessor? potPlayer;
     public bool IsMpv => mpv != null;
+    public bool OriginalConfirmed { get; private set; } = true;
     private readonly bool rendererReady = true;
     public bool RendererReady => mpv != null ? mpv.ReadInt32(12) == 1 : rendererReady;
     public string Guidance => PotTrace.Localization.StudioGuidance.For(IsMpv, D3D11);
@@ -28,18 +29,24 @@ internal sealed class TestPlayer
     public bool SupportsBody { get; }
     private readonly string models;
     private FacePreview? face;
+    public RenderStatus? Status => bound.HasValue && !suspended ? face?.Status : null;
     private bool paused;
     public bool SupportsFace { get; }
     public bool SupportsPerson => SupportsFace && File.Exists(Path.Combine(models, "face_recognition_sface_2021dec.onnx"));
     public int PersonState => face?.PersonState ?? 0;
     public string? FaceFeedback => bound.HasValue ? face?.Feedback : null;
-    public HitFrame? Frame => bound.HasValue ? face?.ReadFrame() : null;
+    public HitFrame? ReadFrame(out bool expired)
+    {
+        expired = false;
+        return bound.HasValue ? face?.ReadFrame(out expired) : null;
+    }
     public void PrepareFace()
     {
         if (!SupportsFace) throw new InvalidOperationException(L.T("未安装精准面部组件"));
         face ??= new FacePreview(process, main, models);
     }
     private PreviewTarget? bound;
+    private InitialPlayback? opening;
     private bool suspended;
     public bool Exited => process.HasExited;
     public nint Main => main;
@@ -209,7 +216,7 @@ internal sealed class TestPlayer
     }
 
     // The two adapters expose the same four integers. Only the player writes
-    // the signed current token. Zero also covers a forced-original policy.
+    // the signed current token. Zero means no bound video.
     private MemoryMappedViewAccessor OpenSignal(string adapter)
     {
         var name = FormattableString.Invariant($@"Local\PotTrace.{adapter}.{process.Id}.{process.StartTime.ToFileTimeUtc()}");
@@ -269,19 +276,57 @@ internal sealed class TestPlayer
         CheckOwner(main);
         var signal = mpv ?? (potPlayer ??= OpenSignal("PotPlayer"));
         int active = signal.ReadInt32(0);
-        if (active is 0 or int.MinValue)
+        var confirming = Installed && !IsMpv && expected == null &&
+            (opening.HasValue || InitialPlayback.CanWait(active, signal.ReadInt32(4), signal.ReadInt32(8)));
+        if (confirming)
+        {
+            // Pin the first callback generation even when the video child
+            // does not exist yet. This does not authorize a renderer.
+            opening ??= new InitialPlayback(0);
+            if (!InitialPlayback.CanWait(active, signal.ReadInt32(4), signal.ReadInt32(8)))
+                throw new InvalidOperationException(L.T("影片或视频窗口已变化"));
+        }
+        if (active == int.MinValue || (active == 0 && !confirming))
             throw new InvalidOperationException(L.T("暂时无法连接当前画面"));
         if (expected is {} prior && !prior.Matches(active, signal.ReadInt32(4), prior.Surface))
             throw new InvalidOperationException(L.T("影片或视频窗口已变化"));
-        if (IsIconic(main) || !IsWindowVisible(main) || !RendererReady)
-            throw new FrameUnavailableException(L.T("请保持影片可见"));
-        long state;
-        try { state = IsMpv ? (active < 0 ? 1 : 2) : Send(main, Query, 0x5006); }
-        catch (TimeoutException ex) { throw new FrameUnavailableException(ex.Message); }
-        if (state is not (1 or 2))
-            throw new FrameUnavailableException(L.T("正在等待播放器重绘"));
-        paused = state == 1;
-        var current = new PreviewTarget(Math.Abs(active), IsMpv ? main : Surface());
+        nint surface;
+        try
+        {
+            if (IsIconic(main) || !IsWindowVisible(main) || !RendererReady)
+                throw new FrameUnavailableException(L.T("请保持影片可见"));
+            if (confirming)
+            {
+                surface = Surface();
+                if (opening is { Surface: 0 }) opening = new InitialPlayback(surface);
+                if (opening?.Surface != surface) throw new InvalidOperationException(L.T("影片或视频窗口已变化"));
+            }
+            long state;
+            try { state = IsMpv ? (active < 0 ? 1 : 2) : Send(main, Query, 0x5006); }
+            catch (TimeoutException ex) { throw new FrameUnavailableException(ex.Message); }
+            if (state is not (1 or 2))
+                throw new FrameUnavailableException(L.T("正在等待播放器重绘"));
+            paused = state == 1;
+            surface = IsMpv ? main : Surface();
+        }
+        catch (FrameUnavailableException ex) when (confirming)
+        {
+            throw new FrameUnavailableException(ex.Message, initial:true);
+        }
+        if (confirming)
+        {
+            // PotPlayer can deliver Open, Start and several Time callbacks
+            // together, seconds after playback began. Keep the same visible
+            // surface, but never bind on window state or a position alone.
+            active = signal.ReadInt32(0);
+            if (opening is not {} initial || !initial.Matches(active, signal.ReadInt32(4), signal.ReadInt32(8), surface))
+                throw new InvalidOperationException(L.T("影片或视频窗口已变化"));
+            if (active == 0)
+                throw new FrameUnavailableException(L.T("暂时无法连接当前画面"), initial:true,
+                    waitingForCallback:!paused);
+            opening = null;
+        }
+        var current = new PreviewTarget(Math.Abs(active), surface);
         if (expected == null) signal.Write(4, current.Token);
         if (!(expected ?? current).Matches(signal.ReadInt32(0), signal.ReadInt32(4), current.Surface))
             throw new InvalidOperationException(L.T("影片或视频窗口已变化"));
@@ -310,15 +355,16 @@ internal sealed class TestPlayer
         if (IsChild(main, surface)) RedrawWindow(surface, 0, 0, 0x485);
     }
 
-    public void Apply(Look? look, long recoverBy = long.MaxValue)
+    public void Apply(PreviewCommand? command, long recoverBy = long.MaxValue)
     {
-        if (look == null) { Reset(true); return; }
+        if (command == null) { Reset(true); return; }
+        if (command.Cancelled) return;
+        var look = command.Look;
         if (bound == null && !RendererReady) throw new InvalidOperationException(Guidance);
         if (!Installed) CheckPair();
-        // Switching renderers releases the old channel, but is not consent to
-        // retarget the current edits if playback advances during teardown.
+        // Switching renderers must preserve the original edit target.
         var expected = bound;
-        bool switching = (bound != null || face != null) && look.Value.Precise != (face is { Basic: false });
+        bool switching = (bound != null || face != null) && look.Precise != (face is { Basic: false });
         if (switching)
         {
             // Keep the old model dormant during an outage. Only start a
@@ -329,9 +375,9 @@ internal sealed class TestPlayer
         bool first = switching || suspended || bound == null;
         Check(false, expected);
         var surface = bound!.Value.Surface;
-        if (Installed || look.Value.Precise)
+        if (Installed || look.Precise)
         {
-            if (look.Value.Precise) PrepareFace();
+            if (look.Precise) PrepareFace();
             else face ??= new FacePreview(process, main, models, basic: true);
             if (first)
             {
@@ -341,16 +387,17 @@ internal sealed class TestPlayer
             if (Environment.TickCount64 >= recoverBy)
                 throw new FrameUnavailableException(L.T("正在等待播放器重绘"));
             face!.Pulse(paused);
-            face.Set(look.Value);
+            if (!command.Publish(face)) return;
             if (paused) Repaint(surface);
             var deadline = Math.Min(recoverBy, Environment.TickCount64 + (IsMpv ? 650 : 180));
-            while (!face.Acknowledged && Environment.TickCount64 < deadline) Thread.Sleep(3);
+            while (!command.Cancelled && !face.Acknowledged && Environment.TickCount64 < deadline) Thread.Sleep(3);
+            if (command.Cancelled) return;
             if (!face.Acknowledged || Environment.TickCount64 >= recoverBy)
                 throw new FrameUnavailableException(L.T("未收到目标视频窗口的渲染回执") + "\n" + Guidance);
             suspended = false;
             return;
         }
-        shader!.Write(look.Value);
+        shader!.Write(look);
         if (first)
         {
             Send(main, Command, Reload);
@@ -382,25 +429,39 @@ internal sealed class TestPlayer
 
     private void Reset(bool keepModel, bool keepTarget = false)
     {
+        OriginalConfirmed = true;
         try
         {
             if (face != null)
             {
+                var restoring = !keepTarget && IsMpv;
                 try
                 {
-                    // As long as precise mode remains selected, clear all
-                    // session data but keep the already prepared model warm.
-                    if (keepModel && !face.Basic) face.Clear();
-                    else
+                    if (restoring && mpv != null && bound is {} target && !Exited)
                     {
-                        var old = face;
-                        face = null;
-                        old.Dispose();
+                        OriginalConfirmed = face.RestoreOriginal(target.Surface,
+                            () => !Exited && !IsIconic(main) && IsWindowVisible(main) && RendererReady &&
+                                target.Matches(mpv.ReadInt32(0), mpv.ReadInt32(4), main),
+                            () => Repaint(target.Surface));
                     }
                 }
                 finally
                 {
-                    if (bound.HasValue && !Exited) Repaint(bound.Value.Surface);
+                    try
+                    {
+                        // Even a failed redraw has to clear the session.
+                        if (keepModel && !face.Basic) face.Clear();
+                        else
+                        {
+                            var old = face;
+                            face = null;
+                            old.Dispose();
+                        }
+                    }
+                    finally
+                    {
+                        if (!restoring && bound.HasValue && !Exited) Repaint(bound.Value.Surface);
+                    }
                 }
             }
             else if (!Installed && bound != null && !Exited)
@@ -413,6 +474,7 @@ internal sealed class TestPlayer
         {
             if (!keepTarget)
             {
+                opening = null;
                 (mpv ?? potPlayer)?.Write(4, 0);
                 bound = null;
             }

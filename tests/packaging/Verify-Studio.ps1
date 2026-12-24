@@ -89,12 +89,14 @@ $stats=(Get-FileHash "$Studio\plugin\PlaybackStatistics - PotTrace.as").Hash
 Assert-Result ((Get-FileHash "$plugin\PlaybackStatistics - PotTrace.as").Hash -eq
  (Get-FileHash "$Standard\plugin\PlaybackStatistics - PotTrace.as").Hash) 'Original statistics extension mismatch'
 function Install-PendingStudio {
- $wrongText=if(!$Registry){Remove-CollectorOverride (Read-PlayerIni $ini) "$plugin\PotTrace.Collector.ax" ([bool](Read-State).HadTerminator)}
- $priorRenderer=if($Registry){$settings.GetValue('VideoRen2')}else{(Get-FileHash $ini).Hash}
+ $wrongText=if(!$Registry){Remove-CollectorOverride (Read-PlayerIni $ini) "$plugin\PotTrace.Collector.ax" ([bool](Read-State).HadTerminator) ([bool](Read-State).StudioFeed)}
+ $priorRenderer=if($Registry){$settings.GetValue('VideoRen2')}else{$wrongText}
  Install-Components 'Beauty'
  $d=Get-PlayerCompatibility $player $manifest
  Assert-Result ($d.CoreReady -and $d.StudioInstallable -and !$d.StudioReady -and (Read-State).Components -contains 'Beauty') 'Pending Studio was not installed'
- $currentRenderer=if($Registry){$settings.GetValue('VideoRen2')}else{(Get-FileHash $ini).Hash}
+ $currentRenderer=if($Registry){$settings.GetValue('VideoRen2')}else{
+  Remove-CollectorOverride (Read-PlayerIni $ini) "$plugin\PotTrace.Collector.ax" ([bool](Read-State).HadTerminator) ([bool](Read-State).StudioFeed)
+ }
  Assert-Result ($priorRenderer -eq $currentRenderer) 'Renderer silently changed'
  Install-Components 'Core'
  $savedPrefs=[IO.File]::ReadAllBytes("$data\settings.json")
@@ -141,6 +143,7 @@ Assert-Result ((Get-Content "$player\ReShade.ini") -eq 'user-owned') 'Changed fo
 [IO.File]::Delete("$player\ReShade.ini")
 Install-Components 'Beauty'
 $basic=Read-State
+Assert-Result ([bool]$basic.StudioFeed -eq [bool]($Registry -or $D3D11Ini)) 'Wrong Studio sample filter selection'
 if($D3D11Ini){
  Assert-Result ((Get-Content "$plugin\pottrace-collector.ini") -contains 'ConfirmPlaybackPath=1') 'INI lost D3D11 confirmation'
  Assert-Result (!$basic.RegistryBackend -and $basic.StudioRenderer -eq 'D3D11') 'Wrong renderer or profile'

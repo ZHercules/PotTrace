@@ -3,6 +3,7 @@
 #include <iostream>
 #include <stdexcept>
 #include "PrivacyFixture.h"
+#include "MotionSourceFixture.h"
 namespace {
 long long hostState=1,hostPosition=0,hostDuration=120000;
 bool hostAvailable=true;
@@ -20,6 +21,158 @@ int main(){int failures=0;
   try{body();std::cout<<"PASS "<<name<<'\n';}
   catch(const std::exception& e){++failures;std::cerr<<"FAIL "<<name<<": "<<e.what()<<'\n';}
  };
+ test("Late clock samples cannot rewind the active segment or masquerade as seeks",[]{
+  mpv::Surface screen{1,1,0,1};
+  motion::PlaybackClock clock;
+  const auto segment=clock.segment(&screen,1);
+  clock.sample(&screen,1,segment,2500,1000,1);
+  clock.sample(&screen,1,segment,2200,700,1);
+  motion::Clock now{};
+  check(clock.read(&screen,1,&now)&&now.segment==segment&&now.sampledAt==1000&&now.positionMs==2500,
+        "late observation replaced the active clock");
+  clock.sample(&screen,1,segment,2200,1001,1);
+  check(clock.segment(&screen,1)!=segment,"real backward seek suppressed");
+ });
+ test("Delayed position callbacks cannot evict a new DirectShow queue twice",[]{
+  mpv::Surface screen{1,1,0,1};
+  motion::PlaybackClock clock;
+  auto old=clock.graphSegment(&screen,1);
+  clock.change();
+  auto graph=clock.graphSegment(&screen,1);
+  auto live=clock.segment(&screen,1);
+  check(graph && graph!=old,"explicit graph boundary ignored");
+  clock.sample(&screen,1,live,10800,1000,1,true);
+  clock.sample(&screen,1,live,2300,2310,1,true);
+  check(live!=clock.segment(&screen,1),"live player missed the inferred seek");
+  check(graph==clock.graphSegment(&screen,1),"inferred callback reset the decoded queue");
+  clock.change(2);
+  check(graph!=clock.graphSegment(&screen,1),"new graph rate did not invalidate the queue");
+  check(!clock.graphSegment(&screen,2) && !clock.graphSegment(nullptr,1),"invalid surface accepted");
+ });
+ test("Initial Studio wait never binds before a real callback and cannot survive close",[]{
+  privacy_fixture::Fixture f;f.protect(1,{{128,{}}});f.update(1,true);
+  State s;s.graphMode=true;s.policyFile=f.policy;updateCapture(s);
+  struct Restore {State* previous=state;~Restore(){state=previous;}} restore;
+  state=&s;
+  auto send=[&](std::string kind){
+   const auto text=kind+"\t-1\t-1\t";
+   PotTrace_Enqueue(reinterpret_cast<const uint8_t*>(text.data()),uint32_t(text.size()));
+  };
+  auto screen=s.surface.view;
+  send("Ready");
+  check(screen->redraw==-1&&!screen->current&&!screen->bound,"missing initial wait or synthetic token");
+  send("Open");
+  check(screen->redraw==-1&&!screen->current,"Open alone activated Studio");
+  send("Time");
+  check(screen->current==1&&screen->redraw==-1,"first real callback lost");
+  send("Pause");check(screen->current==-1,"paused startup token lost");
+  send("Close");
+  check(!screen->redraw&&!screen->current,"close left startup armed");
+  send("Ready");send("Open");send("Start");
+  check(!screen->redraw&&screen->current==2,"startup rearmed on a different movie");
+ });
+ test("Only the first PotPlayer opening can complete an initial wait",[]{
+  State s;s.graphMode=true;updateCapture(s);
+  struct Restore {State* previous=state;~Restore(){state=previous;}} restore;
+  state=&s;
+  auto send=[](std::string text){text+="\t-1\t-1\t";
+   PotTrace_Enqueue(reinterpret_cast<const uint8_t*>(text.data()),uint32_t(text.size()));};
+  send("Ready");send("Open");send("Open");
+  check(!s.surface.view->redraw&&!s.surface.view->current,"replacement retained startup authorization");
+  send("Start");check(s.surface.view->current==2,"replacement lost ordinary playback");
+ });
+ test("A policy change between callback dispatch and delivery keeps Studio lifecycle events",[]{
+  privacy_fixture::Fixture f;f.protect(1,{});
+  State s;s.policyFile=f.policy;updateCapture(s);
+  auto before=s.published.load();
+  const auto path=utf8(f.ordinary.native());
+  currentCallback(s,"Start",path,before);
+  const LONG film=s.surface.view->current;
+  check(film>0,"missing initial film");
+  s.surface.view->bound=film;
+  f.protect(2,{{11,f.hidden}});f.update(2,true);updateCapture(s);
+  check(before!=s.published.load(),"fixture did not replace capture rules");
+  auto late=[&](std::string_view event){
+   check(!currentCallback(s,event,path,before,300),"stale callback accepted for history");
+   check(s.current.pending.empty()&&s.current.approved.empty(),"stale history path retained");
+  };
+  late("Pause");check(s.surface.view->current==-film,"pause discarded with history");
+  late("Resume");check(s.surface.view->current==film,"resume discarded with history");
+  late("Time");motion::Clock time{};
+  check(s.studioClock.read(s.surface.view,film,&time)&&time.positionMs==300,"playback time discarded with history");
+  late("Close");check(!s.surface.view->current&&!s.surface.view->bound,"old film survived close");
+  late("Open");late("Start");
+  check(s.surface.view->current>0&&s.surface.view->current!=film,"next film reused old Studio token");
+  late("Complete");check(!s.surface.view->current,"film survived completion");
+ });
+ test("Coarse PotPlayer time correction keeps continuous tracking but cannot mask seeks",[]{
+  mpv::Surface screen{1,1,0,1};
+  motion::PlaybackClock clock;
+  const auto first=clock.segment(&screen,1);
+  clock.sample(&screen,1,4824,1000);
+  clock.sample(&screen,1,6326,2046); // Real 1x PlaybackTime correction
+  check(clock.segment(&screen,1)==first,"continuous playback lost its tracking segment");
+  clock.sample(&screen,1,7828,3092);
+  const auto second=clock.segment(&screen,1);
+  check(second!=first,"repeated excess advance hid a seek");
+  clock.sample(&screen,1,9428,4092);
+  const auto third=clock.segment(&screen,1);
+  check(third!=second,"forward seek hidden by callback tolerance");
+  clock.sample(&screen,1,9310,5092);
+  const auto fourth=clock.segment(&screen,1);
+  check(fourth!=third,"backward seek ignored");
+  clock.sample(&screen,1,fourth,10812,6138,1);
+  check(clock.segment(&screen,1)!=fourth,"precise clock inherited PotPlayer tolerance");
+ });
+ test("Studio uses PotPlayer time and segment boundaries while history is paused",[]{
+  privacy_fixture::Fixture f;f.protect(1,{{128,{}}});f.update(1,true);
+  State s;s.graphMode=true;s.policyFile=f.policy;updateCapture(s);
+  struct Restore {State* previous=state;~Restore(){state=previous;}} restore;
+  state=&s;
+  auto send=[&](std::string action,int position=-1){
+   auto text=action+"\t10000\t"+std::to_string(position)+"\t"+utf8(f.ordinary.native());
+   PotTrace_Enqueue(reinterpret_cast<const uint8_t*>(text.data()),uint32_t(text.size()));
+  };
+  const auto& api=motion_fixture::api();
+  motion_fixture::Clock info{};
+  send("Open");send("Start");
+  const LONG film=s.surface.view->current;
+  check(film>0&&!api.segment(film),"unbound screen accepted");
+  auto metadata=GetProcAddress(GetModuleHandleW(nullptr),"PotTrace_MotionRateV1");
+  check(metadata!=nullptr,"DirectShow cannot supply the connected frame rate");
+  auto publish=reinterpret_cast<void(*)(double,double) noexcept>(metadata);
+  publish(120,0.5);
+  check(motion_fixture::fps(film)==0,"unbound screen received the frame rate");
+  s.surface.view->bound=film;
+  publish(120,0.5);
+  check(motion_fixture::fps(film)==60 && motion_fixture::fps(film+1)==0,"wrong film or speed for PotPlayer");
+  send("Time",250);
+  const auto initial=api.segment(film);
+  check(initial && api.clock(film,&info) && info.segment==initial && info.positionMs==250 && !info.paused,
+        "missing independent playback time");
+  check(!api.segment(film+1)&&!api.clock(film+1,&info),"wrong film accepted");
+  check(api.acquire(film,initial,0,motion_fixture::allowed,nullptr)==INVALID_HANDLE_VALUE &&
+        api.acquire(film,initial,7,motion_fixture::allowed,nullptr)==INVALID_HANDLE_VALUE,
+        "path without a trusted player file was opened");
+  forgetCapture(s);
+  check(motion_fixture::fps(film)==60,"history reset removed the video frame rate");
+  publish(60,-1);
+  check(!motion_fixture::fps(film),"reverse playback used a forward frame rate");
+  publish(59.94,2);
+  check(motion_fixture::fps(film)==119.88,"high frame rate was rounded or capped");
+  check(api.segment(film)==initial && s.path.empty()&&s.outgoing.empty(),"history reset interrupted Studio");
+  auto changed=GetProcAddress(GetModuleHandleW(nullptr),"PotTrace_MotionSegmentV1");
+  check(changed!=nullptr,"DirectShow cannot report seeks");
+  reinterpret_cast<void(*)(double)>(changed)(1.5);
+  check(api.segment(film)!=initial && !api.clock(film,&info),"old time survived a DirectShow seek");
+  send("Time",4000);
+  check(api.clock(film,&info)&&info.positionMs==4000&&info.rate==1.5,"post-seek clock or rate lost");
+  send("Pause");send("Time",4010);
+  check(api.clock(film,&info)&&info.paused,"pause absent");
+  send("Close");
+  check(!motion_fixture::fps(film),"closed PotPlayer film still has a frame rate");
+  check(!api.segment(film)&&!api.clock(film,&info)&&s.outgoing.empty()&&s.path.empty(),"close left access or history");
+ });
  test("Pause arrives before delayed Start",[]{State s;deliver(s,"Open");deliver(s,"Pause");deliver(s,"Start");
   check(s.active&&s.playState=="Paused","Start must observe paused state, never invent Playing");
   for(auto& event:s.outgoing)check(event.json.find("\"state\":\"Playing\"")==std::string::npos,"no fictitious playing event");});
@@ -132,17 +285,17 @@ int main(){int failures=0;
   check(!old->current(f.policy),"stale retry remained authorized");
   refreshPolicy(s);check(s.outgoing.empty()&&s.path.empty(),"pause retained media");
   f.update(3);f.protect(3,{{32,{}}});refreshPolicy(s);
-  check(s.rules->capture()&&s.rules->original,"global original should only block effects");
+  check(s.rules->capture(),"legacy global bit stopped recording");
   std::ofstream(f.rules).put('!');refreshPolicy(s);
   check(!s.rules->capture(),"damaged package permitted capture");
   f.update(4);f.protect(4,{{128,{}}});refreshPolicy(s);
-  check(s.rules->trusted()&&!s.rules->capture()&&!s.rules->original,"protected stop failed or disabled Studio");
+  check(s.rules->trusted()&&!s.rules->capture(),"protected stop failed");
   f.update(5);f.protect(5,{{160,{}}});refreshPolicy(s);
-  check(s.rules->trusted()&&!s.rules->capture()&&s.rules->original,"combined stop/original grant invalid");
+  check(s.rules->trusted()&&!s.rules->capture(),"legacy combined stop flag invalid");
   f.update(6);f.protect(6,{{67,f.hidden},{16,f.allowed.parent_path()}});refreshPolicy(s);
   check(s.rules->decide(utf8(f.allowed.native())).block,"child exception bypassed legacy exclusion");
   f.update(7,true);f.protect(7,{{161,{}}});refreshPolicy(s);
-  check(!s.rules->capture()&&s.rules->original&&s.rules->permitsTiming(false),"manual no-record grant rejected");
+  check(!s.rules->capture()&&s.rules->permitsTiming(false),"manual no-record grant rejected");
   std::ofstream(f.policy)<<"{\"Enabled\":false,\"RecordingPaused\":true,\"Revision\":7}";
   refreshPolicy(s);
   check(!s.rules->permitsTiming(false)&&!s.rules->permitsTiming(true),"disabled statistics allowed a timer");
@@ -230,7 +383,7 @@ int main(){int failures=0;
   send("Time\t14966\t400");send("Time\t14966\t1375");
   auto proof=s.item.observation(path,GetTickCount64()+1);
   check(proof.epoch&&proof.first==375&&proof.next==1375&&proof.startDuration==14966,"startup witnesses lost during directory resolution");
-  check(!s.surface.view->current&&s.current.restrictions.lock,"approval lost Studio or lock restrictions");
+  check(s.surface.view->current>0&&s.current.restrictions.lock,"legacy effect bit interfered with Studio or lock");
   f.protect(2,{{11,f.hidden}});f.update(2);updateCapture(s);s.item.enable(true);
   burst();resolveCurrent(s);
   check(!s.item.current(GetTickCount64()+1),"revoked approval authorized a callback");
@@ -274,8 +427,9 @@ int main(){int failures=0;
   GraphFact fact;fact.binding=1;fact.qualified=true;fact.begin=fact.at=packet.at;
   fact.state=GraphState::Playing;fact.path=path;graphCallback(s,fact,utc());
   auto recording=s.epoch;check(!recording.empty(),"ordinary open did not supply a token");
+  token=s.surface.view->current;
   f.protect(2,{{32,{}}});f.update(2,true);updateCapture(s);
-  check(s.surface.view->current==0 && !s.graphBytes && s.outgoing.empty() && s.path.empty(),"old buffers survived pause");
+  check(s.surface.view->current==token && !s.graphBytes && s.outgoing.empty() && s.path.empty(),"old buffers survived pause");
   f.protect(3,{});f.update(3);updateCapture(s);
   check(PotTrace_Graph(&packet)==2,"late result crossed revision");
   fact.binding=2;fact.begin=fact.at=GetTickCount64();graphCallback(s,fact,utc());

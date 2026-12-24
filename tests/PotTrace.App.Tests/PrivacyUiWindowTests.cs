@@ -9,6 +9,9 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using CaptureMode = PotTrace.Core.CaptureMode;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -24,6 +27,86 @@ public sealed class PrivacyUiWindowTests
         yield return root;
         foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
         foreach (var node in Descendants(child)) yield return node;
+    }
+
+    // Skip Application startup, which would open the user's installation.
+    private static App TestHost(PrivacyService service)
+    {
+        var host = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
+        typeof(App).GetProperty(nameof(App.Settings))!.SetValue(host, new CaptureSettings());
+        typeof(App).GetProperty(nameof(App.Status))!.SetValue(host, "等待播放");
+        typeof(App).GetProperty(nameof(App.Privacy))!.SetValue(host, service);
+        return host;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GuestShortcutLocksOtherWindowAndOnlyConcealmentClearsBothSearches(bool conceal)
+    {
+        using var sandbox = new ScratchDirectory();
+        var binding = (AsyncLocal<string?>)typeof(PrivacyVault)
+            .GetProperty("BindingDirectory", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        binding.Value = Path.Combine(sandbox.Path, "test-binding");
+        const string password = "temporary test password";
+        var legacy = await Database.CreateAsync(Path.Combine(sandbox.Path, "pottrace.db"));
+        var service = PrivacyService.Create(sandbox.Path, password, PrivacyVault.NewRecoveryCode(), legacy, []);
+        using var owner = service.Unlock(password);
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+                var host = TestHost(service);
+                var guest = new PrivacyWindow(host);
+                var other = new PrivacyWindow(host);
+                // Register both hidden windows without running the app or sending OS input.
+                var windows = typeof(Application).GetProperty("WindowsInternal", Private)!.GetValue(host);
+                TextBox Search(PrivacyWindow window) => Assert.Single(Descendants(window).OfType<TextBox>());
+                foreach (var window in new[] { guest, other })
+                {
+                    typeof(WindowCollection).GetMethod("Add", Private)!.Invoke(windows, [window]);
+                    Search(window).Text = "sample title";
+                    Assert.Single(Descendants(window).OfType<Button>(), x => Equals(x.Content, UiLanguage.T("筛选 / 刷新")))
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert.Equal("sample title", Search(window).Text);
+                }
+                typeof(PrivacyWindow).GetField("access", Private)!.SetValue(other, owner);
+                typeof(PrivacyWindow).GetMethod("OwnerHome", Private)!.Invoke(other, null);
+                Assert.False(other.IsGuest);
+                // Routed key events do not change the thread's physical modifier state.
+                using var source = new HwndSource(new HwndSourceParameters("Shortcut test") { WindowStyle = 0 });
+                var key = conceal ? Key.P : Key.L;
+                typeof(PrivacyShortcuts).GetProperty(conceal ? "Conceal" : "Lock")!.SetValue(service.Shortcuts,
+                    new Shortcut((int)Keyboard.Modifiers, KeyInterop.VirtualKeyFromKey(key)));
+                var press = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                guest.RaiseEvent(press);
+                Assert.True(press.Handled);
+                Assert.True(other.IsGuest && owner.Revoked);
+                Assert.Equal(conceal, service.Concealed);
+                if (conceal)
+                {
+                    var timer = System.Diagnostics.Stopwatch.StartNew();
+                    while ((!Descendants(guest).OfType<TextBox>().Any() || !Descendants(other).OfType<TextBox>().Any()) &&
+                        timer.Elapsed < TimeSpan.FromSeconds(5))
+                    {
+                        guest.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                        Thread.Sleep(5);
+                    }
+                }
+                Assert.Equal(conceal ? "" : "sample title", Search(guest).Text);
+                Assert.Equal(conceal ? "" : "sample title", Search(other).Text);
+                other.Close();
+                guest.Close();
+            }
+            catch (Exception ex) { failure = ex; }
+            finally { Dispatcher.CurrentDispatcher.InvokeShutdown(); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(15)));
+        if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
     [Theory]
@@ -49,11 +132,7 @@ public sealed class PrivacyUiWindowTests
             {
                 SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
                 UiLanguage.SetLanguage(language);
-                // Skip Application startup, which would open the user's installation.
-                var host = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
-                typeof(App).GetProperty(nameof(App.Settings))!.SetValue(host, new CaptureSettings());
-                typeof(App).GetProperty(nameof(App.Status))!.SetValue(host, "等待播放");
-                typeof(App).GetProperty(nameof(App.Privacy))!.SetValue(host, service);
+                var host = TestHost(service);
                 var window = new PrivacyWindow(host);
                 var root = (FrameworkElement)window.Content;
                 window.Content = null;
@@ -221,6 +300,11 @@ public sealed class PrivacyUiWindowTests
                 {
                     Invoke("SettingsPage", tab, null);
                     Layout();
+                    foreach (var name in new[] { "隐私美颜", "保持原画", "强制原画", "撤销 Studio 提前分析授权" })
+                    {
+                        Assert.DoesNotContain(Descendants(root).OfType<ContentControl>(), x => x.Content as string == name);
+                        Assert.DoesNotContain(Descendants(root).OfType<TextBlock>(), x => x.Text == name);
+                    }
                     if(tab==4)
                     {
                         var key=Assert.Single(Descendants(root).OfType<TextBox>(),x=>x.Text=="Ctrl+Shift+P");

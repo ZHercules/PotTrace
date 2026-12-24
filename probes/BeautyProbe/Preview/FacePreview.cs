@@ -4,16 +4,18 @@ using System.IO.MemoryMappedFiles;
 
 namespace PotTrace.BeautyPreview;
 
-// Map only controls and the projected coordinates used for hit testing.
+// Map only controls, projected hit coordinates and aggregate renderer status.
 // The thumbnail and processing buffers remain outside this view.
 internal sealed class FacePreview : IDisposable
 {
     private readonly MemoryMappedFile memory;
-    private readonly MemoryMappedViewAccessor view;
+    private readonly MemoryMappedViewAccessor view, statusView;
     private readonly EventWaitHandle request, reply;
     private Process? worker;
     private int revision;
-    private const int Controls = 15800; // FaceChannel.h, up to (but excluding) rgb
+    private int lastHitRevision, lastMissed;
+    private const int Controls = 16456; // FaceChannel.h, up to (but excluding) rgb
+    private const int StatusOffset = Controls + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32 + 160;
 
     public bool Basic { get; }
 
@@ -26,7 +28,7 @@ internal sealed class FacePreview : IDisposable
             look.Shape.Values.Any(value => value is < 0 or > 100))
             throw new ArgumentOutOfRangeException(nameof(look));
         long version = (long)id << 36;
-        if (look == new Look(0, 0, 0, !basic)) return version;
+        if (look.Original && look.Edit == null) return version;
         return version | (look.Mesh || look.Edit?.Target > 0 || look.Edit?.Sync == true ? 1L << 35 : 0L) |
             (long)(uint)look.Smooth | ((long)look.Lift << 7) |
             ((long)(look.Tone + 50) << 14) | ((long)look.Slim << 21) | ((long)look.Eyes << 28);
@@ -35,7 +37,7 @@ internal sealed class FacePreview : IDisposable
     public FacePreview(Process player, nint main, string models, bool basic = false)
     {
         var created = player.StartTime.ToFileTimeUtc();
-        var name = FormattableString.Invariant($@"Local\PotTrace.Face5.{player.Id}.{created}");
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{created}");
         // The previous worker or the last Present can retain a handle briefly.
         // Never attach to that stale mapping, even for the same player.
         var deadline = Environment.TickCount64 + 400;
@@ -43,7 +45,7 @@ internal sealed class FacePreview : IDisposable
         {
             try
             {
-                memory = MemoryMappedFile.CreateNew(name, Controls + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32);
+                memory = MemoryMappedFile.CreateNew(name, StatusOffset + RenderStatus.Size);
                 break;
             }
             catch (IOException ex) when ((ex.HResult & 0xffff) == 183)
@@ -54,6 +56,7 @@ internal sealed class FacePreview : IDisposable
             }
         }
         view = memory.CreateViewAccessor(0, Controls);
+        statusView = memory.CreateViewAccessor(StatusOffset, RenderStatus.Size, MemoryMappedFileAccess.Read);
         request = new(false, EventResetMode.AutoReset, name + ".in", out var newRequest);
         reply = new(false, EventResetMode.AutoReset, name + ".out", out var newReply);
         try
@@ -83,20 +86,32 @@ internal sealed class FacePreview : IDisposable
         catch { Dispose(); throw; }
     }
 
+    public RenderStatus? Status => !Basic && Acknowledged && view.ReadInt32(92) == 0 && view.ReadInt64(15800) == 1
+        ? RenderStatus.Read(statusView, view.ReadInt64(32), Environment.TickCount64) : null;
+
+    public void Withdraw()
+    {
+        view.Write(32, 0L);
+        view.Write(15800, 0L);
+    }
+
     public void Bind(nint surface) => view.Write(24, surface.ToInt64());
+
+    public bool RestoreOriginal(nint surface, Func<bool> bound, Action redraw) =>
+        OriginalReceipt.Wait(view, revision, surface, bound, redraw, OriginalReceipt.DwmFlush);
 
     public void Suspend()
     {
         // Withdraw the command before dropping the surface. An in-flight
         // render must not be acknowledged as the first frame after resume.
-        view.Write(32, 0L);
+        Withdraw();
         view.Write(8, 0L);
         view.Write(24, 0L);
     }
 
     public void Clear()
     {
-        view.Write(32, 0L);
+        Withdraw();
         view.Write(8, 0L);
         view.Write(104, 1);
         request.Set();
@@ -104,7 +119,8 @@ internal sealed class FacePreview : IDisposable
         while (view.ReadInt32(104) != 0 && Environment.TickCount64 < deadline) Thread.Sleep(2);
         view.Write(24, 0L);
         if (view.ReadInt32(104) != 0) throw new TimeoutException(L.T("清理面部分区超时"));
-        view.WriteArray(128, new byte[Controls - 128], 0, Controls - 128);
+        const int writer = 16452; // Native renderWriter controls exclusive access even during a reset.
+        view.WriteArray(128, new byte[writer - 128], 0, writer - 128);
     }
 
     public void Pulse(bool paused)
@@ -124,6 +140,20 @@ internal sealed class FacePreview : IDisposable
             throw new InvalidOperationException(L.T("精修参数无效"));
         // Publish the packet first and the matching command last. A renderer
         // racing a drag discards a partial update, never a mix of two strokes.
+        // Retain a complete prior packet for a present racing slider edits.
+        // The render side also checks the live command before submission.
+        if (revision > 1)
+        {
+            view.Write(15808, -revision);
+            Thread.MemoryBarrier();
+            var snapshot = new byte[612];
+            view.ReadArray(132, snapshot, 0, snapshot.Length);
+            view.WriteArray(15812, snapshot, 0, snapshot.Length);
+            view.ReadArray(15768, snapshot, 0, 28);
+            view.WriteArray(16424, snapshot, 0, 28);
+            Thread.MemoryBarrier();
+            view.Write(15808, view.ReadInt32(128));
+        }
         view.Write(128, -revision);
         Thread.MemoryBarrier();
         view.WriteArray(15768, look.Shape.Values, 0, 7);
@@ -149,13 +179,24 @@ internal sealed class FacePreview : IDisposable
         }
         Thread.MemoryBarrier();
         view.Write(128, revision);
+        view.Write(15800, !Basic && look.Prerender ? 1L : 0L);
         Thread.MemoryBarrier();
         view.Write(32, command);
     }
 
-    public HitFrame? ReadFrame()
+    public HitFrame? ReadFrame(out bool expired)
     {
-        if (!Acknowledged || view.ReadInt32(40) is 0 or 3) return null;
+        expired = false;
+        if (!Acknowledged) return null;
+        // A Late result may already have been replaced by a successful
+        // presentation during one dispatcher tick. Only compare counters
+        // within one revision, as superseded slider commands also miss.
+        int missed = view.ReadInt32(56);
+        int status = view.ReadInt32(40);
+        expired = status == 3 || (lastHitRevision == revision && missed != lastMissed);
+        lastHitRevision = revision;
+        lastMissed = missed;
+        if (expired || status == 0) return null;
         int seq = view.ReadInt32(744);
         if ((seq & 1) != 0) return null;
         Thread.MemoryBarrier();
@@ -176,7 +217,8 @@ internal sealed class FacePreview : IDisposable
         return seq == view.ReadInt32(744) ? frame : null;
     }
 
-    public bool Acknowledged => view.ReadInt32(84) == revision;
+    public bool Acknowledged => revision > 0 && view.ReadInt32(84) == revision &&
+        (view.ReadInt64(32) >> 36) == revision;
     public int PersonState => Acknowledged ? view.ReadInt32(124) : 0;
     public bool Retry => !Acknowledged || view.ReadInt32(40) == 3 || PersonState == -4;
     public string Feedback => !Acknowledged ? L.T("正在等待播放器重绘") : view.ReadInt32(40) switch
@@ -197,7 +239,7 @@ internal sealed class FacePreview : IDisposable
 
     public void Dispose()
     {
-        view.Write(32, 0L);
+        Withdraw();
         view.Write(44, -2);
         request.Set();
         if (worker != null)
@@ -207,6 +249,7 @@ internal sealed class FacePreview : IDisposable
         }
         reply.Dispose();
         request.Dispose();
+        statusView.Dispose();
         view.Dispose();
         memory.Dispose();
     }

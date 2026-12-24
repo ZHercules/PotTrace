@@ -268,6 +268,38 @@ public sealed class PrivacyLibraryTests : IDisposable
         Assert.Single(folder.GetFiles());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelOrRevokeDuringFinalExportSpaceCheckPreservesTarget(bool revoke)
+    {
+        var service = await Create();
+        using var owner = service.Unlock(Password);
+        var request = new PrivacyExport(Output, false, true, [owner.History()[0].Session.SessionId]);
+        File.WriteAllText(Output, "original");
+        using var cancel = new CancellationTokenSource();
+        DiskSpace.Probe.Value = path =>
+        {
+            // This small export fills the temporary file in one write. Only
+            // the final placement check sees the flushed, nonempty file.
+            if (path == folder.FullName && folder.EnumerateFiles("*.tmp").Any(f => f.Length > 0))
+            {
+                if (revoke) owner.RevokeWindow();
+                else cancel.Cancel();
+            }
+            return long.MaxValue;
+        };
+        void Export() => owner.ExportHistory(request, cancel.Token);
+        try
+        {
+            if (revoke) Assert.Throws<ObjectDisposedException>(Export);
+            else Assert.Throws<OperationCanceledException>(Export);
+        }
+        finally { DiskSpace.Probe.Value = null; }
+        Assert.Equal("original", File.ReadAllText(Output));
+        Assert.Single(folder.GetFiles());
+    }
+
     [Fact]
     public async Task LosingDestinationSpaceAfterSealingPreservesThePriorExport()
     {
@@ -298,6 +330,35 @@ public sealed class PrivacyLibraryTests : IDisposable
         DiskSpace.Probe.Value=null;
         owner.Backup(Output);
         Assert.Single(folder.GetFiles());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelOrRevokeDuringFinalBackupSpaceCheckDiscardsStage(bool revoke)
+    {
+        var service = await Create();
+        using var owner = service.Unlock(Password);
+        void Backup() => service.Backup(owner, Output, (request, stop) =>
+        {
+            service.PrepareBackup(owner, request.Stage, stop);
+            DiskSpace.Probe.Value = path =>
+            {
+                if (path == folder.FullName)
+                {
+                    if (revoke) owner.RevokeWindow();
+                    else service.CancelBackup(owner);
+                }
+                return long.MaxValue;
+            };
+        });
+        try
+        {
+            if (revoke) Assert.Throws<ObjectDisposedException>(Backup);
+            else Assert.Throws<OperationCanceledException>(Backup);
+        }
+        finally { DiskSpace.Probe.Value = null; }
+        Assert.Empty(folder.GetFiles());
     }
 
     [Fact]

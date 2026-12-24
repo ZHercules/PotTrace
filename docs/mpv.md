@@ -56,7 +56,7 @@ v0.3.2 的更新包包含 `Manage.ps1`，版本号不变。如果原安装包没
 1. **安装前**　在解压包运行「兼容性检测.cmd」，选择可信的原版 `mpv.exe`。检查会启动无窗口的 mpv，禁用用户配置，显式加载 C 插件并等待临时统计通道应答。无需打开影片，不写入历史。Studio 另查 gpu-next、D3D11 支持和显卡。Studio Lite 可在「组件管理.cmd」选本地资源目录进行校验。
 2. **安装后**　安装器在临时目录自检，通过后才启用新副本。再次检测时请选择新目录中的 `mpv.exe`。检查包括安装标记、版本、组件哈希和 `portable_config/mpv.conf` 全局选项。启动参数、外部引用和单独预设可能覆盖全局选项，需另行核对。要确认实际输出，在 Studio 开启美颜、播放本地 SDR 视频后点「重新检测」，查看 `Live`。未观测到新帧时，仍需实播确认。
 3. **故障诊断**　在「组件管理.cmd」查看失败项，或导出新的本地 JSON 文件。报告只含版本、状态、检查项和建议，不含本地路径、影片、配置原文、通道标识和人物特征。`Runtime` 失败请修复桌面运行时或用 Full 另装。`Connection` 失败请核对 C 插件支持和通信权限。
-4. **一键修复**　退出副本、托盘和面板，在同版本同规格解压包中确认待改文件。可修复受管组件、脚本自动加载以及 Studio 的 gpu-next、D3D11 与 8 位 SDR 全局选项。Studio Lite 补充外部组件需提供完整本地资源。修复会先备份再复检，失败时尝试自动回退。「撤销修复」逐次恢复，包括故障发生时的文件状态。修复后文件已被改动、配置键重复或归属异常时，先人工核对。原版 mpv、`Data`、文件关联、注册表和 PotPlayer 均不参与修复。
+4. **一键修复**　退出副本、托盘和面板，在同版本同规格解压包中确认待改文件。可修复受管组件、脚本自动加载以及 Studio 的 gpu-next、D3D11 与 8 位 SDR 全局选项。Studio Lite 补充外部组件需提供完整本地资源。修复会先备份再复检，失败时尝试自动回退。「撤销修复」每次恢复一组文件，可能恢复原有故障。启用历史保护后，涉及统计核心组件的整组修复无法撤销。单独修复的 `mpv.conf` 仍可撤销。修复后文件已被改动、配置键重复或归属异常时，先人工核对。修复不会修改原版 mpv、`Data`、文件关联、注册表或 PotPlayer。
 
 ## 快捷键
 
@@ -68,6 +68,8 @@ v0.3.2 的更新包包含 `Manage.ps1`，版本号不变。如果原安装包没
 2. 用**新目录**里的 `mpv.exe` 打开本地视频，或把视频拖到它的图标上。原播放器、文件关联、PotPlayer 设置均保留。此副本使用独立的 `portable_config`，不会继承原版脚本。请勿使用 `--no-config` 或关闭脚本自动加载。
 3. 按 `Ctrl+Alt+P` 打开统计。也可直接运行 `app\PotTrace.exe`，或双击托盘里的 mpv 统计图标。可在设置里修改快捷键。默认详细模式，切换采集模式从下次打开影片开始生效。
 4. Studio 播放器位于前台时，按 `Ctrl+Alt+M` 打开面板，`Ctrl+Alt+B` 开关效果，按住 `Ctrl+Alt+O` 对比原画。也可从统计窗口进入「美颜与美体」。打开精准面部后可展开美体，或打开网格和同一人物精修同步。
+
+Studio 的美颜开关与统计设置独立。关闭效果请使用面板或效果快捷键，临时对比原画请按住对比键。普通安装和受保护安装操作一致。Studio 不按路径、标准输入或播放历史另开影片。「提前渲染，稳定画面」只保存性能偏好，常规版本使用当前帧。关闭时面板会等同一播放窗口确认原画刷新。若暂时无法确认，效果仍然关闭。隔离滤镜的适用范围和性能数据见[成片储备与稳定性复测](studio-reserve-validation.md)。
 
 每次打开本地视频停留严格超过 10 秒才计次，暂停只增加停留。连续实际播放严格超过 5 秒才显示片段。变速记在片段内，跳转、暂停会截断片段。计时采用 mpv 事件和约 100 毫秒的采样，低帧率、卡顿和退出边界存在误差。队列中的未载入条目、纯音频、静态图片、URL 和 UNC 路径不在本版统计范围。
 
@@ -115,7 +117,7 @@ PotTrace v0.4.0 updates managed v0.3.4 copies. Back up unmarked installations an
 - Setup tests a staged copy before activation and attempts to restore the original installation if the switch fails. A successful update is permanent. Undo repair only reverses file repairs in the current version.
 - You can launch statistics from the optional Start menu shortcut. Disable the shortcut before moving the copy and enable it again at the new location.
 - **Uninstall.cmd** removes PotTrace. The player and personal profile remain. Keeping Data is the default. Only verified, eligible data can be removed after a second confirmation.
-- Pausing tracking ends the session and stops the plugin from reading paths and positions. Resume begins a fresh session. Studio continues to receive film changes, pause state and redraw requests.
+- Pausing tracking ends the session and stops the plugin from reading paths and positions. Resume begins a fresh session. Studio continues to receive film changes, pause state and redraw requests. Turn off effects directly in Studio. The experimental pre-render filter uses only decoded player frames and is excluded from regular packages.
 
 ### Checks and repairs
 
@@ -124,7 +126,7 @@ The refreshed v0.3.2 packages include `Manage.ps1` and keep the same version num
 1. **Preflight** — Run **Check.cmd** and select a trusted original `mpv.exe`. A hidden instance ignores personal settings, loads the C plugin explicitly and waits for an acknowledgment on a private channel. No video or history is needed. Studio checks gpu-next, D3D11 and GPU support. In Studio Lite, use **Manage.cmd** to check local resources.
 2. **Self-test** — Setup checks the staged copy before activating it. Select the new `mpv.exe` for subsequent checks of ownership, version, files and global `mpv.conf` options. Check includes, profiles and command-line overrides separately. To verify actual Studio output, enable effects, play a local SDR video and refresh. Look for a new frame in `Live`.
 3. **Diagnosis** — Use **Manage.cmd** to inspect failures and export a new local JSON report. Reports omit paths, media, raw configuration, channel IDs and face features. For `Runtime`, repair the desktop runtime or install a Full copy. For `Connection`, check C plugin support and local IPC permissions.
-4. **Repair** — Close the player, tray and panel. In the matching package review the affected files and confirm **Repair**. Setup can restore managed files, script loading and Studio output options. Studio Lite needs a complete local folder to replace external assets. Files are backed up and rechecked. A failed repair triggers rollback. **Undo repair** restores one change set at a time, including previous faults. Review later edits, duplicate keys and ownership issues manually. Repairs leave the original mpv, `Data`, file associations, registry and PotPlayer alone.
+4. **Repair** — Close the player, tray and panel. In the matching package review the affected files and confirm **Repair**. Setup can restore managed files, script loading and Studio output options. Studio Lite needs a complete local folder to replace external assets. Files are backed up and rechecked. A failed repair triggers rollback. **Undo repair** restores one change set at a time, including previous faults. With history protection enabled, you cannot undo a repair that changed any core tracking files. You can still undo a separate repair of `mpv.conf`. Review later edits, duplicate keys and ownership issues manually. Repairs leave the original mpv, `Data`, file associations, registry and PotPlayer alone.
 
 命令行示例 / PowerShell examples (run in the extracted package)
 
@@ -144,12 +146,13 @@ The refreshed v0.3.2 packages include `Manage.ps1` and keep the same version num
 
 ```powershell
 # Build all four packages and check their contents.
-./scripts/publish-mpv.ps1 -Version 0.3.4 -Product All -Edition Both -ReShadeInclude $include -OfflineSetup $setup
-python tests/packaging/verify_mpv_editions.py 0.3.4
+./scripts/publish-mpv.ps1 -Version 0.4.0 -Product All -Edition Both -ReShadeInclude $include -OfflineSetup $setup
+python tests/packaging/verify_mpv_editions.py 0.4.0
 ./tests/packaging/Verify-MpvDiagnostics.ps1 -Package $package -MpvDirectory $original -AssetDirectory $assets
 ./tests/packaging/Verify-MpvManager.ps1 -Package $package -MpvDirectory $original
 # Alternatively, build just the two Lite packages without offline assets.
-./scripts/publish-mpv.ps1 -Version 0.3.4 -Product All -Edition Lite -ReShadeInclude $include
+./scripts/publish-mpv.ps1 -Version 0.4.0 -Product All -Edition Lite -ReShadeInclude $include
+python tests/packaging/verify_mpv_editions.py 0.4.0 --edition Lite
 python probes/Mpv/verify_history.py out/mpv-test <clip-a> <clip-b> --policy
 ./tests/packaging/Verify-MpvLifecycle.ps1 -MpvDirectory $original -Standard $standard -Studio $studio -AssetDirectory $assets
 ./tests/packaging/Verify-MpvUpdates.ps1 -Package $studio
