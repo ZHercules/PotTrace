@@ -1,6 +1,6 @@
 # Studio 运动稳定与高帧率联调记录
 
-2026-12-23 · Windows x64 · `codex/playback-beauty` 工作树 · [设计](superpowers/specs/2026-12-23-studio-motion-stability-design.md)
+2026-12-23 · Windows x64 · `codex/playback-beauty` 工作树 · [设计](studio-motion-stability-design.md)
 
 ## 使用范围
 
