@@ -7,6 +7,8 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Threading;
 
 public sealed partial class PrivacyWindow
 {
@@ -128,26 +130,36 @@ public sealed partial class PrivacyWindow
         clearAuth = () => { canceled = true; delay.Stop(); field.Clear(); Reveal(false); };
     }
 
-    public static bool ValidPassword(string password)
+    private static string? NormalizePassword(string value)
     {
-        try { return password.Normalize().EnumerateRunes().Count() is >= 15 and <= 128; }
-        catch (ArgumentException) { return false; }
+        try { return value.Normalize(NormalizationForm.FormC); }
+        catch (ArgumentException) { return null; }
     }
 
+    private static string? NewPasswordError(string? normalized) => normalized?.EnumerateRunes().Count() switch
+    {
+        null => "新密码包含无效字符，请重新输入。",
+        0 => "请输入新密码。",
+        < 15 => "新密码太短，至少需要 15 个字符。",
+        > 128 => "新密码太长，最多可用 128 个字符。",
+        _ => null
+    };
+
+    public static bool ValidPassword(string password) => NewPasswordError(NormalizePassword(password)) == null;
+
     // This wizard is installed only after the independent entry gesture.
-    // Keep it in the initiating window, so switching windows also clears it.
+    // First-time setup stays visible when the user switches to an offline password manager.
     public static void Setup(Window owner, App app)
     {
         if (app.Privacy != null || owner.Content is not UIElement original || original is Grid { Tag: CredentialForm }) return;
-        var form = new CredentialForm(new PrivacyShortcuts());
+        var form = CreateCredentialForm(new PrivacyShortcuts(), owner);
         var formHost = new Grid { Tag = form, Margin = new Thickness(17) };
         owner.Content = formHost;
         Shield(owner, true);
         void Leave(object? sender, EventArgs e)
         {
-            owner.Deactivated -= Leave;
             owner.Closed -= Leave;
-            owner.StateChanged -= Leave;
+            owner.StateChanged -= StateChange;
             owner.IsVisibleChanged -= VisibilityChange;
             owner.PreviewKeyDown -= Escape;
             SystemEvents.SessionSwitch -= SessionChange;
@@ -168,9 +180,12 @@ public sealed partial class PrivacyWindow
             e.Handled = true;
             Leave(sender, e);
         }
-        owner.Deactivated += Leave;
+        void StateChange(object? sender, EventArgs e)
+        {
+            if (owner.WindowState == WindowState.Minimized) Leave(sender, e);
+        }
         owner.Closed += Leave;
-        owner.StateChanged += Leave;
+        owner.StateChanged += StateChange;
         owner.IsVisibleChanged += VisibilityChange;
         owner.PreviewKeyDown += Escape;
         SystemEvents.SessionSwitch += SessionChange;
@@ -187,11 +202,31 @@ public sealed partial class PrivacyWindow
         }, () => Leave(null, EventArgs.Empty), (_, password, code) => app.EnablePrivacyAsync(password, code));
     }
 
+    private CredentialForm? resetWizard;
+
+    private void LeaveCredentialWindow()
+    {
+        LeaveShortcut();
+        if (resetWizard?.PauseAfterCopy() != true)
+        {
+            if (authenticating || editor) Lock();
+            return;
+        }
+
+        // Revoke the owner session as usual. Only the pending reset survives until its deadline.
+        var clear = clearAuth;
+        clearAuth = null;
+        Lock();
+        editor = true;
+        clearAuth = clear;
+        Shield(this, true);
+    }
+
     private void StartReset(bool recovery)
     {
         editor = true;
         Shield(this, true);
-        var form = new CredentialForm(service.Shortcuts);
+        var form = resetWizard = CreateCredentialForm(service.Shortcuts, this);
         void Cancel()
         {
             editor = false;
@@ -204,23 +239,61 @@ public sealed partial class PrivacyWindow
                 await Task.Run(() => service.Reset(old, recovery, password, code));
                 LockAll();
             });
-        clearAuth = form.Clear;
+        clearAuth = () => { resetWizard = null; form.Clear(); };
     }
 
-    private sealed class CredentialForm(PrivacyShortcuts shortcuts)
+    private static CredentialForm CreateCredentialForm(PrivacyShortcuts shortcuts, Window owner) =>
+        new(shortcuts, code => Services.RecoveryClipboard.Copy(new WindowInteropHelper(owner).Handle, code));
+
+    private sealed class CredentialForm(PrivacyShortcuts shortcuts, Func<string, Action?> copyToClipboard)
     {
         private string password = "", credential = "", code = "";
         private bool ended;
         private readonly List<PasswordBox> fields = [];
         private TextBlock? displayed;
 
+        private Action? clearClipboard, prompt;
+        private DispatcherTimer? expiry;
+        private long deadline;
+        private bool paused;
+
+        private void ClearFields()
+        {
+            if (displayed != null) displayed.Text = "";
+            displayed = null;
+            foreach (var field in fields) field.Clear();
+            fields.Clear();
+        }
+
+        private void ForgetCopy()
+        {
+            expiry?.Stop();
+            expiry = null;
+            prompt = null;
+            deadline = 0;
+            clearClipboard?.Invoke();
+            clearClipboard = null;
+        }
+
+        public bool PauseAfterCopy()
+        {
+            if (ended || paused || prompt == null || Environment.TickCount64 >= deadline) return false;
+            paused = true;
+            ClearFields();
+            return true;
+        }
+
+        public void OnActivated()
+        {
+            if (paused && !ended) prompt?.Invoke();
+        }
+
         public void Clear()
         {
             ended = true;
             password = credential = code = "";
-            if (displayed != null) displayed.Text = "";
-            foreach (var field in fields) field.Clear();
-            fields.Clear();
+            ForgetCopy();
+            ClearFields();
         }
 
         public void Start(bool reset, bool recovery, Action<UIElement, IInputElement?> show,
@@ -234,27 +307,40 @@ public sealed partial class PrivacyWindow
             void First()
             {
                 password = credential = code = "";
-                if (displayed != null) displayed.Text = "";
-                foreach (var field in fields) field.Clear();
-                fields.Clear();
+                ForgetCopy();
+                ClearFields();
                 var current = Password(recovery ? "当前离线恢复码" : "当前密码");
                 var first = Password("新密码");
                 var confirm = Password("确认密码");
                 fields.AddRange([current, first, confirm]);
                 var error = Accent("");
+                foreach (var field in fields) field.PasswordChanged += (_, _) => error.Text = "";
+                void Reject(PasswordBox field, string reason)
+                {
+                    error.Text = L.T(reason);
+                    field.Focus();
+                }
                 void Next()
                 {
                     if (ended) return;
-                    if (!ValidPassword(first.Password) || !ValidPassword(confirm.Password) ||
-                        first.Password.Normalize() != confirm.Password.Normalize() ||
-                        (reset && current.Password.Length == 0))
+                    if (reset && current.Password.Length == 0)
                     {
-                        error.Text = L.T("请检查凭据、密码长度及两次输入是否一致。");
+                        Reject(current, recovery ? "请输入当前离线恢复码。" : "请输入当前密码。");
                         return;
                     }
-                    password = first.Password;
+                    var candidate = NormalizePassword(first.Password);
+                    if (NewPasswordError(candidate) is { } reason) { Reject(first, reason); return; }
+                    var confirmation = confirm.Password;
+                    if (confirmation.Length == 0) { Reject(confirm, "请再次输入新密码。"); return; }
+                    if (candidate != NormalizePassword(confirmation))
+                    {
+                        Reject(confirm, "两次输入的密码不一致，请重新确认。");
+                        return;
+                    }
+                    password = candidate!;
                     credential = current.Password;
-                    foreach (var field in fields) field.Clear();
+                    ClearFields();
+                    code = PrivacyVault.NewRecoveryCode();
                     Second();
                 }
                 var next = Command("下一步", Next, true);
@@ -266,9 +352,37 @@ public sealed partial class PrivacyWindow
                     Bar(new Border(), Command("取消", cancel), next)), reset ? current : first);
             }
 
+            void Resume()
+            {
+                if (Environment.TickCount64 >= deadline) { cancel(); return; }
+                var check = Password("新密码");
+                fields.Add(check);
+                var error = Accent("");
+                void Verify()
+                {
+                    if (ended || !paused) return;
+                    if (Environment.TickCount64 >= deadline) { cancel(); return; }
+                    var matches = password == NormalizePassword(check.Password);
+                    check.Clear();
+                    if (!matches)
+                    {
+                        error.Text = L.T("新密码不匹配，请重新输入。");
+                        check.Focus();
+                        return;
+                    }
+                    paused = false;
+                    ForgetCopy();
+                    ClearFields();
+                    Second();
+                }
+                var resume = Command("继续", Verify, true);
+                resume.IsDefault = true;
+                show(Stack(Heading("请重新输入新密码"), check, error,
+                    Bar(new Border(), Command("取消", cancel), resume)), check);
+            }
+
             void Second()
             {
-                code = PrivacyVault.NewRecoveryCode();
                 var groups = code.Split('-');
                 int first = Random.Shared.Next(0, groups.Length / 2);
                 int second = Random.Shared.Next(groups.Length / 2, groups.Length);
@@ -279,22 +393,50 @@ public sealed partial class PrivacyWindow
                 displayed = Text(string.Join("    ", groups), 19, "TextBrush", true);
                 displayed.FontFamily = new System.Windows.Media.FontFamily("Consolas");
                 var error = Accent("");
+                var status = Note(reset
+                    ? "复制后可切到其他应用，请在 60 秒内返回并重新输入新密码。"
+                    : "切换应用时恢复码仍会显示，请留意周围环境。");
+                var copy = Command("一键复制", () =>
+                {
+                    if (ended || paused || displayed == null) return;
+                    var clear = copyToClipboard(code);
+                    if (clear == null)
+                    {
+                        status.Text = L.T("复制失败，请重试或手动抄写。");
+                        return;
+                    }
+                    ForgetCopy();
+                    clearClipboard = clear;
+                    if (reset) prompt = Resume;
+                    deadline = Environment.TickCount64 + 60_000;
+                    status.Text = L.T("已复制完整恢复码。请在 60 秒内粘贴，继续或退出时将尝试清除剪贴板。");
+                    expiry = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+                    expiry.Tick += (_, _) =>
+                    {
+                        ForgetCopy();
+                        if (paused) cancel();
+                        else status.Text = L.T("复制已超时。如需粘贴，请重新复制。");
+                    };
+                    expiry.Start();
+                });
                 void Next()
                 {
+                    if (ended || paused || displayed == null) return;
                     if (!groups[first].Equals(one.Password.Trim(), StringComparison.OrdinalIgnoreCase) ||
                         !groups[second].Equals(two.Password.Trim(), StringComparison.OrdinalIgnoreCase))
                     {
                         error.Text = L.T("请核对恢复码分组。");
                         return;
                     }
-                    one.Clear(); two.Clear(); displayed.Text = "";
+                    ForgetCopy();
+                    ClearFields();
                     Third();
                 }
                 var next = Command("下一步", Next, true);
                 next.IsDefault = true;
-                show(Stack(Steps(2), Heading("请在电脑以外保存恢复码"),
+                show(Stack(Steps(2), Bar(Heading("请在电脑以外保存恢复码"), copy),
                     Note("忘记密码时，使用这份恢复码重置。此页面只显示一次。"),
-                    Gap(Card(displayed), 10, 15),
+                    Gap(Card(displayed), 10, 5), status,
                     Row(Text(L.F($"回填第 {first + 1} 组")), one, Text(L.F($"第 {second + 1} 组")), two), error,
                     Hint(L.T("如果密码和恢复码都遗失，将无法读取原有私密记录。")),
                     Bar(Command("上一步", First), Command("取消", cancel), next)), one);
