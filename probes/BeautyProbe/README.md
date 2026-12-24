@@ -1,6 +1,6 @@
 # PotTrace 美颜验证
 
-[设计与准入条件](../../docs/superpowers/specs/2026-12-15-playback-beauty-design.md) · [离线执行计划](../../docs/superpowers/plans/2026-12-15-beauty-offline.md)
+[设计与准入条件](../../docs/playback-beauty-design.md) · [离线验证与复验步骤](../../docs/beauty-offline-validation.md)
 
 当前分支提供离线 D3D11 处理库、主画面校准工具和独立的 [WPF 实时预览面板](Preview)。在 1.7.22859.0 x64 测试副本的 EVR Custom Present 上已验证暂停同帧和播放中调节。1.7.23172.0 内置 D3D11 使用单独的图形后端，保留当前用户注册表和原渲染器。验证方式见下文。Studio 开发包通过统一安装器启用美颜和美体，使用方法见[组件管理](../../docs/installation.md)。以下步骤用于实验和回归验证。
 

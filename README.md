@@ -197,7 +197,7 @@ mpv 用户请确认使用新目录中的 `mpv.exe`，且已开启配置和脚本
 
 ## 开发与验证
 
-mpv 通过 C 插件采集事件，详见[便携版构建和验证](docs/mpv.md#构建与验证--build-and-test)。PotPlayer 中的 AngelScript 扩展提供播放回调，正式 DirectShow 滤镜观察已连接的视频流。x64 桥接器通过命名管道将事件交给统计宿主。统计引擎计算会话、实际时长与片段，SQLite 事务提交后再确认事件，WPF 窗口查询已保存的记录。[采集器实现](native/PotTrace.Collector/README.md) · [统计规则设计](docs/superpowers/specs/2026-11-16-pottrace-design.md)
+mpv 通过 C 插件采集事件，详见[便携版构建和验证](docs/mpv.md#构建与验证--build-and-test)。PotPlayer 中的 AngelScript 扩展提供播放回调，正式 DirectShow 滤镜观察已连接的视频流。x64 桥接器通过命名管道将事件交给统计宿主。统计引擎计算会话、实际时长与片段，SQLite 事务提交后再确认事件，WPF 窗口查询已保存的记录。[采集器实现](native/PotTrace.Collector/README.md) · [统计规则设计](docs/playback-statistics-design.md)
 
 从源码构建需要 Windows x64、.NET SDK 10.0.404（允许同版本带内较新补丁）、Visual Studio 2026 C++ 构建工具、Windows SDK、CMake／CTest 和 Python。安装脚本测试使用 Windows PowerShell 和 Pester 3.4.0。在仓库根目录执行以下命令。
 

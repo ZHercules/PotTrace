@@ -1,6 +1,7 @@
 .worktrees/
 .tools/
 .superpowers/
+/docs/superpowers/
 out/
 artifacts/
 **/bin/
