@@ -1,10 +1,10 @@
 # Studio 美颜美体优化设计 · 提前分析、提前渲染与延迟同步播放
 
-2026-12-23　｜　`codex/playback-beauty`　｜　第二版设计目标，开发和实播进度见[隔离验证记录](../../studio-prerender-validation.md)
+2026-12-23　｜　`codex/playback-beauty`　｜　第二版设计目标，开发和实播进度见[隔离验证记录](studio-prerender-validation.md)
 
 ## 1. 核心决定
 
-2026 年 12 月 24 日更新。每次打开或确认跳转的额外等待预算调整为 1 秒。下文的 250、300 ms 是设计评估档位。最新实验实现对 mpv 按速度和内存动态调节，允许目标最高到 500 ms。PotPlayer 根据自然提前量分配后续分析和成片生产的时间。两端仍未接管播放器的音频时钟，详见[动态储备实测和使用范围](../../studio-dynamic-reserve-validation.md)。
+2026 年 12 月 24 日更新。每次打开或确认跳转的额外等待预算调整为 1 秒。下文的 250、300 ms 是设计评估档位。最新实验实现对 mpv 按速度和内存动态调节，允许目标最高到 500 ms。PotPlayer 根据自然提前量分配后续分析和成片生产的时间。两端仍未接管播放器的音频时钟，详见[动态储备实测和使用范围](studio-dynamic-reserve-validation.md)。
 
 **把视频效果完整画好再排队。** 两款播放器仍用自己的解码器、播放顺序和时钟。Studio 提前分析人物运动，用每张原图生成对应的美颜美体画面。到播放时刻只需核对版本、选取同一帧的成片或原画，由播放器完成显示和字幕合成。提前处理的画面全部留在内存中。
 
@@ -87,9 +87,9 @@
 
 ### 2.2 PotPlayer
 
-当前 [FaceAddon](../../../native/PotTrace.Beauty/FaceAddon.cpp) 在 ReShade 的 `present` 回调取得当前后缓冲。[FaceChannel](../../../native/PotTrace.Beauty/FaceChannel.h) 只允许一个待处理小图，原有 `PresentationDelay` 用于本帧节奏调整。[统计滤镜](../../../native/PotTrace.Collector/src/CollectorFilter.cpp) 接受一般视频媒体类型，未保证处在解码之后。任何一项都不能直接当作未来帧队列。
+当前 [FaceAddon](../native/PotTrace.Beauty/FaceAddon.cpp) 在 ReShade 的 `present` 回调取得当前后缓冲。[FaceChannel](../native/PotTrace.Beauty/FaceChannel.h) 只允许一个待处理小图，原有 `PresentationDelay` 用于本帧节奏调整。[统计滤镜](../native/PotTrace.Collector/src/CollectorFilter.cpp) 接受一般视频媒体类型，未保证处在解码之后。任何一项都不能直接当作未来帧队列。
 
-1. **首先验证独立 Studio 接点。** 以本机 1.7.23172.0、内置 D3D11 为第一目标，分别核对内置解码、硬解、软件解码和外置解码。沿用[隔离图探针思路](../../../probes/DirectShowProbe/README.md)核对实际连接、原始视频子类型、帧时间戳、裁切和渲染器。仅有压缩包、不可访问的硬解表面或绕过外部滤镜时，判为不支持该接点。禁止把统计滤镜改成 Studio 的必经路径。
+1. **首先验证独立 Studio 接点。** 以本机 1.7.23172.0、内置 D3D11 为第一目标，分别核对内置解码、硬解、软件解码和外置解码。沿用[隔离图探针思路](../probes/DirectShowProbe/README.md)核对实际连接、原始视频子类型、帧时间戳、裁切和渲染器。仅有压缩包、不可访问的硬解表面或绕过外部滤镜时，判为不支持该接点。禁止把统计滤镜改成 Studio 的必经路径。
 2. **若可在解码后接入**，使用仅属于该安装的 Studio 视频处理节点。先验证 NV12 软件样本或可安全访问的 D3D11 表面。节点只在可保证交付时提取小图。优先利用现有预排队和原有分配器。需要额外保留帧时，先证明缓冲数、表面寿命和线程独立性，按预算使用专用池。不能占完解码器参考表面或在接收回调中等待下一个样本。[DirectShow 分配器协商](https://learn.microsoft.com/en-us/windows/win32/directshow/negotiating-allocators)
 3. **取帧、成片和提交分开。** 取帧节点把只读原画交给同设备的预渲染工作，原始流按播放器节奏推进。首选与渲染器配合，在视频提交且字幕合成前，用相同帧标识选择成片或原画。末级视频处理节点也可承担选择，前提是能保留两者并证明其后没有不可撤销的多帧效果排队，原画切换对下一可控帧有效。若仅能在 `Present` 看见混合图像，且帧标识不能传到这里，仅保留现有当前帧路径。禁止用“最接近的播放毫秒”、相似度或回调次数猜帧。
 4. **能否额外缓冲单独判定。** DirectShow 从停止进入运行会经过暂停预备，渲染器可能收到首帧后阻塞。首帧必须按图的预备协议及时交付，不能在同一条线程上扣住它等第 N 帧。只有主播放器能协调起播且上游可并行继续产帧时才允许额外等待。无法控制该环节时只用自然提前量，不能暂停系统音频或私改播放器全局延时。[DirectShow 状态转换](https://learn.microsoft.com/en-us/windows/win32/directshow/filter-states)
@@ -97,7 +97,7 @@
 
 ### 2.3 mpv
 
-当前 [mpv 插件](../../../native/PotTrace.Mpv/Plugin.cpp) 主要观察轨道、速度、帧率和播放状态。mpv 0.42.0 的 [解码队列选项](https://github.com/mpv-player/mpv/blob/v0.42.0/DOCS/man/options.rst#L5073-L5110) 能在解码与上层之间设置容量，开启后也不会让现有插件直接取得逐帧数据。[libmpv 渲染接口](https://github.com/mpv-player/mpv/blob/v0.42.0/include/mpv/render.h#L25-L58) 描述的是当前帧渲染。
+当前 [mpv 插件](../native/PotTrace.Mpv/Plugin.cpp) 主要观察轨道、速度、帧率和播放状态。mpv 0.42.0 的 [解码队列选项](https://github.com/mpv-player/mpv/blob/v0.42.0/DOCS/man/options.rst#L5073-L5110) 能在解码与上层之间设置容量，开启后也不会让现有插件直接取得逐帧数据。[libmpv 渲染接口](https://github.com/mpv-player/mpv/blob/v0.42.0/include/mpv/render.h#L25-L58) 描述的是当前帧渲染。
 
 1. **主方案**是在与目标版本匹配的播放器内部，通过[视频滤镜链](https://github.com/mpv-player/mpv/blob/v0.42.0/filters/f_output_chain.c)接收有显示时间的解码画面，在同一链路保留原始帧与标识。把提前绘制放在有足够解码提前量的节点，选择成片放在输出视频平面仍可替换且在字幕前的位置。滤镜链负责传递帧和失效通知，不能在输出线程上临时执行整套美化。现有 C 插件继续处理面板、播放事件与效果开关。视频帧不经 JSON IPC。
 2. 优先复用播放器的解码与输出队列。以[视频提交](https://github.com/mpv-player/mpv/blob/v0.42.0/player/video.c#L1200-L1245)和[音视频起播协调](https://github.com/mpv-player/mpv/blob/v0.42.0/player/playloop.c#L1078-L1115)为核验点。只有确保解码还在推进、播放线程未被阻塞时才允许延后共同起播。若要播放器内模块或兼容构建，先在隔离副本证明，作为单独选装决定，不静默替换日用 mpv。
@@ -106,9 +106,9 @@
 
 ### 2.4 需要改变的渲染与确认方式
 
-- 现有 [Preview11](../../../native/PotTrace.Beauty/Preview11.h) 面向当前交换链的 BGRA8 / RGBA8 画面，`draw` 在目标后缓冲上绘制。双队列需要可独立指定输入、离屏输出和帧版本的渲染路径，不把交换链后缓冲拿来长期储存。优先同设备 GPU 纹理，禁止整帧在 CPU、GPU 间反复搬运。
+- 现有 [Preview11](../native/PotTrace.Beauty/Preview11.h) 面向当前交换链的 BGRA8 / RGBA8 画面，`draw` 在目标后缓冲上绘制。双队列需要可独立指定输入、离屏输出和帧版本的渲染路径，不把交换链后缓冲拿来长期储存。优先同设备 GPU 纹理，禁止整帧在 CPU、GPU 间反复搬运。
 - 首版建议覆盖本地逐行 SDR。解码表面为 NV12 时由已验证的转换路径生成与原播放器同色彩矩阵、范围、转移函数和色度位置的渲染输入。成片建议先用 8 位四通道表面。颜色转换、裁切、缩放和旋转均只能执行一次。原画与成片需在同一输出空间相遇，零效果对照须检查切换色差与单像素错位。P010、HDR、受保护表面、无可靠共享的跨显卡路径和 D3D9 不默认开放双队列。
-- [FaceHost](../../../native/PotTrace.Beauty/FaceHost.cpp) 和现有 `Receipt` 逐次确认上一个请求。新通道显式协商版本，按帧区分“已分析、已绘制、可选用、已提交、播放器已确认显示”。通道只传小图与有界结果，成片和原画留在播放器。面板、统计和模型进程均无权自行推进播放。
+- [FaceHost](../native/PotTrace.Beauty/FaceHost.cpp) 和现有 `Receipt` 逐次确认上一个请求。新通道显式协商版本，按帧区分“已分析、已绘制、可选用、已提交、播放器已确认显示”。通道只传小图与有界结果，成片和原画留在播放器。面板、统计和模型进程均无权自行推进播放。
 - 调度上限初始为每窗 2 个尚未完成的成片绘制任务，按最早播放截止时间优先提交。播放器正常显示、字幕、音频和解码优先于未来渲染。限制在途指令和单次任务长度，禁止一次把整段储备全部塞进同一 GPU 执行队列。由设备所属线程串行提交，工作线程不争用即时上下文。
 - 完成判据为 GPU 已完成目标表面的最后一次写入，且呈现端可直接读取。优先核对 [D3D11 栅栏完成值](https://learn.microsoft.com/en-us/windows/win32/api/d3d11_3/nf-d3d11_3-id3d11fence-getcompletedvalue)，必要时在即时上下文用[非阻塞查询](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-getdata)检查事件。未完成则改在后续调度检查，禁止忙等、强制同步和呈现线程阻塞。设备丢失或共享访问权未交接时结果无效。
 

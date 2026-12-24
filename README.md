@@ -8,7 +8,7 @@
 
 PotTrace 为 **Windows 11 x64 上的 PotPlayer 和 mpv** 提供本地播放统计。你可以查看每部影片的打开次数、实际观看时长和反复播放的片段。Studio 还支持在播放器主画面实时预览美颜和美体效果。两个播放器的观看记录独立保存在本机。
 
-**[下载 v0.4.1 开发版及校验文件](https://github.com/ZHercules/PotTrace/releases/tag/v0.4.1)** · [PotPlayer 安装](#potplayer-安装) · [mpv 安装](#mpv-安装) · [mpv 完整说明](docs/mpv.md) · [❤️ 赞助项目](#赞助项目)
+**[下载 v0.4.1 开发版及校验文件](https://github.com/ZHercules/PotTrace/releases/tag/v0.4.1)** · [PotPlayer 安装](docs/installation.md#快速安装与卸载) · [mpv 安装](#mpv-安装) · [mpv 完整说明](docs/mpv.md) · [❤️ 赞助项目](#赞助项目)
 
 > **v0.3.3、v0.3.4 和 v0.4.0 均可直接升级到 v0.4.1。升级成功后无法回退。** 请先备份数据库，退出播放器、面板和托盘，再选择同播放器、同系统构建、同组件及同 Lite / Full 规格的 [Update 或完整安装包](#已安装用户如何选包)。
 
@@ -274,7 +274,7 @@ mpv 用户请确认使用新目录中的 `mpv.exe`，且已开启配置和脚本
 
 ## 开发与验证
 
-mpv 通过 C 插件采集事件，详见[便携版构建和验证](docs/mpv.md#构建与验证--build-and-test)。PotPlayer 中的 AngelScript 扩展提供播放回调，正式 DirectShow 滤镜观察已连接的视频流。x64 桥接器通过命名管道将事件交给统计宿主。统计引擎计算会话、实际时长与片段，SQLite 事务提交后再确认事件，WPF 窗口查询已保存的记录。[采集器实现](native/PotTrace.Collector/README.md) · [统计规则设计](docs/superpowers/specs/2026-11-16-pottrace-design.md)
+mpv 通过 C 插件采集事件，详见[便携版构建和验证](docs/mpv.md#构建与验证--build-and-test)。PotPlayer 中的 AngelScript 扩展提供播放回调，正式 DirectShow 滤镜观察已连接的视频流。x64 桥接器通过命名管道将事件交给统计宿主。统计引擎计算会话、实际时长与片段，SQLite 事务提交后再确认事件，WPF 窗口查询已保存的记录。[采集器实现](native/PotTrace.Collector/README.md) · [统计规则设计](docs/playback-statistics-design.md)
 
 从源码构建需要 Windows x64、.NET SDK 10.0.404（允许同版本带内较新补丁）、Visual Studio 2026 C++ 构建工具、Windows SDK、CMake／CTest 和 Python。安装脚本测试使用 Windows PowerShell 和 Pester 3.4.0。在仓库根目录执行以下命令。
 

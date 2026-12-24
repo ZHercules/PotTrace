@@ -2,7 +2,7 @@
 
 > 本文保留上一轮的测试数据。后续已更新 mpv 宿主缓存下限、关闭确认和高帧率成片储备。最新结果见[成片储备与稳定性复测](studio-reserve-validation.md)。复测请使用当前脚本，旧的小缓存参数在无损片上可能导致播放器退出。
 
-2026-12-23 · Windows x64 · 工作区隔离副本 · 按 [双队列设计](superpowers/specs/2026-12-23-studio-decoded-frame-queue-design.md) 复测。[上一轮记录](studio-prerender-validation.md)中有关取帧、储备和关闭效果的结论以本页为准。
+2026-12-23 · Windows x64 · 工作区隔离副本 · 按 [双队列设计](studio-decoded-frame-queue-design.md) 复测。[上一轮记录](studio-prerender-validation.md)中有关取帧、储备和关闭效果的结论以本页为准。
 
 ## 哪些改动会进入常规构建
 

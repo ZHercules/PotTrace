@@ -1,6 +1,6 @@
 # Studio 控制方式与提前渲染实测
 
-2026-12-23，Windows x64，`codex/playback-beauty` 工作树。对照[双队列设计](superpowers/specs/2026-12-23-studio-decoded-frame-queue-design.md)。
+2026-12-23，Windows x64，`codex/playback-beauty` 工作树。对照[双队列设计](studio-decoded-frame-queue-design.md)。
 
 > 本页保留首轮实播数据。后续已调整 PotPlayer 的首次绑定和片尾观察方式，并将 mpv 实验插件的画面选择移到视频绘制前。最新实测和仍未通过的条件见[片尾、画面身份与关闭效果复测](studio-delivery-validation.md)。
 
