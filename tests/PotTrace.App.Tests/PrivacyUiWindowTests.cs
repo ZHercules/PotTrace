@@ -9,6 +9,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using CaptureMode = PotTrace.Core.CaptureMode;
 using System.Windows.Interop;
@@ -62,6 +64,136 @@ public sealed class PrivacyUiWindowTests
         Assert.True(thread.Join(TimeSpan.FromSeconds(15)));
         if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
+
+    private static FrameworkElement GuestDetails(PrivacyMovie movie)
+    {
+        var factory = typeof(PrivacyWindow).GetMethod("GuestDetail", BindingFlags.NonPublic | BindingFlags.Static,
+            null, [typeof(PrivacyMovie), typeof(PrivacyLayout)], null)!;
+        return (FrameworkElement)factory.Invoke(null, [movie, new PrivacyLayout()])!;
+    }
+
+    [Fact]
+    public void GuestUsesTheSameTabsAndOnlyAuthorizedClockSlices() =>
+        OnWizardThread("zh-CN", () =>
+        {
+            var day=new DateTime(2026,3,4);
+            var playback=new PrivacyPlayback(12000,day,[new(0,12000,1)]);
+            var movie=new PrivacyMovie("safe","Shared",1,12000,day){ Details=[playback] };
+            ViewingSummary Check(PrivacyMovie item,bool clock)
+            {
+                var content=GuestDetails(item);
+                var tabs=Assert.Single(Descendants(content).OfType<TabControl>());
+                Assert.Equal(new[]{"观看汇总","观看会话"},tabs.Items.Cast<TabItem>().Select(t=>t.Header));
+                var view=Assert.IsType<ViewingSummary>(((TabItem)tabs.Items[0]).Content);
+                Assert.Equal(clock?Visibility.Visible:Visibility.Collapsed,((Grid)view.FindName("ClockPanel")).Visibility);
+                Assert.Contains("片段热度",((TextBlock)view.FindName("HeatTitle")).Text);
+                Assert.DoesNotContain(Descendants(content).OfType<Button>(),
+                    b => b.Content is "←  返回" or "查看这些观看");
+                Assert.Equal(Visibility.Collapsed, ((TextBlock)view.FindName("MovieTitle")).Visibility);
+                Assert.Equal(Visibility.Visible, ((TextBlock)view.FindName("Totals")).Visibility);
+                tabs.SelectedIndex=1;
+                var session=(DependencyObject)((TabItem)tabs.Items[1]).Content;
+                Assert.Single(Descendants(session).OfType<DataGrid>());
+                var chart=Assert.Single(Descendants(session).OfType<ViewingSummary>());
+                Assert.Equal(Visibility.Collapsed, ((TextBlock)chart.FindName("MovieTitle")).Visibility);
+                Assert.Equal(Visibility.Collapsed, ((TextBlock)chart.FindName("Totals")).Visibility);
+                Assert.Equal(clock?Visibility.Visible:Visibility.Collapsed,((Grid)chart.FindName("ClockPanel")).Visibility);
+                tabs.SelectedIndex=0;
+                Assert.Same(view,tabs.SelectedContent);
+                return view;
+            }
+            Check(movie,false);
+            var visible=Check(movie with { Details=[playback with {
+                Clock=[new(DateOnly.FromDateTime(day),30000,42000,0,12000)] }] },true);
+            Assert.Contains("1 天",((TextBlock)visible.FindName("ClockTitle")).Text);
+        });
+
+    [Theory]
+    [InlineData(1706, 914, 1603, 877)]
+    [InlineData(960, 500, 960, 500)]
+    [InlineData(3840, 2120, 1720, 1140)]
+    public void HistoryWindowFitsTheAvailableDesktop(double width, double height, double expectedWidth, double expectedHeight)
+    {
+        var sizing = typeof(PrivacyWindow).Assembly.GetType("PotTrace.App.Views.WindowSizing")!;
+        var method = sizing.GetMethod("HistorySize", BindingFlags.NonPublic|BindingFlags.Static)!;
+        Assert.Equal(new Size(expectedWidth,expectedHeight), (Size)method.Invoke(null,[width,height])!);
+    }
+
+    [Fact]
+    public void GuestSessionChartsGrowWithThePaneAndScrollOnSmallScreens() =>
+        OnWizardThread("zh-CN", () =>
+        {
+            var day = new DateTime(2026,3,4);
+            var row = new PrivacyPlayback(12000, day, [new(0,12000,1)]) {
+                Clock=[new(DateOnly.FromDateTime(day),30000,42000,0,12000)] };
+            var item = new PrivacyMovie("safe", new string('x',180), 5, 60000, day) {
+                Details=[row,row with { Heat=[new(0,4000,3)] },row,row,row] };
+            var content=GuestDetails(item);
+            foreach (var name in new[] {"Dark","Controls"})
+                content.Resources.MergedDictionaries.Add(new ResourceDictionary
+                { Source = new Uri($"pack://application:,,,/PotTrace;component/Themes/{name}.xaml") });
+            content.SetValue(TextElement.FontSizeProperty,14d);
+            content.SetValue(TextElement.FontFamilyProperty,new FontFamily("Microsoft YaHei UI"));
+            var tabs=Assert.Single(Descendants(content).OfType<TabControl>());
+            Assert.Single(Descendants(content).OfType<ViewingSummary>());
+            tabs.SelectedIndex=1;
+            var view=Assert.Single(Descendants((DependencyObject)tabs.SelectedContent).OfType<ViewingSummary>());
+            var heat=(FrameworkElement)view.FindName("Chart");
+            var scroll=Assert.IsType<ScrollViewer>(view.Content);
+            void Arrange(double width,double height)
+            {
+                var size=new Size(width,height);
+                content.Measure(size);
+                content.Arrange(new Rect(size));
+                content.UpdateLayout();
+            }
+            Arrange(700,620);
+            Assert.True(heat.ActualHeight>=160,$"Chart height {heat.ActualHeight}");
+            Assert.True(heat.ActualWidth>=620);
+            Assert.True(scroll.ScrollableHeight<=1,$"Hidden content {scroll.ScrollableHeight}");
+            var table=Assert.Single(Descendants(view).OfType<DataGrid>());
+            var label=(TextBlock)view.FindName("HeatTitle");
+            Assert.Contains("最高覆盖 1 次",label.Text);
+            table.SelectedIndex=1;
+            Assert.Contains("最高覆盖 3 次",label.Text);
+            tabs.SelectedIndex=0;
+            tabs.SelectedIndex=1;
+            Assert.Equal(1,table.SelectedIndex);
+            Assert.Same(view,tabs.SelectedContent);
+            table.SelectedIndex=0;
+            Arrange(700,620);
+            double before=heat.ActualHeight;
+            Arrange(700,820);
+            Assert.True(heat.ActualHeight>=before+190);
+            Arrange(340,220);
+            Assert.True(heat.ActualHeight>=160);
+            Assert.True(scroll.ViewportHeight>80 && scroll.ScrollableHeight>0);
+            Assert.True(table.ActualHeight<=80);
+            scroll.ScrollToBottom();
+            content.UpdateLayout();
+            var bottom=heat.TranslatePoint(new Point(0,heat.ActualHeight),scroll).Y;
+            Assert.InRange(bottom,1,scroll.ActualHeight+1);
+        });
+
+    [Fact]
+    public void GuestListUsesReadableAnonymousNamesBeforeSearchWithoutChangingPublicIdentities() =>
+        OnWizardThread("zh-CN", () =>
+        {
+            var key = Guid.NewGuid().ToString("N");
+            var anonymous = new PrivacyMovie(key, "· " + key[..12], 1, null, null);
+            var named = new PrivacyMovie("other", "影片 1", 2, null, null);
+            var type = typeof(PrivacyWindow).GetNestedType("ListState", BindingFlags.NonPublic)!;
+            var state = Activator.CreateInstance(type, true)!;
+            PrivacyMovie[] Filter(params PrivacyMovie[] rows) =>
+                (PrivacyMovie[])type.GetMethod("Filter", Private)!.Invoke(state, [rows, false])!;
+            var initial = Filter(anonymous,named);
+            Assert.Equal("影片 2", initial[0].Name);
+            Assert.Equal(named,initial[1]);
+            Assert.Equal(key,initial[0].Key);
+            Assert.Equal("· " + key[..12], anonymous.Name);
+            type.GetField("Search",Private)!.SetValue(state,"影片 2");
+            Assert.Equal(initial[0],Assert.Single(Filter(named,anonymous)));
+        });
 
     [Fact]
     public void FirstSetupKeepsTheRecoveryPageWhenSwitchingApps() => OnWizardThread("zh-CN", () =>
@@ -196,9 +328,11 @@ public sealed class PrivacyUiWindowTests
     });
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GuestShortcutLocksOtherWindowAndOnlyConcealmentClearsBothSearches(bool conceal)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task GuestShortcutLocksOtherWindowAndOnlyConcealmentClearsBothSearches(bool conceal, bool stayUnlocked)
     {
         using var sandbox = new ScratchDirectory();
         var binding = (AsyncLocal<string?>)typeof(PrivacyVault)
@@ -208,6 +342,7 @@ public sealed class PrivacyUiWindowTests
         var legacy = await Database.CreateAsync(Path.Combine(sandbox.Path, "pottrace.db"));
         var service = PrivacyService.Create(sandbox.Path, password, PrivacyVault.NewRecoveryCode(), legacy, []);
         using var owner = service.Unlock(password);
+        if (stayUnlocked) owner.Save(owner.Settings with { AutoLockDisabled = true });
         Exception? failure = null;
         var thread = new Thread(() =>
         {
@@ -229,6 +364,7 @@ public sealed class PrivacyUiWindowTests
                     Assert.Equal("sample title", Search(window).Text);
                 }
                 typeof(PrivacyWindow).GetField("access", Private)!.SetValue(other, owner);
+                typeof(PrivacyWindow).GetField("settings", Private)!.SetValue(other, owner.Settings);
                 typeof(PrivacyWindow).GetMethod("OwnerHome", Private)!.Invoke(other, null);
                 Assert.False(other.IsGuest);
                 // Routed key events do not change the thread's physical modifier state.
@@ -346,6 +482,33 @@ public sealed class PrivacyUiWindowTests
                     }
                 }
                 CheckGuest();
+                GridSplitter Divider() => Assert.Single(Descendants(root).OfType<GridSplitter>());
+                var divider = Divider();
+                var panes = Assert.IsType<Grid>(divider.Parent);
+                var left = panes.ColumnDefinitions[0];
+                var right = panes.ColumnDefinitions[2];
+                Assert.Equal(GridResizeDirection.Columns, divider.ResizeDirection);
+                Assert.True(divider.ActualWidth >= 10 && divider.ActualHeight > 0);
+                double before = left.ActualWidth;
+                divider.RaiseEvent(new DragStartedEventArgs(0,0) { RoutedEvent=Thumb.DragStartedEvent });
+                divider.RaiseEvent(new DragDeltaEventArgs(60,0) { RoutedEvent=Thumb.DragDeltaEvent });
+                root.UpdateLayout();
+                divider.RaiseEvent(new DragCompletedEventArgs(60,0,false) { RoutedEvent=Thumb.DragCompletedEvent });
+                double resized=left.ActualWidth;
+                Assert.InRange(resized, before+58, before+62);
+                Assert.True(left.MinWidth >= 300 && right.MinWidth >= 360);
+                void Choose(string label) => Assert.Single(Descendants(root).OfType<Button>(),
+                    b=>Equals(b.Content,UiLanguage.T(label))).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Choose("精简");
+                Assert.Empty(Descendants(root).OfType<GridSplitter>());
+                Choose("详细");
+                Layout();
+                var rebuilt=Assert.IsType<Grid>(Divider().Parent);
+                Assert.InRange(rebuilt.ColumnDefinitions[0].ActualWidth,resized-1,resized+1);
+                Divider().RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left)
+                    { RoutedEvent=Control.MouseDoubleClickEvent });
+                root.UpdateLayout();
+                Assert.InRange(rebuilt.ColumnDefinitions[0].ActualWidth,before-1,before+1);
                 Invoke("GuestSettings", false);
                 CheckGuest();
                 var manage=Assert.Single(Descendants(root).OfType<Button>(),x=>x.Content as string==UiLanguage.T("管理记录…"));
@@ -438,9 +601,81 @@ public sealed class PrivacyUiWindowTests
                 Layout();
                 Assert.Contains(Descendants(root).OfType<Button>(),
                     x=>x.Content as string==UiLanguage.T("选择记录"));
+                if (concealed)
+                {
+                    Act("全部已有历史");
+                    WaitFor(()=>Has("确认保存"));
+                    Assert.Empty(service.Guest());
+                    Act("取消");
+                    Act("一键同步可见设置");
+                    Layout();
+                    var scope=Assert.Single(Descendants(root).OfType<ComboBox>(),c=>c.Items.Contains(UiLanguage.T("全部已有历史")));
+                    scope.SelectedIndex=1;
+                    CheckBox Field(string label)=>Assert.Single(Descendants(root).OfType<CheckBox>(),
+                        c=>Equals(c.Content,UiLanguage.T(label)));
+                    var clock=Field("现实时间轴");
+                    Assert.False(clock.IsChecked);
+                    Assert.False(clock.IsEnabled);
+                    foreach (var option in new[]{Field("最近日期"),Field("会话和热度"),clock})
+                    {
+                        Assert.True(option.IsEnabled);
+                        option.IsChecked=true;
+                        option.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                    }
+                    Act("预览访客变化");
+                    WaitFor(()=>Has("确认保存"));
+                    Layout();
+                    Assert.Single(Descendants(root).OfType<ViewingSummary>());
+                    Assert.Empty(service.Guest());
+                    Act("取消");
+                    Assert.Equal(0,owner.SelectedCount());
+                    Assert.False(owner.Settings.FieldLimit.HasFlag(VisibleFields.Clock));
+                }
                 Invoke("SettingsPage",4,null);
                 Layout();
                 Assert.Contains(Descendants(root).OfType<TextBox>(),x=>x.Text=="Ctrl+Shift+P");
+                var idle = Assert.Single(Descendants(root).OfType<ComboBox>(),
+                    x => x.Items.Contains(UiLanguage.T("永不")));
+                Assert.Equal(1, idle.SelectedIndex);
+                idle.SelectedItem = UiLanguage.T("永不");
+                var stay = Assert.Single(Descendants(root).OfType<CheckBox>(),
+                    box => Equals(box.Content, UiLanguage.T("不上锁（关闭全部自动上锁）")));
+                Assert.False(stay.IsChecked);
+                stay.IsChecked = true;
+                stay.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                Assert.False(idle.IsEnabled);
+                stay.IsChecked = false;
+                stay.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                Assert.True(idle.IsEnabled);
+                Invoke("SettingsPage",4,null);
+                Assert.Contains(Descendants(root).OfType<ComboBox>(), x => x.SelectedItem as string == UiLanguage.T("永不"));
+                var prefs = typeof(PrivacyWindow).GetField("settings",Private)!;
+                var saved = (PrivacySettings)prefs.GetValue(window)!;
+                prefs.SetValue(window, saved with { IdleMinutes = 0 });
+                typeof(PrivacyWindow).GetField("lastInput", Private)!.SetValue(window, Environment.TickCount64 - 86_400_000L);
+                Invoke("Tick", null, EventArgs.Empty);
+                Assert.False(window.IsGuest);
+                Invoke("Activity");
+                prefs.SetValue(window, saved with { AutoLockDisabled = true });
+                Invoke("AutoLock");
+                Assert.False(window.IsGuest);
+                Invoke("StartReset", false);
+                Layout();
+                var credential = Descendants(root).OfType<PasswordBox>().First();
+                credential.Password = "synthetic test";
+                Power(transition);
+                Assert.Empty(credential.Password);
+                Assert.Empty(Descendants(root).OfType<PasswordBox>());
+                Assert.False(window.IsGuest);
+                Invoke("StartReset", false);
+                Invoke("LeaveCredentialWindow");
+                Assert.False(window.IsGuest);
+                Assert.Empty(Descendants(root).OfType<PasswordBox>());
+                Invoke("SessionChanged", null, new SessionSwitchEventArgs(SessionSwitchReason.SessionLock));
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+                Assert.False(window.IsGuest);
+                Assert.False(owner.Revoked);
+                prefs.SetValue(window, saved);
                 Assert.True((bool)pending.GetValue(window)!);
                 pending.SetValue(window,false);
                 Invoke("SettingsPage", 1, record);
@@ -467,6 +702,18 @@ public sealed class PrivacyUiWindowTests
                         key.Text="Ctrl+Shift+U";
                         void Click(string name) => Assert.Single(Descendants(root).OfType<Button>(),
                             x=>x.Content as string==UiLanguage.T(name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if (!concealed)
+                        {
+                            Click("卸载隐私播放…");
+                            Layout();
+                            Assert.False(Assert.Single(Descendants(root).OfType<Button>(),
+                                x=>x.Content as string==UiLanguage.T("备份并卸载")).IsEnabled);
+                            var field=Assert.Single(Descendants(root).OfType<PasswordBox>());
+                            field.Password="test-only";
+                            Click("取消");
+                            Assert.Empty(field.Password);
+                            Assert.False(owner.Revoked);
+                        }
                         Click("保存设置");
                         Assert.Contains(Descendants(root).OfType<TextBlock>(),
                             x=>x.Text==UiLanguage.T("快捷键重复或已被占用，请换一个组合。"));
@@ -505,6 +752,23 @@ public sealed class PrivacyUiWindowTests
                 var settingsBrowser=Assert.Single(Descendants(root).OfType<RecordBrowser>());
                 Invoke("OwnerHome");
                 Assert.Null(settingsBrowser.Content);
+                if(concealed)
+                {
+                    typeof(PrivacyWindow).GetField("summaries",Private)!.SetValue(window,owner.Movies(new()));
+                    Invoke("OwnerHome");
+                    Layout();
+                    Assert.Single(Descendants(root).OfType<DataGrid>(),grid=>
+                        System.Windows.Automation.AutomationProperties.GetName(grid)==UiLanguage.T("影片记录")).SelectedIndex=0;
+                    Layout();
+                    Assert.Single(Descendants(root).OfType<ViewingSummary>());
+                    Act("查看这些观看");
+                    Layout();
+                    Assert.True(Has("←  返回"));
+                    Act("←  返回");
+                    WaitFor(()=>!Descendants(root).OfType<RecordBrowser>().Any());
+                    Layout();
+                    Assert.True(Has("查看这些观看"));
+                }
                 Assert.Single(Descendants(root).OfType<Button>(),x=>Equals(x.Content,UiLanguage.T("按次观看")))
                     .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 var browser=Assert.Single(Descendants(root).OfType<RecordBrowser>());
@@ -529,10 +793,22 @@ public sealed class PrivacyUiWindowTests
                     Act("调整可见范围");
                     var operation=Assert.Single(Descendants(root).OfType<ComboBox>(),b=>
                         System.Windows.Automation.AutomationProperties.GetName(b)==UiLanguage.T("调整可见范围"));
+                    Assert.True(operation.Items.Contains(UiLanguage.T("匿名记录改用片名")));
                     operation.SelectedIndex=1;
+                    Layout();
+                    var naming=Assert.Single(Descendants(root).OfType<ComboBox>(),b=>
+                        System.Windows.Automation.AutomationProperties.GetName(b)==UiLanguage.T("公开名称"));
+                    Assert.Equal(UiLanguage.T("使用片名"),naming.SelectedItem);
+                    naming.SelectedItem=UiLanguage.T("匿名");
+                    operation.SelectedIndex=2;
+                    operation.SelectedIndex=1;
+                    Assert.Equal(UiLanguage.T("匿名"),naming.SelectedItem);
+                    naming.SelectedIndex=0;
                     Act("预览访客变化");
                     WaitFor(()=>Has("返回修改"));
                     Layout();
+                    Assert.Contains(Descendants(root).OfType<ComboBox>(),b=>
+                        b.SelectedItem is PrivacyMovie { Name:"preview-only.mp4" });
                     Act("返回修改");
                     Act("取消");
                     Act("删除所选…");

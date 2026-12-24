@@ -241,6 +241,37 @@ internal sealed partial class PrivacyArchive(Database db, Guid revision)
         }
     }
 
+    // Share one connection per projection and read only the approved details.
+    // A session with many segments need not keep the rest of the library in memory.
+    internal PrivacyMovie[] Project(IEnumerable<(SessionRecord Session,PrivacyGrant Grant)> input)
+    {
+        var result=new List<PrivacyMovie>();
+        using var connection=db.Open();
+        foreach (var batch in input.Chunk(256))
+        {
+            var ids=batch.Where(x=>x.Grant.Fields.HasFlag(VisibleFields.Details)).Select(x=>x.Grant.SessionId).ToArray();
+            var parts=new Dictionary<Guid,List<SegmentRecord>>();
+            if (ids.Length!=0)
+            {
+                using var cmd=Database.Command(connection,null,"""
+                    SELECT g.Payload FROM json_each($ids) j CROSS JOIN Segment g ON g.SessionId=j.value
+                    ORDER BY j.key,g.StartMs
+                    """,("$ids",JsonSerializer.Serialize(ids)));
+                using var reader=cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    var part=Parse<SegmentRecord>(reader.GetString(0));
+                    if (!parts.TryGetValue(part.SessionId,out var list)) parts[part.SessionId]=list=[];
+                    list.Add(part);
+                }
+            }
+            foreach (var (session,grant) in batch)
+                result.Add(PublicHistory.Project(session,grant,parts.TryGetValue(grant.SessionId,out var list)
+                    ? list.OrderBy(x=>x.Order) : []));
+        }
+        return result.ToArray();
+    }
+
     internal IReadOnlyList<SegmentRecord> Segments(Guid sessionId)
         => new HistoryRepository(db).GetSegmentsAsync(sessionId,default).GetAwaiter().GetResult();
 

@@ -35,7 +35,7 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
     internal static PrivacyPolicy Compile(PrivacySettings options, bool paused, string[] excluded, byte[] key)
     {
         CheckFields("", options.FieldLimit);
-        if (options.Shortcuts?.ValidWith()!=true || options.IdleMinutes is not (1 or 5 or 15 or 30) ||
+        if (options.Shortcuts?.ValidWith()!=true || options.IdleMinutes is not (PrivacySettings.NeverIdleLock or 1 or 5 or 15 or 30) ||
             options.Directories.Length + excluded.Length > 4095 || options.Rules.Length > 4096)
             throw new ArgumentException("Invalid privacy preferences");
         var dirs = options.Directories.Select(d =>
@@ -58,12 +58,16 @@ internal sealed record PrivacyPolicy(Guid Revision, PrivacySettings Options, boo
             excluded.Select(x => Token(x, key)).Distinct().ToArray());
     }
 
+    internal static bool ValidAlias(string alias) =>
+        alias.Length <= 96 && alias == alias.Trim() && !alias.Any(char.IsControl) &&
+        alias.IndexOfAny(['/', '\\', ':']) < 0;
+
     internal static void CheckFields(string alias, VisibleFields fields)
     {
-        if ((fields & ~(VisibleFields.Summary | VisibleFields.Details)) != 0 ||
+        if ((fields & ~VisibleFields.All) != 0 ||
+            fields.HasFlag(VisibleFields.Clock) && !fields.HasFlag(VisibleFields.Summary | VisibleFields.Details) ||
             fields.HasFlag(VisibleFields.Details) && !fields.HasFlag(VisibleFields.Played | VisibleFields.Count) ||
-            alias.Length > 96 ||
-            alias != alias.Trim() || alias.Any(char.IsControl) || alias.IndexOfAny(['/', '\\', ':']) >= 0)
+            !ValidAlias(alias))
             throw new ArgumentException("Invalid public name or fields");
     }
 

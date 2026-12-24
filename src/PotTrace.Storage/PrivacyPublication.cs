@@ -52,8 +52,7 @@ public sealed partial class PrivacyService
         var preferences=GrantPreferences(archive);
         var grants=history.Select(x=>x.Grant).OfType<PrivacyGrant>().ToArray();
         var sessions=history.ToDictionary(x=>x.Session.SessionId,x=>x.Session);
-        var rows=grants.Select(g=>PublicHistory.Project(sessions[g.SessionId],g,
-            g.Fields.HasFlag(VisibleFields.Details) ? archive.Segments(g.SessionId) : [])).ToArray();
+        var rows=archive.Project(grants.Select(g=>(sessions[g.SessionId],g)));
         try
         {
             if (PublicationLedger.Matches(root,vault,policy.Revision,rows,lease.Owner,preferences.GroupLimits))

@@ -18,16 +18,21 @@ public sealed partial class PrivacyWindow
         public string Source => System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(row.Session.SourcePath)) ?? "";
         public string State => L.T(row.Session.EndedUtc == null ? "结束后可选择" :
             Grant == null ? row.Grant != null ? "待收回" : "仅本人" :
-            concealed || selection.Hidden ? "已加入清单" : Grant != row.Grant ? "待公开" : "访客可见");
+            concealed || selection.Hidden ? "已加入清单" : Grant != row.Grant ? "待公开" :
+            row.Automatic ? "自动公开" : "访客可见");
         public override string ToString() => $"{Mark} {Name} {Date} {State}";
     }
 
     internal static UIElement Fields(VisibleFields fields, Action<VisibleFields> change,
-        VisibleFields limit = VisibleFields.Summary | VisibleFields.Details)
+        VisibleFields limit = VisibleFields.All)
     {
         fields &= limit;
         bool DetailsAllowed() => limit.HasFlag(VisibleFields.Details) && fields.HasFlag(VisibleFields.Count | VisibleFields.Played);
         var details = Check("会话和热度", fields.HasFlag(VisibleFields.Details));
+        var clock = Check("现实时间轴",fields.HasFlag(VisibleFields.Clock));
+        bool ClockAllowed() => limit.HasFlag(VisibleFields.All) && fields.HasFlag(VisibleFields.Summary | VisibleFields.Details);
+        clock.IsEnabled=ClockAllowed();
+        clock.Click += (_,_)=>Toggle(VisibleFields.Clock,clock.IsChecked==true);
         details.IsEnabled = DetailsAllowed();
         details.Click += (_, _) => Toggle(VisibleFields.Details, details.IsChecked == true);
         void Toggle(VisibleFields mask, bool value)
@@ -35,6 +40,8 @@ public sealed partial class PrivacyWindow
             fields = PrivacySelection.AllowedFields(value ? fields | mask : fields & ~mask);
             details.IsEnabled = DetailsAllowed();
             details.IsChecked = fields.HasFlag(VisibleFields.Details);
+            clock.IsEnabled=ClockAllowed();
+            clock.IsChecked=fields.HasFlag(VisibleFields.Clock);
             change(fields);
         }
         CheckBox Field(string label, VisibleFields field)
@@ -44,7 +51,7 @@ public sealed partial class PrivacyWindow
             return option;
         }
         return Row(Field("次数", VisibleFields.Count), Field("累计播放", VisibleFields.Played),
-            Field("最近日期", VisibleFields.Date), details);
+            Field("最近日期", VisibleFields.Date), details, limit.HasFlag(VisibleFields.Clock) ? clock : null);
     }
 
     private void EditGrant(Edits draft, PrivacyHistory item)
@@ -62,6 +69,8 @@ public sealed partial class PrivacyWindow
             SettingsPage(1);
         }
         Dialog(Stack(Heading("编辑展示字段"), Note("公开别名"), alias,
+            item.Automatic ? null : Row(Link("使用片名", () => alias.Text = PrivacyGrant.TitleAlias(MovieName(item))),
+                Link("匿名", alias.Clear)),
             Note("留空则匿名。相同别名将合并展示，仅保留所有记录都允许的字段。"),
             item.Automatic ? Note("自动公开只能收窄字段。改别名前，请在按次观看中转为手动授权。") : null,
             Fields(fields, value => fields = value, item.Automatic ? settings.FieldLimit & grant.Fields : settings.FieldLimit), Bar(new Border(), Command("取消", () => Dismiss()), Command("应用", Apply, true))),
@@ -91,7 +100,9 @@ public sealed partial class PrivacyWindow
         {
             if (table.SelectedItem is DraftLine line) EditGrant(draft, line.Item);
         });
-        var fields = Row(Heading("新增记录展示"), Fields(selection.Fields, value =>
+        var anonymous = Check("新增记录默认匿名", selection.Anonymous);
+        var fields = Stack(Row(Heading("新增记录展示"), anonymous),
+            Note("默认使用本人列表的片名。无法安全展示的片名保持匿名。"), Fields(selection.Fields, value =>
         {
             selection.SetFields(value);
             table.Items.Refresh();
@@ -183,8 +194,6 @@ public sealed partial class PrivacyWindow
 
         void Set(IEnumerable<PrivacyHistory> records, bool include, bool bulk)
         {
-            draft.Existing = false;
-            draft.AddedByScope.Clear();
             foreach (var item in records.ToArray()) selection.Set(item, include, bulk);
             var ids = table.SelectedItems.Cast<DraftLine>().ToArray();
             table.Items.Refresh();
@@ -198,6 +207,12 @@ public sealed partial class PrivacyWindow
             Refresh();
         }
 
+        anonymous.Click += (_, _) =>
+        {
+            selection.SetAnonymous(anonymous.IsChecked == true);
+            table.Items.Refresh();
+            Totals();
+        };
         selectPage.Click += (_, _) => Set(pageRows.Where(PrivacySelection.CanBulk), selectPage.IsChecked == true, true);
         selectMovie.Click += (_, _) => Set(movieRows, selectMovie.IsChecked == true, true);
         all.Click += (_, _) => Set(matches, true, true);
@@ -233,9 +248,7 @@ public sealed partial class PrivacyWindow
             "可见历史", "只选择允许访客看到的观看记录。",
             Bar(summary, Command("取消", () =>
                 {
-                    draft.Selection = new(history, settings.Hidden, settings.FieldLimit);
-                    draft.Existing = false;
-                    draft.AddedByScope.Clear();
+                    draft.Selection = NewSelection();
                     SettingsPage(0);
                 }),
                 Command("保存可见范围", () => SaveSelection(draft), true)), preview);
@@ -244,7 +257,7 @@ public sealed partial class PrivacyWindow
     private void SaveSelection(Edits draft)
     {
         var selection = draft.Selection;
-        if (selection.RequiresPreview || (draft.Existing && selection.Dirty && !selection.Reviewed))
+        if (selection.RequiresPreview)
         {
             Preview(() => SettingsPage(1), selection);
             return;
@@ -254,9 +267,7 @@ public sealed partial class PrivacyWindow
         var expected = selection.Original;
         _ = OwnerAction(a => a.Share(hidden, grants, expected), () => ReloadOwner(() =>
         {
-            draft.Selection = new(history, settings.Hidden, settings.FieldLimit);
-            draft.Existing = false;
-            draft.AddedByScope.Clear();
+            draft.Selection = NewSelection();
             draft.Options = draft.Options with { Hidden = settings.Hidden };
             SettingsPage(0);
             Notify("可见范围已更新");

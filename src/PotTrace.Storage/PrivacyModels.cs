@@ -4,16 +4,32 @@ using PotTrace.Contracts;
 namespace PotTrace.Storage;
 
 [Flags]
-public enum VisibleFields { None = 0, Count = 1, Played = 2, Date = 4, Details = 8, Summary = Count | Played | Date }
+public enum VisibleFields { None = 0, Count = 1, Played = 2, Date = 4, Details = 8, Clock = 16, Summary = Count | Played | Date, All = Summary | Details | Clock }
 public sealed record PrivacyInterval(long StartMs,long EndMs,int Count);
-public sealed record PrivacyPlayback(long PlayedMs,DateTime? Day,PrivacyInterval[] Heat);
+public sealed record PrivacyClock(DateOnly Day,long StartMs,long EndMs,long? MediaStartMs,long? MediaEndMs);
+public sealed record PrivacyPlayback(long PlayedMs,DateTime? Day,PrivacyInterval[] Heat)
+{
+    // Keep the signed representation of existing authorizations byte-for-byte unchanged.
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PrivacyClock[]? Clock { get; init; }
+}
 public sealed record PrivacyMovie(string Key, string Name, int? Count, long? PlayedMs, DateTime? Last)
 {
     public PrivacyPlayback[]? Details {get;init;}
+    public bool HasAnonymousName() => Key.Length == 32 && Name.StartsWith("· ", StringComparison.Ordinal) &&
+        Name == PublicHistory.AnonymousName(Key);
 }
 public sealed record PrivacyGrant(Guid SessionId, string Alias, VisibleFields Fields = VisibleFields.Summary)
 {
     public Guid PublicId { get; init; } = Guid.NewGuid();
+
+    // Publish only a snapshot of an allowed display name. Never substitute a source path
+    // or truncate two distinct titles into a single public group.
+    public static string TitleAlias(string? title)
+    {
+        var name = title?.Trim() ?? "";
+        return PrivacyPolicy.ValidAlias(name) ? name : "";
+    }
 }
 public sealed record PrivacyHistory(SessionRecord Session, PrivacyGrant? Grant, bool ExplicitPrivate, bool Automatic);
 public sealed record SharingSnapshot(bool Hidden, PrivacyGrant[] Grants);
@@ -57,6 +73,7 @@ public sealed record PrivacyShortcuts
 
 public sealed record PrivacySettings
 {
+    public const int NeverIdleLock = 0;
     public PrivacyShortcuts Shortcuts { get; init; } = new();
     public VisibleFields FieldLimit { get; init; } = VisibleFields.Summary | VisibleFields.Details;
     public bool Active { get; init; }
@@ -64,6 +81,7 @@ public sealed record PrivacySettings
     public bool Hidden { get; init; } = true;
     public bool MouseEntry { get; init; } = true;
     public int IdleMinutes { get; init; } = 5;
+    public bool AutoLockDisabled { get; init; }
     public PrivacyDirectory[] Directories { get; init; } = [];
     public PublishRule[] Rules { get; init; } = [];
 }

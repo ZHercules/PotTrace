@@ -331,19 +331,18 @@ public sealed partial class PrivacyService
     private static PrivacyMovie[] Preview(PrivacyArchive archive, ProtectedPreferences preferences, PrivacyHistory[] history,
         Dictionary<Guid,Authorization> state, IReadOnlySet<string>? affected = null)
     {
-        bool hidden = preferences.Settings.Hidden && affected == null;
+        if (preferences.Settings.Hidden && affected == null) return [];
         var sessions = history.ToDictionary(x=>x.Session.SessionId,x=>x.Session);
-        var rows = new List<PrivacyMovie>();
+        var rows = new List<(SessionRecord,PrivacyGrant)>();
         foreach (var entry in state.Values)
             if (entry.Grant is {} grant)
             {
                 var name = PublicHistory.Name(grant);
                 if (affected != null && !affected.Contains(name)) continue;
                 var fields = grant.Fields & preferences.GroupLimits.GetValueOrDefault(name, grant.Fields);
-                rows.Add(PublicHistory.Project(sessions[grant.SessionId],grant with { Fields = fields },
-                    !hidden && fields.HasFlag(VisibleFields.Details) ? archive.Segments(grant.SessionId) : []));
+                rows.Add((sessions[grant.SessionId],grant with { Fields=fields }));
             }
-        return hidden ? [] : PublicHistory.Summarize(rows);
+        return PublicHistory.Summarize(archive.Project(rows));
     }
 
     private static PrivacyGrant Limit(PrivacyGrant grant, PrivacySettings settings)
@@ -467,7 +466,9 @@ public sealed partial class PrivacyService
                 if (row.Automatic && rulesChanged)
                 {
                     var permit = compiled.RecheckAutomatic(session,policy,vault.MatchingKey);
-                    if (permit == null || permit.Alias != grant.Alias)
+                    // RecheckAutomatic verifies every original matching rule, including
+                    // its alias. Only an anonymous rule may now carry a reviewed title.
+                    if (permit == null || permit.Alias.Length!=0 && permit.Alias != grant.Alias)
                     {
                         changes[id] = new(null,true,false);
                         continue;
@@ -489,7 +490,7 @@ public sealed partial class PrivacyService
                     groups,new(previous.Settings.Hidden,before));
             }
             Commit(lease,preferences,pause,changes,Preview(archive,preferences,history,changes),resume);
-            if (activating) Lock();
+            if (activating && !settings.AutoLockDisabled) Lock();
             return null;
         },true);
     }
@@ -582,6 +583,8 @@ public sealed partial class PrivacyAccess : IDisposable
     internal void CloseCursors()
     {
         PendingGrants = null;
+        movieReader?.Dispose();
+        movieReader = null;
         try
         {
             editorReader?.Dispose();

@@ -22,8 +22,6 @@ public sealed partial class PrivacyWindow
         internal DateTime? Day;
         internal int Page;
         internal Guid? Target;
-        internal bool Existing;
-        internal HashSet<Guid> AddedByScope = [];
         internal string[]? KeyText;
 
         internal bool HasChanges(PrivacySettings saved) =>
@@ -32,6 +30,7 @@ public sealed partial class PrivacyWindow
             (Options with { Directories = saved.Directories, Rules = saved.Rules }) != saved;
     }
     private Edits? edits;
+    private PrivacySelection NewSelection() => new(history, settings.Hidden, settings.FieldLimit, MovieName);
 
     private void ReturnHome()
     {
@@ -50,7 +49,7 @@ public sealed partial class PrivacyWindow
         }
         if ((tab == 1 || select != null) && LoadForEditing(() => SettingsPage(tab, select))) return;
         var draft = edits ??= new(settings);
-        if (!historyPending) draft.Loaded ??= new(history, settings.Hidden, settings.FieldLimit);
+        if (!historyPending) draft.Loaded ??= NewSelection();
         if (select != null)
         {
             draft.Query = MovieName(select);
@@ -89,7 +88,7 @@ public sealed partial class PrivacyWindow
         ShowPage(Layout(body, SectionBar("隐私设置", ReturnHome),
             Gap(Bar(Note("仅作用于当前安装，其他播放器副本保持原设置。"),
                 Link("查看统计预览", () => Preview(() => SettingsPage(tab), draft.Loaded))), 8)), ReturnHome);
-        if (select?.Grant != null) EditGrant(draft, select);
+        if (select != null) EditGrant(draft, select);
     }
 
     private static FrameworkElement Form(UIElement fields, string title, string subtitle, FrameworkElement buttons,
@@ -107,13 +106,14 @@ public sealed partial class PrivacyWindow
                 1 => draft.Options with { FieldLimit = update.FieldLimit },
                 2 => draft.Options with { Directories = update.Directories },
                 3 => draft.Options with { Rules = update.Rules },
-                _ => draft.Options with { MouseEntry = update.MouseEntry, IdleMinutes = update.IdleMinutes, Shortcuts=update.Shortcuts }
+                _ => draft.Options with { MouseEntry = update.MouseEntry, IdleMinutes = update.IdleMinutes,
+                    AutoLockDisabled = update.AutoLockDisabled, Shortcuts=update.Shortcuts }
             };
             if(tab==4)draft.KeyText=null;
             ReloadOwner(() =>
             {
                 if (draft.Loaded?.Dirty != true)
-                    draft.Loaded = historyPending ? null : new(history, settings.Hidden, settings.FieldLimit);
+                    draft.Loaded = historyPending ? null : NewSelection();
                 draft.Options = draft.Options with
                 {
                     Directories = draft.Options.Directories.SequenceEqual(settings.Directories) ? settings.Directories : draft.Options.Directories,
@@ -156,6 +156,17 @@ public sealed partial class PrivacyWindow
         var options = draft.Options;
         bool hiddenNow = draft.Loaded?.Hidden ?? settings.Hidden;
         bool changed = draft.Loaded?.Dirty == true;
+        bool all = false;
+        var scopes = new ContentControl();
+        void DisplayScope(bool existing)
+        {
+            all = existing && !hiddenNow;
+            scopes.Content = Row(Choice("全部隐藏",hiddenNow,()=>Scope(true)),
+                Choice("只展示所选历史",!hiddenNow && !all,()=>Scope(false)),
+                Choice("全部已有历史",all,()=>ReviewSync(draft,new(SyncScope.AllExisting))));
+        }
+        DisplayScope(draft.Loaded is { Count:>0 } loaded &&
+            history.Where(PrivacySelection.CanBulk).All(x=>loaded.Get(x.Session.SessionId)!=null));
         var count = Text("", 15, strong: true);
         if (draft.Loaded is {} list) count.Text = L.F($"已选 {list.Count} 次观看");
         else
@@ -167,9 +178,12 @@ public sealed partial class PrivacyWindow
                 var id = generation;
                 try
                 {
-                    var total = await Task.Run(current.SelectedCount);
+                    var total = await Task.Run(current.SelectionStatus);
                     if (id == generation && access == current && !current.Revoked)
-                        count.Text = L.F($"已选 {total} 次观看");
+                    {
+                        count.Text = L.F($"已选 {total.Count} 次观看");
+                        DisplayScope(total.All);
+                    }
                 }
                 catch
                 {
@@ -183,32 +197,15 @@ public sealed partial class PrivacyWindow
             draft.Options = options with { Record = enabled };
             SettingsPage(0);
         }
-        void Scope(bool hidden, bool all)
+        void Scope(bool hidden)
         {
             if (LoadForEditing(() =>
             {
-                draft.Loaded = new(history, settings.Hidden, settings.FieldLimit);
-                Scope(hidden, all);
+                draft.Loaded = NewSelection();
+                Scope(hidden);
             })) return;
-            var selection = draft.Selection;
-            if (draft.Existing && !all)
-            {
-                foreach (var item in history.Where(x => draft.AddedByScope.Contains(x.Session.SessionId)))
-                    selection.Set(item, false);
-                draft.AddedByScope.Clear();
-            }
-            selection.Hidden = hidden;
-            draft.Existing = all;
-            if (all)
-            {
-                foreach (var item in history)
-                {
-                    if (selection.Get(item.Session.SessionId) != null) continue;
-                    selection.Set(item, true, true);
-                    if (selection.Get(item.Session.SessionId) != null) draft.AddedByScope.Add(item.Session.SessionId);
-                }
-            }
-            SettingsPage(0);
+            draft.Selection.Hidden = hidden;
+            SettingsPage(!hidden && all ? 1 : 0);
         }
         void Apply(bool active)
         {
@@ -226,31 +223,36 @@ public sealed partial class PrivacyWindow
             Confirm(settings.Active ? "保存并应用" : "保存并开启",
                 L.T(options.Record ? "继续记录，默认仅本人可见。自动公开规则独立生效。" :
                     "停止记录，不删除已经保存的部分，恢复后不回填。") + "\n" +
-                    L.T(hiddenNow ? "全部隐藏" : "只展示所选历史"), "确认", () => Apply(true));
+                    L.T(hiddenNow ? "全部隐藏" : all ? "全部已有历史" : "只展示所选历史"), "确认", () => Apply(true));
         }
-        void Stop() => Confirm("退出隐私播放",
-            L.T("已有暂停将保留，密码与目录规则继续有效。"), "退出隐私播放", () =>
-                SaveOptions(settings with { Active = false }, 0));
-
         var section = Stack(Heading("当前播放的影片"),
             Gap(Row(Choice("不记录", !options.Record, () => Record(false)),
                 Choice("继续记录", options.Record, () => Record(true))), 7),
             Hint(L.T(options.Record ? "新记录默认仅本人可见。禁记目录仍然不记录。" :
                 "不保存进度和观看历史。已保存部分不会删除，恢复后不回填。")),
             Gap(Heading("访客可以看到哪些历史"), 9),
-            Gap(Row(Choice("全部隐藏", hiddenNow, () => Scope(true, false)),
-                Choice("只展示所选历史", !hiddenNow && !draft.Existing, () => Scope(false, false)),
-                Choice("全部已有历史", draft.Existing, () => Scope(false, true))), 7),
+            Gap(scopes, 7),
             Gap(Bar(count,
                 Command("选择记录", () => SettingsPage(1))), 14),
-            Note("全部已有历史仅包含已结束的观看，明确仅本人的记录须单独选择。"));
+            Note("全部已有历史仅包含已结束的观看，明确仅本人的记录须单独选择。"),
+            Note("新增公开默认使用本人列表的片名，可在可见历史中改别名或匿名。"),
+            Row(Command("一键同步可见设置",()=>SyncOptions(draft,hiddenNow,all)),
+                Command("恢复旧记录片名",()=>ReviewSync(draft,new(SyncScope.AnonymousTitles)))));
         return Form(section, "隐私播放", "开启后覆盖当前安装的所有窗口，重启后保持。",
             Bar(Note(changed ? "可见范围将立即应用于当前安装。" : "更改记录方式将应用于当前安装的所有窗口。"),
                 changed ? Command("保存可见范围", () => SaveSelection(draft)) :
                     !settings.Active ? Command("仅保存设置", () => Apply(false)) : null,
                 Command(settings.Active ? "保存并应用" : "保存并开启", Start, true)),
-            settings.Active ? Command("退出隐私播放", Stop) : null);
+            Command("退出隐私播放", ExitPlayback));
     }
+
+    private void ExitPlayback() => Confirm("退出隐私播放",
+        L.T("返回普通统计界面，仅展示已授权记录。保留加密库、密码、可见设置和已有暂停。"),
+        "退出隐私播放", () =>
+        {
+            if (settings.Active) _ = OwnerAction(a => a.Save(settings with { Active = false }),LockAll);
+            else LockAll();
+        });
 
     private UIElement SecurityOptions(Edits draft)
     {
@@ -288,23 +290,37 @@ public sealed partial class PrivacyWindow
                     Notify("快捷键重复或已被占用，请换一个组合。");
                     return;
                 }
-                SaveOptions(settings with { IdleMinutes=draft.Options.IdleMinutes,
-                    MouseEntry=draft.Options.MouseEntry, Shortcuts=keys },4);
+                var update = settings with { IdleMinutes=draft.Options.IdleMinutes,
+                    AutoLockDisabled=draft.Options.AutoLockDisabled, MouseEntry=draft.Options.MouseEntry, Shortcuts=keys };
+                if (update.AutoLockDisabled && !settings.AutoLockDisabled)
+                    Confirm("关闭全部自动上锁？", L.T("其他人返回统计窗口时可能直接看到本人历史。请在离开前手动上锁。"),
+                        "确认关闭", () => SaveOptions(update,4));
+                else SaveOptions(update,4);
             }
             catch(ArgumentException) { Notify("请用 Ctrl、Alt、Shift 或 Win 搭配 A–Z、0–9 或 F1–F11，例如 Ctrl+Alt+M。"); }
         }
-        int[] delays = [1, 5, 15, 30];
+        int[] delays = [1, 5, 15, 30, PrivacySettings.NeverIdleLock];
         var idle = Options("闲置后上锁", Array.IndexOf(delays, draft.Options.IdleMinutes),
-            delays.Select(v => L.F($"{v} 分钟")).ToArray());
+            delays.Select(v => v == PrivacySettings.NeverIdleLock ? "永不" : L.F($"{v} 分钟")).ToArray());
         idle.SelectionChanged += (_, _) =>
         {
             if (idle.SelectedIndex >= 0) draft.Options = draft.Options with { IdleMinutes = delays[idle.SelectedIndex] };
         };
+        var lockHint = Note("");
+        void LockMode(bool disabled)
+        {
+            draft.Options = draft.Options with { AutoLockDisabled = disabled };
+            idle.IsEnabled = !disabled;
+            lockHint.Text = L.T(disabled
+                ? "闲置、最小化、关闭到托盘、切换用户、系统锁屏、睡眠和进入隐私目录均不上锁。手动上锁和快捷遮蔽仍生效，退出程序后需重新验证。"
+                : "「永不」仅关闭闲置计时。最小化、关闭窗口、切换用户、系统锁屏和睡眠仍会上锁。");
+        }
+        LockMode(draft.Options.AutoLockDisabled);
         return Form(Stack(
             Bar(Heading("隐私密码与离线恢复码"), Command("重设密码和恢复码", () => StartReset(false))),
             Note("修改前需要当前密码。旧备份仍需备份时的凭据。"),
             Gap(Heading("自动上锁"), 19), Bar(Text(L.T("闲置后上锁")), idle),
-            Hint(L.T("最小化、关闭到托盘、切换用户、系统锁屏和睡眠时始终上锁。")),
+            Check("不上锁（关闭全部自动上锁）", draft.Options.AutoLockDisabled, LockMode), lockHint,
             Gap(Heading("本人入口"), 12),
             Check("长按 PotTrace 字样 3 秒后松开", draft.Options.MouseEntry,
                 value => draft.Options = draft.Options with { MouseEntry = value }),
@@ -313,7 +329,9 @@ public sealed partial class PrivacyWindow
             Bar(Text(L.T("进入本人视图")), entryKey),
             Bar(Text(L.T("立即上锁所有统计窗口")), lockKey),
             Bar(Text(L.T("隐藏历史、暂停统计并上锁")), stopKey),
-            Note("仅在统计窗口内生效。重新验证后，在「更多」中解除遮蔽。")),
+            Note("仅在统计窗口内生效。重新验证后，在「更多」中解除遮蔽。"),
+            Gap(Bar(Heading("移除密码保护"),Command("卸载隐私播放…",UninstallPrivacy)),18),
+            Note("全部历史将迁回未加密的普通库。仅停止隐私播放时，请选择「退出隐私播放」。")),
             "密码与上锁", "仅解锁发起验证的统计窗口。",
             Bar(Note("请记住本人入口的组合键。"), Command("保存设置",Save,true)));
     }

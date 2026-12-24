@@ -145,7 +145,7 @@ public sealed partial class PrivacyService
             }
             guestPaused = nextVault.UserPaused || guestPaused && !resume;
             if (resume && !nextVault.Concealed && !nextVault.UserPaused) concealing=false;
-            if (reset || !previous.Options.Active && next.Options.Active) Lock();
+            if (reset || !previous.Options.Active && next.Options.Active && !next.Options.AutoLockDisabled) Lock();
             else foreach (var other in access.Where(x=>x!=requester).ToArray()) Release(other);
             if (reset) StopAll();
             else Reevaluate(previous);

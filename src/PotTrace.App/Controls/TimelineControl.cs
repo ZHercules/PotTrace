@@ -62,7 +62,7 @@ public sealed class TimelineControl:FrameworkElement
     }
     private void Text(DrawingContext dc,string text,double x,double y,Brush brush,bool alignRight=false)
     {
-        var label=new FormattedText(text,CultureInfo.CurrentCulture,System.Windows.FlowDirection.LeftToRight,new Typeface("Microsoft YaHei UI"),11,brush,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        var label=new FormattedText(text,CultureInfo.CurrentCulture,System.Windows.FlowDirection.LeftToRight,new Typeface("Microsoft YaHei UI"),12.5,brush,VisualTreeHelper.GetDpi(this).PixelsPerDip);
         dc.DrawText(label,new Point(alignRight?x-label.Width:x,y));
     }
     public static string Media(long ms){var t=TimeSpan.FromMilliseconds(ms);return $"{(int)t.TotalHours:00}:{t.Minutes:00}:{t.Seconds:00}.{t.Milliseconds:000}";}

@@ -89,7 +89,7 @@ public sealed partial class PrivacyWindow
         var initial=new RecordFilter(MovieKey:movieKey,Search:movieKey==null?scope.Search:null,
             From:scope.OpenedFrom,To:scope.OpenedTo);
         var view=new RecordWorkspace(current,initial,()=>ReloadOwner(),Pick,settings:settings,concealed:service.Concealed);
-        ShowPage(Layout(view,Gap(Bar(Row(Badge(),Text(L.T("本人视图"),18,strong:true)),LockButton()),bottom:8)),view.Back);
+        ShowPage(Layout(view,SectionBar("本人视图",view.Back)),view.Back);
         records=view;
         if(collection)view.PrepareCollection();
         else if(review.HasValue)view.Review([review.Value]);
