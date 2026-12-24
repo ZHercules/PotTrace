@@ -40,6 +40,158 @@ public sealed class RecordGrantTests : IDisposable
         Assert.Null(movie.Details);
     }
 
+    [Fact]
+    public async Task NeverIdleLockSurvivesReopenWithoutDisablingExplicitLock()
+    {
+        var service = await Create();
+        using (var owner = service.Unlock(Password))
+        {
+            Assert.Equal(5, owner.Settings.IdleMinutes);
+            owner.Save(owner.Settings with { IdleMinutes = 0 });
+            Assert.Equal(0, owner.Settings.IdleMinutes);
+            Assert.Throws<ArgumentException>(() => owner.Save(owner.Settings with { IdleMinutes = -1 }));
+        }
+        var reopened = PrivacyService.Open(root);
+        using var session = reopened.Unlock(Password);
+        Assert.Equal(0, session.Settings.IdleMinutes);
+        reopened.Conceal();
+        Assert.True(session.Revoked);
+    }
+
+    [Fact]
+    public async Task DisablingAutoLockKeepsTheOwnerThroughPlaybackButStillEnforcesDirectoryDenialAndLock()
+    {
+        var service = await Create();
+        using var owner = service.Unlock(Password);
+        owner.Save(owner.Settings with { AutoLockDisabled = true, Active = true, Record = true,
+            Directories = [new(root, Lock: true)] });
+        Assert.False(owner.Revoked);
+        Watch(service);
+        Assert.Empty(owner.History());
+        service.Apply(new PlaybackEvent { InstanceId = instance, Sequence = ++sequence,
+            Kind = PlaybackEventKind.InstanceStarted, PrivacyLock = true }, CaptureMode.Detailed);
+        Assert.False(owner.Revoked);
+        service.Lock();
+        Assert.True(owner.Revoked);
+        using var again = PrivacyService.Open(root).Unlock(Password);
+        Assert.True(again.Settings.AutoLockDisabled);
+    }
+
+    [Fact]
+    public async Task OnlyChosenExistingManualAnonymousGrantsCanAdoptReviewedTitles()
+    {
+        var service = await Create();
+        using var owner = service.Unlock(Password);
+        Watch(service, "First");
+        Watch(service, "Second");
+        Watch(service, "NotShared");
+        var ids = owner.History().ToDictionary(x => Path.GetFileNameWithoutExtension(x.Session.SourcePath), x => x.Session.SessionId);
+        var firstTitle = owner.Sources().Single(s => Path.GetFileNameWithoutExtension(s.Path) == "First").DisplayName;
+        owner.Share(false, [new(ids["First"], "", VisibleFields.Count), new(ids["Second"], "Custom")]);
+        owner.Save(owner.Settings with { Rules = [new(root, "", VisibleFields.Count)] });
+        Watch(service, "Automatic");
+        var history = owner.History();
+        var original = service.Guest().ToArray();
+        var review = owner.PreviewGrants(new(history.Select(r => r.Session.SessionId).ToArray(), GrantAction.UseMovieTitle));
+        Assert.Equal(1, review.Changed);
+        Assert.Equal(1, review.SkippedAutomatic);
+        Assert.Equal(firstTitle, Assert.Single(review.After).Name);
+        CountOnly(Assert.Single(review.After), 1);
+        Assert.Equal(original, service.Guest());
+        owner.ApplyGrants(review.Token);
+        var rows = owner.History();
+        Assert.Equal(firstTitle, rows.Single(r => r.Session.SessionId == ids["First"]).Grant!.Alias);
+        Assert.Equal("Custom", rows.Single(r => r.Session.SessionId == ids["Second"]).Grant!.Alias);
+        Assert.Null(rows.Single(r => r.Session.SessionId == ids["NotShared"]).Grant);
+        Assert.Empty(rows.Single(r => r.Automatic).Grant!.Alias);
+        Assert.Equal(3,service.Guest().Count);
+    }
+
+    [Fact]
+    public async Task RemovalRejectsWrongPasswordDuringLiveRecordingAndNeverReusesTheProtectedStore()
+    {
+        var service=await Create();
+        using var owner=service.Unlock(Password);
+        Watch(service,"Playing",false);
+        Assert.Throws<System.Security.Cryptography.CryptographicException>(()=>owner.UninstallPrivacy("incorrect"));
+        Assert.False(owner.Revoked);
+        Assert.Null(Assert.Single(owner.History()).Session.EndedUtc);
+        var backup=owner.UninstallPrivacy(Password);
+        Assert.True(File.Exists(backup));
+        var db=await Database.CreateAsync(Path.Combine(root,"pottrace.db"));
+        var session=Assert.Single((await new HistoryRepository(db).GetSnapshotAsync(new(),default)).Sessions);
+        Assert.NotNull(session.EndedUtc);
+        Assert.Equal(12000,session.PlayedMs);
+    }
+
+    [Fact]
+    public async Task SyncReviewsAllExistingAndRestoresOnlyGrantedAnonymousNames()
+    {
+        var service = await Create();
+        using var owner = service.Unlock(Password);
+        Watch(service,"Anonymous");
+        Watch(service,"Custom");
+        Watch(service,"NotShared");
+        Watch(service,"Private");
+        var ids = owner.History().ToDictionary(x=>Path.GetFileNameWithoutExtension(x.Session.SourcePath),x=>x.Session.SessionId);
+        owner.Share(false,[new(ids["Anonymous"],"",VisibleFields.Count),new(ids["Custom"],"Keep")]);
+        owner.ApplyGrants(owner.PreviewGrants(new([ids["Private"]],GrantAction.MakePrivate)).Token);
+        owner.Save(owner.Settings with {Rules=[new(root,"",VisibleFields.Count)]});
+        Watch(service,"Auto");
+        var review=owner.PreviewSync(new(SyncScope.AnonymousTitles));
+        Assert.Equal(2,review.Changed);
+        Assert.Equal(2,service.Guest().Count(x=>x.HasAnonymousName()));
+        owner.ApplyGrants(review.Token);
+        Assert.Throws<InvalidOperationException>(()=>owner.ApplyGrants(review.Token));
+        Assert.Equal(3,service.Guest().Count);
+        Assert.Contains(service.Guest(),x=>x.Name=="Keep");
+        Assert.Contains(service.Guest(),x=>x.Name=="Auto.mp4" && x.PlayedMs==null);
+        Assert.DoesNotContain(service.Guest(),x=>x.HasAnonymousName());
+        var all=owner.PreviewSync(new(SyncScope.AllExisting,VisibleFields.Count|VisibleFields.Played));
+        Assert.Contains(all.After,x=>x.Name=="Anonymous.mp4" && x.PlayedMs!=null);
+        Assert.Single(all.After,x=>x.Name=="NotShared.mp4" && x.PlayedMs!=null);
+        Assert.DoesNotContain(all.After,x=>x.Name=="Private.mp4");
+        Assert.Equal(3,service.Guest().Count);
+        owner.ApplyGrants(all.Token);
+        Assert.Equal(4,service.Guest().Count);
+        Assert.Equal(new SelectionInfo(4,true),owner.SelectionStatus());
+        owner.Save(owner.Settings with { Rules=[..owner.Settings.Rules,new(Path.Combine(root,"elsewhere"),"Other")] });
+        Assert.Contains(service.Guest(),x=>x.Name=="Auto.mp4" && x.PlayedMs==null);
+        owner.Save(owner.Settings with {Rules=[]});
+        Assert.DoesNotContain(service.Guest(),x=>x.Name=="Auto.mp4");
+        Watch(service,"Future");
+        Assert.DoesNotContain(service.Guest(),x=>x.Name=="Future.mp4");
+        Assert.False(owner.SelectionStatus().All);
+        owner.ApplyGrants(owner.PreviewSync(new(SyncScope.Hidden)).Token);
+        Assert.Empty(service.Guest());
+        owner.ApplyGrants(owner.PreviewSync(new(SyncScope.Selected)).Token);
+        Assert.Equal(3,service.Guest().Count);
+    }
+
+    [Fact]
+    public async Task ManualPublicationUsesTheReviewedLibraryTitleWithoutFollowingLaterRenames()
+    {
+        var service = await Create();
+        using var owner = service.Unlock(Password);
+        Watch(service, "personal-source");
+        var source = Assert.Single(owner.Sources());
+        owner.Rename(source.MovieKey, "海边散步");
+        var id = Assert.Single(owner.History()).Session.SessionId;
+        owner.Share(false, []);
+        var request = new GrantRequest([id], GrantAction.Add, Fields: VisibleFields.Count);
+        var review = owner.PreviewGrants(request);
+        Assert.Equal("海边散步", Assert.Single(review.After).Name);
+        Assert.Empty(service.Guest());
+        owner.Rename(source.MovieKey, "新标题");
+        Assert.Throws<InvalidOperationException>(() => owner.ApplyGrants(review.Token));
+        review = owner.PreviewGrants(request);
+        owner.ApplyGrants(review.Token);
+        owner.Rename(source.MovieKey, "不应公开");
+        var movie = Assert.Single(service.Guest());
+        Assert.Equal("新标题", movie.Name);
+        CountOnly(movie, 1);
+    }
+
     [Theory]
     [InlineData("delete")]
     [InlineData("revoke")]

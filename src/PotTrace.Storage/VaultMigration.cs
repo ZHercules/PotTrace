@@ -143,6 +143,19 @@ internal static class VaultMigration
     // Never copy backup-supplied SQL, triggers, policy, authorizations, live
     // tracker metadata or writer watermarks into the active installation.
     internal static void Restore(Database backup,string path,byte[] key,Guid id,VaultPosition position)
+        => CopyHistory(backup,path,new Database(path,key,create:false),(connection,transaction) =>
+        {
+            using var identify=Database.Command(connection,transaction,
+                "INSERT INTO Metadata VALUES('vault-generation',$id)",("$id",id.ToString("N")));
+            identify.ExecuteNonQuery();
+            VaultInbox.MarkArchive(connection,transaction,position);
+        },()=>{});
+
+    internal static void RestoreOrdinary(Database backup,string path,Action check)
+        => CopyHistory(backup,path,new Database(path),null,check);
+
+    private static void CopyHistory(Database backup,string path,Database db,
+        Action<SqliteConnection,SqliteTransaction>? mark,Action checkAccess)
     {
         using var source=backup.Open();
         using(var restrict=Database.Command(source,null,"PRAGMA trusted_schema=OFF; PRAGMA query_only=ON"))
@@ -151,10 +164,10 @@ internal static class VaultMigration
             if(check.ExecuteScalar() is not "ok") throw new InvalidDataException();
         BackupService.ValidateSchemaAsync(source,2,default).GetAwaiter().GetResult();
         using(File.Open(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)) { }
-        var db=new Database(path,key,create:false);
         try
         {
             using var target=db.Open();
+            if (mark==null) SqliteConnection.ClearPool(target);
             Database.MigrateAsync(target,0,default).GetAwaiter().GetResult();
             using var tx=target.BeginTransaction();
             string[] history=["Movie","MediaSource","Session","SessionDay","Segment","TimelineEvent",
@@ -171,7 +184,7 @@ internal static class VaultMigration
                 int count=0;
                 while(rows.Read())
                 {
-                    if (++count%256==0) DiskSpace.Require(path);
+                    if (++count%256==0) { checkAccess(); DiskSpace.Require(path); }
                     for(int i=0;i<columns.Length;i++) insert.Parameters[i].Value=rows.GetValue(i);
                     if(table=="Session")
                     {
@@ -188,16 +201,20 @@ internal static class VaultMigration
                     }
                     insert.ExecuteNonQuery();
                 }
+                using var copied=Database.Command(target,tx,$"SELECT count(*) FROM {table}");
+                if ((long)copied.ExecuteScalar()! != count) throw new InvalidDataException("Incomplete history copy.");
             }
-            using var identify=Database.Command(target,tx,"INSERT INTO Metadata VALUES('vault-generation',$id)",("$id",id.ToString("N")));
-            identify.ExecuteNonQuery();
-            VaultInbox.MarkArchive(target,tx,position);
+            checkAccess();
+            mark?.Invoke(target,tx);
             tx.Commit();
-            using var wal=Database.Command(target,null,"PRAGMA journal_mode=WAL");
-            if(wal.ExecuteScalar() is not "wal") throw new InvalidDataException();
+            var journal=mark==null ? "delete" : "wal";
+            using var wal=Database.Command(target,null,$"PRAGMA journal_mode={journal}");
+            if(wal.ExecuteScalar() as string != journal) throw new InvalidDataException();
             BackupService.ValidateSchemaAsync(target,2,default).GetAwaiter().GetResult();
             using var integrity=Database.Command(target,null,"PRAGMA integrity_check");
             if(integrity.ExecuteScalar() is not "ok") throw new InvalidDataException();
+            using var references=Database.Command(target,null,"PRAGMA foreign_key_check");
+            if(references.ExecuteScalar()!=null) throw new InvalidDataException("Invalid history references.");
         }
         finally { db.Revoke(); }
     }

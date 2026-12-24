@@ -83,7 +83,7 @@ public sealed record ViewingSummaryModel(int OpenCount, long PlayedMs, int Sourc
                 var info = zones[session.TimeZoneId ?? ""];
                 var openDate = LocalDate(session.StartedUtc, info.Zone);
                 var knots = BuildKnots(segment, observations.GetValueOrDefault(session.SessionId) ?? []);
-                foreach (var slice in WallSlices(segment, info.Zone))
+                foreach (var slice in PlaybackClock.WallSlices(segment, info.Zone))
                 {
                     var spans = ColorSlice(segment, session.SourcePath, representative.SourceId, info.Fallback,
                         heat, slice, knots);
@@ -137,34 +137,8 @@ public sealed record ViewingSummaryModel(int OpenCount, long PlayedMs, int Sourc
     }
 
     private readonly record struct Knot(long UtcTicks, long Media);
-    private readonly record struct WallSlice(long From, long To, DateOnly Date, TimeSpan Start, TimeSpan Offset);
     private static DateOnly LocalDate(DateTimeOffset utc, TimeZoneInfo zone) =>
         DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(utc, zone).DateTime);
-
-    // Keep each midnight and offset transition as a hard boundary. In a fall-back hour
-    // the preceding strip ends at the old wall clock and the new strip starts at the new clock.
-    private static IEnumerable<WallSlice> WallSlices(SegmentRecord segment, TimeZoneInfo zone)
-    {
-        for (var utc = segment.StartedUtc.ToUniversalTime(); utc < segment.EndedUtc;)
-        {
-            var local = TimeZoneInfo.ConvertTime(utc, zone);
-            var midnight = local.Date.AddDays(1);
-            long end = Math.Min(segment.EndedUtc.UtcTicks, new DateTimeOffset(midnight, local.Offset).UtcTicks);
-            if (zone.GetUtcOffset(new DateTimeOffset(end - 1, TimeSpan.Zero)) != local.Offset)
-            {
-                long lo = utc.UtcTicks, hi = end - 1;
-                while (lo + 1 < hi)
-                {
-                    long mid = lo + (hi - lo) / 2;
-                    if (zone.GetUtcOffset(new DateTimeOffset(mid, TimeSpan.Zero)) == local.Offset) lo = mid;
-                    else hi = mid;
-                }
-                end = hi;
-            }
-            yield return new(utc.UtcTicks, end, DateOnly.FromDateTime(local.DateTime), local.TimeOfDay, local.Offset);
-            utc = new(end, TimeSpan.Zero);
-        }
-    }
 
     private static List<Knot> BuildKnots(SegmentRecord segment, TimelineEventRecord[] observations)
     {

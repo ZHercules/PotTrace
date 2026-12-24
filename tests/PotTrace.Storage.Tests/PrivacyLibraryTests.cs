@@ -42,6 +42,151 @@ public sealed class PrivacyLibraryTests : IDisposable
     }
 
     [Fact]
+    public async Task ReviewedClockAndHeatSurviveBatchBoundariesAndReopening()
+    {
+        var host=await Create(260);
+        using(var owner=host.Unlock(Password))
+        {
+            var reviewed=owner.PreviewSync(new(SyncScope.AllExisting,VisibleFields.All));
+            Assert.Equal(261,reviewed.Changed);
+            var movie=Assert.Single(reviewed.After,x=>x.Count==260);
+            Assert.Equal(260,movie.Details?.Length);
+            Assert.All(movie.Details!,p=>Assert.Single(p.Clock!));
+            Assert.Empty(host.Guest());
+            owner.ApplyGrants(reviewed.Token);
+        }
+        host.Lock();
+        var reopened=PrivacyService.Open(Path.Combine(folder.FullName,"protected"));
+        using var unlocked=reopened.Unlock(Password);
+        var visible=Assert.Single(reopened.Guest(),x=>x.Count==260);
+        Assert.All(visible.Details!,p=>
+        {
+            Assert.Equal(15000,Assert.Single(p.Heat).EndMs);
+            Assert.Single(p.Clock!);
+        });
+        Assert.Equal(261,unlocked.SelectedCount());
+    }
+
+    [Fact]
+    public async Task ClockTimesRequireAnExplicitSyncAndAreRemovedWhenRestricted()
+    {
+        var host=await Create();
+        using var owner=host.Unlock(Password);
+        var all=VisibleFields.Summary | VisibleFields.Details;
+        var legacy=owner.PreviewSync(new(SyncScope.AllExisting,all));
+        owner.ApplyGrants(legacy.Token);
+        Assert.All(host.Guest(),m=>Assert.Null(Assert.Single(m.Details!).Clock));
+        var review=owner.PreviewSync(new(SyncScope.Selected,all | VisibleFields.Clock));
+        Assert.All(host.Guest(),m=>Assert.Null(Assert.Single(m.Details!).Clock));
+        Assert.All(review.After,m=>Assert.Single(Assert.Single(m.Details!).Clock!));
+        owner.ApplyGrants(review.Token);
+        var first=host.Guest().First();
+        var span=Assert.Single(Assert.Single(first.Details!).Clock!);
+        Assert.Equal(15000,span.EndMs-span.StartMs);
+        var safe=PublicHistory.Restrict(first,new Dictionary<string,VisibleFields>{{first.Name,all}});
+        Assert.Null(Assert.Single(safe.Details!).Clock);
+        Assert.DoesNotContain("Clock",System.Text.Json.JsonSerializer.Serialize(safe));
+        Assert.All(PublicHistory.Combine(first,safe).Details!,d=>Assert.Null(d.Clock));
+        Assert.All(PublicHistory.Combine(safe,first).Details!,d=>Assert.Null(d.Clock));
+        owner.Save(owner.Settings with {FieldLimit=all});
+        Assert.All(host.Guest(),m=>Assert.Null(Assert.Single(m.Details!).Clock));
+        Assert.Throws<ArgumentException>(()=>owner.PreviewSync(new(SyncScope.Selected,VisibleFields.Clock)));
+    }
+
+    [Fact]
+    public async Task LockAtRemovalCommitDiscardsTheStagedPlaintextAndKeepsProtection()
+    {
+        var host=await Create();
+        var root=Path.Combine(folder.FullName,"protected");
+        using var owner=host.Unlock(Password);
+        Assert.Throws<ObjectDisposedException>(()=>owner.UninstallPrivacy(Password,host.Lock));
+        Assert.True(PrivacyVault.Exists(root));
+        Assert.False(Directory.Exists(Path.Combine(root,".pottrace-uninstall")));
+        Assert.False(File.Exists(Path.Combine(root,"pottrace.db")));
+        using var after=PrivacyService.Open(root).Unlock(Password);
+        Assert.Equal(2,after.History().Count);
+    }
+
+    [Fact]
+    public async Task InterruptedRemovalRestoresTheProtectedStore()
+    {
+        var host=await Create();
+        var root=Path.Combine(folder.FullName,"protected");
+        using(var owner=host.Unlock(Password)) owner.PrepareRemoval(Password);
+        host.Lock();
+        string stage=Path.Combine(root,".pottrace-uninstall");
+        Directory.Move(Path.Combine(root,"vault"),Path.Combine(stage,"vault"));
+        File.Move(Path.Combine(stage,"history.new"),Path.Combine(root,"pottrace.db"));
+        PrivacyVault.RecoverRemoval(root);
+        Assert.False(Directory.Exists(stage));
+        Assert.False(File.Exists(Path.Combine(root,"pottrace.db")));
+        using var after=PrivacyService.Open(root).Unlock(Password);
+        Assert.Equal(2,after.History().Count);
+    }
+
+    [Fact]
+    public async Task RemovalPreservesTheOldRecoveryCode()
+    {
+        var root=Path.Combine(folder.FullName,"protected");
+        var legacy=await Database.CreateAsync(Path.Combine(root,"pottrace.db"));
+        var recovery=PrivacyVault.NewRecoveryCode();
+        var host=PrivacyService.Create(root,Password,recovery,legacy,[],false);
+        File.WriteAllText(Path.Combine(root,"privacy.enabled"),"PTC1");
+        File.WriteAllText(Path.Combine(root,"privacy.capture"),"sample");
+        using var owner=host.Unlock(Password);
+        Assert.Throws<System.Security.Cryptography.CryptographicException>(()=>owner.UninstallPrivacy("wrong"));
+        var file=owner.UninstallPrivacy(Password);
+        Assert.True(owner.Revoked);
+        Assert.False(PrivacyVault.Exists(root));
+        var normal=await Database.CreateAsync(Path.Combine(root,"pottrace.db"));
+        var second=PrivacyService.Create(root,Password,PrivacyVault.NewRecoveryCode(),normal,[],false);
+        using var after=second.Unlock(Password);
+        after.Restore(Password,file,recovery,true);
+        using var restored=second.Unlock(Password);
+        Assert.Empty(restored.History());
+    }
+
+    [Fact]
+    public async Task UninstallNeedsFreshPasswordAndRetainsVerifiedBackupAndLibrary()
+    {
+        var service=await Create(3);
+        var root=Path.Combine(folder.FullName,"protected");
+        var path=Path.Combine(root,"pottrace.db");
+        using var owner=service.Unlock(Password);
+        var source=owner.Sources().First();
+        owner.Rename(source.MovieKey,"Named");
+        owner.Edit(new(RecordAction.Favorite,MovieKey:source.MovieKey));
+        var ids=owner.History().Select(r=>r.Session.SessionId).Order().ToArray();
+        owner.Share(false,[new(ids[0],"Public only")]);
+        Assert.Throws<System.Security.Cryptography.CryptographicException>(()=>owner.UninstallPrivacy("wrong password"));
+        Assert.True(PrivacyVault.Exists(root));
+        Assert.False(File.Exists(path));
+        File.WriteAllText(path,"do not replace");
+        Assert.Throws<IOException>(()=>owner.UninstallPrivacy(Password));
+        Assert.Equal("do not replace",File.ReadAllText(path));
+        File.Delete(path);
+        var backup=owner.UninstallPrivacy(Password);
+        Assert.True(File.Exists(backup));
+        Assert.True(owner.Revoked);
+        Assert.False(PrivacyVault.Exists(root));
+        var db=await Database.CreateAsync(path);
+        var snap=await new HistoryRepository(db).GetSnapshotAsync(new(),default);
+        Assert.Equal(ids,snap.Sessions.Select(x=>x.SessionId).Order());
+        Assert.Equal(ids.Length,snap.Segments.Count);
+        Assert.Equal(ids.Length,snap.Timeline.Count);
+        Assert.Contains(snap.Sources,x=>x.DisplayName=="Named");
+        Assert.Contains(source.MovieKey,new RecordLibrary(db).Favorites());
+        using (var c=db.Open())
+        using (var cmd=Database.Command(c,null,"SELECT count(*) FROM sqlite_schema WHERE name='Authorization'"))
+            Assert.Equal(0L,cmd.ExecuteScalar());
+        var again=PrivacyService.Create(root,Password,PrivacyVault.NewRecoveryCode(),db,[]);
+        using var second=again.Unlock(Password);
+        second.Restore(Password,backup,Password,false);
+        using var restored=again.Unlock(Password);
+        Assert.Equal(ids,restored.History().Select(x=>x.Session.SessionId).Order());
+    }
+
+    [Fact]
     public async Task DeletingPrivateRecordsRequiresCurrentOrganizationAndGrantsAndKeepsSiblings()
     {
         var service=await Create(2);
@@ -84,6 +229,15 @@ public sealed class PrivacyLibraryTests : IDisposable
         Assert.Equal((key, "Combined", 2, 30000L), (summary.Key, summary.Name, summary.Count, summary.PlayedMs));
         Assert.Empty(owner.Movies(new(OpenedFrom: new(1971, 1, 1))));
         var older = Assert.Single(owner.MovieSessions(new(MovieKey: key, Offset: 1, Limit: 1)));
+        var all = owner.MovieSnapshot(new(MovieKey: key, Limit: 1));
+        Assert.Equal(2, all.Sessions.Count);
+        Assert.Equal(2, all.Sources.Count);
+        var one = owner.MovieSnapshot(new(MovieKey: key, SourceId: a.SourceId));
+        Assert.Equal(original, Assert.Single(one.Sessions));
+        Assert.Equal(original.SessionId, Assert.Single(one.Segments).SessionId);
+        Assert.Equal(original.SessionId, Assert.Single(one.Timeline).SessionId);
+        Assert.Empty(owner.MovieSnapshot(new(OpenedFrom: new(1971,1,1), MovieKey: key)).Sessions);
+        Assert.Throws<ArgumentNullException>(() => owner.MovieSnapshot(new()));
         Assert.Equal(original, older.Session);
         Assert.Equal("Guest label", older.Grant?.Alias);
         var selection = owner.SelectExport(new(Search: "OTHER", MovieKey: key));
@@ -112,6 +266,7 @@ public sealed class PrivacyLibraryTests : IDisposable
         Assert.Throws<ObjectDisposedException>(() => owner.Sources());
         Assert.Throws<ObjectDisposedException>(() => owner.Movies(new()));
         Assert.Throws<ObjectDisposedException>(() => owner.MovieSessions(new(MovieKey: key)));
+        Assert.Throws<ObjectDisposedException>(() => owner.MovieSnapshot(new(MovieKey: key)));
         Assert.Throws<ObjectDisposedException>(() => owner.SelectExport(new()));
     }
 

@@ -50,7 +50,7 @@ public sealed partial class PrivacyService
             if (NeedsRescue) return item.Sequence;
             if (item.Kind==PlaybackEventKind.InstanceExited && vault.Restrictions.ContainsKey(id))
                 vault.Restrict(id,null);
-            if (item.PrivacyLock) Lock();
+            if (item.PrivacyLock && !policy.Options.AutoLockDisabled) Lock();
             if (CaptureStopped || item.PrivacyLock && item.MediaEpoch == null)
             {
                 Close(id);
@@ -96,7 +96,7 @@ public sealed partial class PrivacyService
             }
             if (interrupted.GetValueOrDefault(id)!=epoch) interrupted.Remove(id);
             var decision = same ? null : policy.Decide(path,vault.MatchingKey);
-            if (decision?.Lock == true && !item.PrivacyLock) Lock();
+            if (decision?.Lock == true && !item.PrivacyLock && !policy.Options.AutoLockDisabled) Lock();
             if (decision?.Deny == true)
             {
                 Close(id);
@@ -243,7 +243,8 @@ public sealed partial class PrivacyService
         var after=policy.Options;
         // Compare compiled rules separately. Empty raw arrays may have
         // different identities after crossing the worker boundary.
-        bool samePublishingPolicy=before with { IdleMinutes=after.IdleMinutes,MouseEntry=after.MouseEntry,Shortcuts=after.Shortcuts,
+        bool samePublishingPolicy=before with { IdleMinutes=after.IdleMinutes,AutoLockDisabled=after.AutoLockDisabled,
+                MouseEntry=after.MouseEntry,Shortcuts=after.Shortcuts,
                 Directories=after.Directories,Rules=after.Rules } == after
             && previous.Paused==policy.Paused && previous.Folders.SequenceEqual(policy.Folders)
             && previous.Excluded.SequenceEqual(policy.Excluded) && previous.Rules.SequenceEqual(policy.Rules);

@@ -12,7 +12,8 @@ internal sealed partial class RecordWorkspace
     {
         var actions=new List<(GrantAction Key,string Title)>
         {
-            (GrantAction.MakePrivate,"设为仅本人"),(GrantAction.Add,"新增公开"),(GrantAction.Edit,"编辑展示字段")
+            (GrantAction.MakePrivate,"设为仅本人"),(GrantAction.Add,"新增公开"),(GrantAction.Edit,"编辑展示字段"),
+            (GrantAction.UseMovieTitle,"匿名记录改用片名")
         };
         if(ids.Length==1)
         {
@@ -23,6 +24,8 @@ internal sealed partial class RecordWorkspace
         var operation=Options("调整可见范围",0,actions.Select(x=>L.T(x.Title)).ToArray());
         var alias=Input("公开别名");
         alias.MaxLength=96;
+        var naming=Options("公开名称",0,"使用片名","公开别名","匿名");
+        naming.SelectionChanged+=(_,_)=>alias.Visibility=naming.SelectedIndex==1?Visibility.Visible:Visibility.Collapsed;
         var replace=Check("更改所选记录的公开别名",false,v=>alias.IsEnabled=v);
         var options=new ContentControl();
         VisibleFields fields=VisibleFields.Count & limit;
@@ -37,6 +40,7 @@ internal sealed partial class RecordWorkspace
                 GrantAction.Transfer=>"转为手动后，关闭原自动规则仍会保留这条授权。",
                 GrantAction.ReleaseLimit=>"重新按组内现有授权计算，可能增加访客看到的字段。",
                 GrantAction.Edit=>"仅修改已有授权。自动公开只能收窄字段，改别名或扩展字段会跳过。",
+                GrantAction.UseMovieTitle=>"仅将所选的手动匿名记录改为本人列表里的片名。保留原有展示字段，跳过自动公开、已有别名和未公开的记录。",
                 GrantAction.AuthorizeOne=>"仅公开选中的一次观看，包括曾明确设为仅本人的记录。",
                 _=>"仅增加未授权的观看。明确私密和受限记录将跳过。"
             });
@@ -44,9 +48,11 @@ internal sealed partial class RecordWorkspace
             if(action is not (GrantAction.Add or GrantAction.Edit or GrantAction.AuthorizeOne))return;
             // Controls belong to only one panel at a time.
             if(alias.Parent is Panel old)old.Children.Clear();
+            alias.Visibility=action==GrantAction.Edit || naming.SelectedIndex==1?Visibility.Visible:Visibility.Collapsed;
             alias.IsEnabled=action!=GrantAction.Edit || replace.IsChecked==true;
-            options.Content=Stack(action==GrantAction.Edit?replace:Note("公开别名"),alias,
-                Note("留空则匿名。相同别名将合并展示，仅保留所有记录都允许的字段。"),
+            options.Content=Stack(action==GrantAction.Edit?replace:naming,alias,
+                action==GrantAction.Edit?null:Note("默认使用本人列表的片名。无法安全展示的片名保持匿名。"),
+                Note("别名留空则匿名。同名记录合并展示，仅保留共同允许的字段。"),
                 Fields(fields,x=>fields=x,limit));
         }
         operation.SelectionChanged+=(_,_)=>{if(!disposed)Refresh();};
@@ -54,8 +60,16 @@ internal sealed partial class RecordWorkspace
         void Preview()
         {
             var action=Action();
-            var request=new GrantRequest(ids,action,action==GrantAction.Edit && replace.IsChecked!=true?
-                null:alias.Text.Trim(),fields);
+            var name=action switch
+            {
+                GrantAction.Add or GrantAction.AuthorizeOne => naming.SelectedIndex switch
+                {
+                    0 => null, 1 => alias.Text.Trim(), _ => ""
+                },
+                GrantAction.Edit when replace.IsChecked==true => alias.Text.Trim(),
+                _ => null
+            };
+            var request=new GrantRequest(ids,action,name,fields);
             Work(_=>owner!.PreviewGrants(request),preview=>
             {
                 var cancelButton=Command("取消",CloseOverlay);
@@ -85,7 +99,7 @@ internal sealed partial class RecordWorkspace
         UIElement Groups(PrivacyMovie[] movies)
         {
             if(movies.Length==0)return Note("暂无可显示的记录");
-            var select=new ComboBox{ItemsSource=new ListCollectionView(movies),DisplayMemberPath="Name",MaxDropDownHeight=180};
+            var select=new ComboBox{ItemsSource=new ListCollectionView(GuestTitles(movies).ToArray()),DisplayMemberPath="Name",MaxDropDownHeight=180};
             var detail=new ContentControl();
             select.SelectionChanged+=(_,_)=>
             {

@@ -56,6 +56,49 @@ public partial class App
         ShowHistory();
     }
 
+    internal async Task UninstallPrivacyAsync(PrivacyAccess owner,string password)
+    {
+        if (Privacy == null || migrating || stopping || owner.Revoked) throw new InvalidOperationException();
+        migrating = true;
+        await settingsGate.WaitAsync();
+        await ingestionGate.WaitAsync();
+        try
+        {
+            var policy = capturePolicy ??= new(Path.Combine(dataDirectory,"capture-policy.json"));
+            var excluded = await Task.Run(() =>
+            {
+                var paths = owner.ExcludedDirectories;
+                // Keep capture paused across the database switch and any restart.
+                // The ordinary collector cannot enforce protected directory rules.
+                owner.UninstallPrivacy(password, () => policy.UpdateAsync(true,true,default).GetAwaiter().GetResult());
+                return paths;
+            });
+            Settings = Settings with { Enabled=true,RecordingPaused=true,ExcludedDirectories=excluded };
+            await SettingsStore.SaveAsync(Settings,default);
+            Database = await Database.CreateAsync(Path.Combine(dataDirectory,"pottrace.db"));
+            Writer = new(Database,new PotTrace.Core.SessionTracker(Settings.Mode));
+            Writer.SetNextCaptureMode(Settings.Mode);
+            await Writer.SetCaptureEnabledAsync(false,default);
+            Latest = null;
+            Privacy = null;
+            foreach (var protectedWindow in Windows.OfType<Views.PrivacyWindow>().ToArray())
+                protectedWindow.Close();
+            hotkey?.Register(Settings.HotKeyModifiers,Settings.HotKey,null);
+        }
+        catch
+        {
+            if (!PrivacyVault.Exists(dataDirectory)) Shutdown(1);
+            throw;
+        }
+        finally
+        {
+            ingestionGate.Release();
+            settingsGate.Release();
+            migrating = false;
+        }
+        ShowHistory();
+    }
+
     internal string RecordingSummary(PrivacyService service)
     {
         if (!Settings.Enabled) return L.T("统计已关闭");
@@ -86,7 +129,7 @@ public partial class App
             else Dispatcher.InvokeAsync(async () =>
             {
                 await settingsGate.WaitAsync();
-                try { Sync(); await SettingsStore.SaveAsync(Settings,default); }
+                try { if (Privacy == service) { Sync(); await SettingsStore.SaveAsync(Settings,default); } }
                 catch (Exception e) when (e is UnauthorizedAccessException or IOException) { Log(e); }
                 finally { settingsGate.Release(); }
             });

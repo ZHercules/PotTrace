@@ -11,6 +11,12 @@ public sealed class MainViewModel
     public IReadOnlyList<MovieSummary> Movies {get;private set;}=[];
     public async Task RefreshAsync(HistoryFilter filter,CancellationToken ct)
     {long request=Interlocked.Increment(ref generation);var result=await query(filter,ct);ct.ThrowIfCancellationRequested();if(request==generation)Movies=result;}
+    public static string PlaybackStatus(SessionRecord session) =>
+        L.T(session.EndedUtc.HasValue ? "已结束" : "进行中");
+
+    public static string HistoryAccess(PrivacyGrant? grant, bool automatic, bool hidden) =>
+        L.T(grant == null ? "仅本人" : hidden ? "已授权" : automatic ? "自动公开" : "访客可见");
+
     public static string QualityNotice(SessionRecord session)
     {
         if (session.Interruptions is >0 and var count)
@@ -29,7 +35,7 @@ public sealed class MainViewModel
         }
         return session.Interruptions switch
         {
-            null=>L.T("旧记录，未评估"),
+            null=>L.T("历史版本未采集中断信息"),
             0=>L.T("未检测到中断"),
             _=>L.T("检测到中断")
         };

@@ -1,14 +1,91 @@
+using Microsoft.Data.Sqlite;
 using PotTrace.Core;
 
 namespace PotTrace.Storage;
 
 public sealed record PrivacySessionDetails(SegmentRecord[] Segments, TimelineEventRecord[] Timeline);
+internal sealed record MovieRead(HistoryRead Action, HistoryFilter? Filter = null);
+
+public sealed partial class HistoryRepository
+{
+    // Pin one read snapshot for all four sets. Large movies must not exhaust
+    // the worker reply limit or keep the service gate between pages.
+    internal IEnumerable<HistorySnapshot> MoviePages(HistoryFilter filter)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(filter.MovieKey);
+        using var c = database.Open();
+        using var tx = c.BeginTransaction(deferred:true);
+        IEnumerable<T> Read<T>(string sql, Func<SqliteDataReader,T> decode)
+        {
+            using var cmd = Database.Command(c,tx,sql);
+            Filter(cmd,filter);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read()) yield return decode(reader);
+        }
+        IEnumerable<T[]> Pages<T>(string select, string order) => Read(
+            $"{select} {Membership} WHERE {Where(filter)} ORDER BY {order}",
+            r => System.Text.Json.JsonSerializer.Deserialize<T>(r.GetString(0))!).Chunk(256);
+        foreach (var page in Read(SourceQuery(filter),Source).Chunk(256)) yield return new(page,[],[],[]);
+        foreach (var page in Pages<SessionRecord>(Sessions,"s.StartedUtc DESC,s.Id")) yield return new([],page,[],[]);
+        foreach (var page in Pages<SegmentRecord>(Segments,"s.StartedUtc,g.StartMs,g.Id")) yield return new([],[],page,[]);
+        foreach (var page in Pages<TimelineEventRecord>(Timeline,"s.StartedUtc,e.Sequence")) yield return new([],[],[],page);
+        tx.Commit();
+    }
+}
 
 public sealed partial class PrivacyAccess
 {
     // Resolve every request against the current lease. A view never gets a
     // database, repository or library reference that it could retain on lock.
     private MovieLibrary Library => new(Owner.Database);
+
+    private IEnumerator<HistorySnapshot>? movieReader;
+    internal HistorySnapshot ReadMoviePage(MovieRead request) => service.Use(this, _ =>
+    {
+        if (request.Action == HistoryRead.Start)
+        {
+            if (movieReader != null || request.Filter == null) throw new InvalidOperationException();
+            movieReader = new HistoryRepository(Owner.Database).MoviePages(request.Filter).GetEnumerator();
+        }
+        if (request.Action != HistoryRead.Close && movieReader?.MoveNext() == true) return movieReader.Current;
+        movieReader?.Dispose();
+        movieReader = null;
+        return new HistorySnapshot([],[],[],[]);
+    },request.Action == HistoryRead.Start);
+
+    public HistorySnapshot MovieSnapshot(HistoryFilter filter, CancellationToken stop = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(filter.MovieKey);
+        HistorySnapshot Get(MovieRead request) => Worker != null
+            ? Remote<HistorySnapshot>(Operation.MovieSnapshot,request) : ReadMoviePage(request);
+        lock (historyGate)
+        {
+            stop.ThrowIfCancellationRequested();
+            var sources = new List<LibrarySource>();
+            var sessions = new List<SessionRecord>();
+            var segments = new List<SegmentRecord>();
+            var timeline = new List<TimelineEventRecord>();
+            try
+            {
+                for (var next = new MovieRead(HistoryRead.Start,filter); ; next = new(HistoryRead.Next))
+                {
+                    var page = Get(next);
+                    stop.ThrowIfCancellationRequested();
+                    if (page.Sources.Count + page.Sessions.Count + page.Segments.Count + page.Timeline.Count == 0)
+                        return new(sources,sessions,segments,timeline);
+                    sources.AddRange(page.Sources);
+                    sessions.AddRange(page.Sessions);
+                    segments.AddRange(page.Segments);
+                    timeline.AddRange(page.Timeline);
+                }
+            }
+            catch
+            {
+                if (!Revoked) Get(new(HistoryRead.Close));
+                throw;
+            }
+        }
+    }
 
     public PrivacyMovie[] Movies(HistoryFilter filter) => Worker != null ? Remote<OwnerMovieRows>(Operation.Movies, filter).Rows
         : service.Use(this, archive => archive.Movies(filter), true);

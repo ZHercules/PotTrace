@@ -15,15 +15,14 @@ public sealed partial class RecordBrowser
         var content = Stack(Heading("核对原因"), Text(row.Name, 17, strong: true),
             Text(s.SourcePath), Note(Local(s, s.StartedUtc).ToString("yyyy-MM-dd HH:mm:ss")),
             Row(Note("实际播放"), Text(TimeText(s.PlayedMs)), Note("停留"), Text(TimeText(s.StayMs))),
-            row.Parallel is { Length: > 0 } ? Note("并行播放") : null,
-            s.Interruptions == null ? Note("旧记录，未评估") : null);
+            row.Parallel is { Length: > 0 } ? Note("并行播放") : null);
         foreach (var reason in row.Reasons.Where(x => x != ReviewReason.Duplicate))
         {
             var explanation = reason switch
             {
                 ReviewReason.Short => L.F($"实际播放不足 {Filter.ShortSeconds} 秒"),
                 ReviewReason.Idle => L.T("停留期间没有实际播放"),
-                ReviewReason.Interrupted => ViewModels.MainViewModel.QualityNotice(s),
+                ReviewReason.Interrupted => L.T("在会话详情中查看中断次数和最近原因。"),
                 _ => ""
             };
             content.Children.Add(Row(Accent(ReasonName(reason)), Text(explanation),

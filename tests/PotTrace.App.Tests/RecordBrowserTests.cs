@@ -556,6 +556,38 @@ public sealed class RecordBrowserTests
         }
     }
 
+    [Theory]
+    [InlineData("zh-CN", "历史版本未采集中断信息")]
+    [InlineData("en-US", "The earlier version did not record interruption data.")]
+    public void StateIsIndependentOfAccessAndInterruptionDetails(string language,string historical)
+        => OnSta(language, () =>
+        {
+            var source=new Pages(count:4);
+            var legacy=source.Row(1);
+            var clean=source.Row(2);
+            var affected=source.Row(3);
+            source.Set(1,legacy with {Grant=new(legacy.Session.SessionId,"Shared")});
+            source.Set(2,clean with {Session=clean.Session with {Interruptions=0}});
+            source.Set(3,affected with {Grant=new(affected.Session.SessionId,"Automatic"), Automatic=true,
+                Session=affected.Session with { Interruptions=2, LastInterruption="Suspended" },
+                Reasons=[ReviewReason.Interrupted,ReviewReason.Short]});
+            using var browser=new RecordBrowser(source,true,false,new(Review:ReviewReason.All),()=>{},(_,_,_)=>{});
+            var grid=Find<DataGrid>(browser).Single();
+            Wait(()=>grid.Items.Count==4);
+            string Cell(int i,string property) => (string)grid.Items[i].GetType().GetProperty(property)!.GetValue(grid.Items[i])!;
+            Assert.Equal(UiLanguage.T("进行中"),Cell(0,"State"));
+            for(int i=1;i<=3;i++) Assert.Equal(UiLanguage.T("已结束"),Cell(i,"State"));
+            Assert.Equal(UiLanguage.T("访客可见"),Cell(1,"Access"));
+            Assert.Equal(UiLanguage.T("仅本人"),Cell(2,"Access"));
+            Assert.Equal(UiLanguage.T("自动公开"),Cell(3,"Access"));
+            Assert.Contains(UiLanguage.T("短时观看"),Cell(3,"Review"));
+            Assert.Equal(historical,ViewModels.MainViewModel.QualityNotice(source.Row(1).Session));
+            Assert.Equal(UiLanguage.T("未检测到中断"),ViewModels.MainViewModel.QualityNotice(source.Row(2).Session));
+            var notice=ViewModels.MainViewModel.QualityNotice(source.Row(3).Session);
+            Assert.Contains("2",notice);
+            Assert.Contains(UiLanguage.T("系统挂起"),notice);
+        });
+
     [Fact]
     public void RecyclingCellsSwitchesBothPlaybackAndCheckStateBySessionId()
         => OnSta("zh-CN", () =>
@@ -664,6 +696,8 @@ public sealed class RecordBrowserTests
                 SessionId = Guid.NewGuid(), IsValid = true, PlayedMs = 12000,
                 EndedUtc = i == 0 ? null : DateTimeOffset.UtcNow
             }, "one", "private", false, [], [], [], [])).ToArray();
+        internal RecordRow Row(int index) => rows[index];
+        internal void Set(int index,RecordRow value) => rows[index]=value;
         internal Guid Id(int position) => rows[position].Session.SessionId;
         public RecordPage Read(RecordFilter filter)
         {

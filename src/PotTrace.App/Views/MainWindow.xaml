@@ -40,7 +40,7 @@
    <ContentControl x:Name="FavoriteSlot" DockPanel.Dock="Right"/>
    <StackPanel><TextBlock x:Name="StatusText" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/><TextBlock x:Name="CurrentText" Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/></StackPanel>
   </DockPanel>
-  <Grid><Grid.ColumnDefinitions><ColumnDefinition x:Name="MovieColumn" Width="*"/><ColumnDefinition x:Name="DetailColumn" Width="0"/></Grid.ColumnDefinitions>
+  <Grid x:Name="HistoryPanes">
    <Border Style="{StaticResource Surface}">
     <DockPanel>
      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,9">
@@ -68,7 +68,7 @@
       <DataGrid.Columns><DataGridTextColumn ElementStyle="{StaticResource TableText}" Header="{loc:Tr '影片名称'}" Binding="{Binding FileName}" Width="*" MinWidth="120"/><DataGridTextColumn ElementStyle="{StaticResource TableText}" Header="{loc:Tr '次数'}" Binding="{Binding OpenCount}" Width="68"/><DataGridTextColumn ElementStyle="{StaticResource TableText}" Header="{loc:Tr '累计播放'}" Binding="{Binding Played}" Width="95"/><DataGridTextColumn ElementStyle="{StaticResource TableText}" Header="{loc:Tr '最近打开'}" Binding="{Binding Last}" Width="145"/></DataGrid.Columns></DataGrid><TextBlock x:Name="EmptyText" TextWrapping="Wrap" TextAlignment="Center" Margin="8" Text="{loc:Tr '暂无记录。影片停留超过 10 秒后计入。'}" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}" IsHitTestVisible="False"/></Grid>
     </DockPanel>
    </Border>
-   <Border Grid.Column="1" x:Name="DetailPanel" Style="{StaticResource Surface}" Margin="10,0,0,0" Visibility="Collapsed">
+   <Border x:Name="DetailPanel" Style="{StaticResource Surface}" Visibility="Collapsed">
     <DockPanel>
      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
       <TextBlock Text="{loc:Tr '文件来源'}" VerticalAlignment="Center" Margin="0,0,6,0"/>
@@ -84,7 +84,7 @@
     <TextBlock Grid.Row="2" x:Name="Notice" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" Margin="0,7"/>
     <DockPanel Grid.Row="3" Margin="0,8,0,0"><DockPanel DockPanel.Dock="Top" Margin="0,0,0,4"><TextBlock Text="{loc:Tr '现实时间轴'}" Style="{StaticResource SectionTitle}"/><StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><TextBlock Text="{loc:Tr '缩放'}" Foreground="{DynamicResource MutedBrush}" Margin="0,0,6,0"/><Slider x:Name="Zoom" Minimum="1" Maximum="8" Value="1" Width="92" ValueChanged="ZoomChanged"/></StackPanel></DockPanel><ScrollViewer x:Name="TimelineViewport" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" ScrollChanged="TimelineScrollChanged"><local:TimelineControl x:Name="Timeline" Height="74"/></ScrollViewer></DockPanel>
     <DockPanel Grid.Row="4" Margin="0,8,0,0"><TextBlock Text="{loc:Tr '片段热度'}" Style="{StaticResource SectionTitle}"/><TextBlock Text="{loc:Tr '覆盖次数 · 每秒采样'}" HorizontalAlignment="Right" Foreground="{DynamicResource MutedBrush}"/></DockPanel>
-    <local:HeatLineChart Grid.Row="5" x:Name="Heat" Height="108" AutomationProperties.Name="{loc:Tr '片段热度折线图'}" AutomationProperties.HelpText="{loc:Tr '悬停查看覆盖次数，也可聚焦后用左右方向键逐秒查看。'}"/>
+    <local:HeatLineChart Grid.Row="5" x:Name="Heat" Height="180" AutomationProperties.Name="{loc:Tr '片段热度折线图'}" AutomationProperties.HelpText="{loc:Tr '悬停查看覆盖次数，也可聚焦后用左右方向键逐秒查看。'}"/>
     <TabControl Grid.Row="6" Margin="0,6,0,0"><TabItem Header="{loc:Tr '播放片段'}"><DataGrid x:Name="Segments"><DataGrid.Columns><DataGridTextColumn ElementStyle="{StaticResource TableText}" Header="{loc:Tr '现实开始时间'}" Binding="{Binding WallStart}" Width="150"/><DataGridTextColumn ElementStyle="{StaticResource TableText}" Header="{loc:Tr '影片区间'}" Binding="{Binding MediaRange}" Width="*"/><DataGridTextColumn ElementStyle="{StaticResource TableText}" Header="{loc:Tr '实际播放'}" Binding="{Binding Played}" Width="85"/><DataGridTextColumn ElementStyle="{StaticResource TableText}" Header="{loc:Tr '结束原因'}" Binding="{Binding Reason}" Width="110"/></DataGrid.Columns></DataGrid></TabItem><TabItem Header="{loc:Tr '高频区间'}"><DataGrid x:Name="Hotspots" SelectionChanged="HotspotSelected"><DataGrid.Columns><DataGridTextColumn ElementStyle="{StaticResource TableText}" Header="{loc:Tr '影片区间'}" Binding="{Binding Range}" Width="*"/><DataGridTextColumn ElementStyle="{StaticResource TableText}" Header="{loc:Tr '覆盖次数'}" Binding="{Binding Count}" Width="90"/></DataGrid.Columns></DataGrid></TabItem></TabControl>
      </Grid>
     </ScrollViewer>

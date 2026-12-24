@@ -74,6 +74,10 @@ public sealed class WorkerTests
             Observe(0);
             owner.Save(owner.Settings with { IdleMinutes=15,MouseEntry=false });
             Assert.True(Assert.Single(owner.Current()).MayPublish);
+            owner.Save(owner.Settings with { IdleMinutes=PrivacySettings.NeverIdleLock,AutoLockDisabled=true });
+            Assert.True(owner.Settings.AutoLockDisabled);
+            Assert.Equal(PrivacySettings.NeverIdleLock,owner.Settings.IdleMinutes);
+            Assert.True(Assert.Single(owner.Current()).MayPublish);
             Observe(12500);
             using (var viewer=service.Unlock(password))
             {
@@ -88,6 +92,8 @@ public sealed class WorkerTests
             Observe(15000,true);
             Assert.Equal(1,Assert.Single(service.Guest()).Count);
             using var check=service.Unlock(password);
+            Assert.True(check.Settings.AutoLockDisabled);
+            Assert.Equal(PrivacySettings.NeverIdleLock,check.Settings.IdleMinutes);
             var item=Assert.Single(check.History());
             Assert.Equal(1,check.SelectedCount());
             var projected = Assert.Single(check.EditorSnapshot().Rows);
@@ -96,6 +102,10 @@ public sealed class WorkerTests
             Assert.Equal(item.Session.SourcePath, projected.Session.SourcePath);
             var summary=Assert.Single(check.Movies(new()));
             Assert.Equal(item,Assert.Single(check.MovieSessions(new(MovieKey:summary.Key))));
+            var snapshot=check.MovieSnapshot(new(MovieKey:summary.Key));
+            Assert.Equal(item.Session,Assert.Single(snapshot.Sessions));
+            Assert.NotEmpty(snapshot.Segments);
+            Assert.Null(Assert.Single(service.Guest()).Details);
             var id=item.Session.SessionId;
             Assert.Equal(id,Assert.Single(check.Read(new(Visibility:RecordVisibility.Automatic)).Rows).Session.SessionId);
             Assert.Equal(1,check.Edit(new(RecordAction.Favorite,MovieKey:summary.Key)).Changed);
@@ -202,6 +212,18 @@ public sealed class WorkerTests
             using var afterLock=service.Unlock(password);
             Assert.Equal(0,afterLock.SelectedCount());
             Assert.Empty(service.Guest());
+            Assert.Throws<InvalidOperationException>(()=>afterLock.UninstallPrivacy(password));
+            afterLock.Resume();
+            var review=afterLock.PreviewSync(new(SyncScope.AllExisting));
+            // A recovered batch is explicitly private until individually approved.
+            Assert.True(Assert.Single(afterLock.History()).ExplicitPrivate);
+            Assert.Empty(review.After);
+            Assert.Throws<CryptographicException>(()=>afterLock.UninstallPrivacy("wrong password"));
+            var saved=afterLock.UninstallPrivacy(password);
+            Assert.True(afterLock.Revoked && File.Exists(saved));
+            Assert.False(PrivacyVault.Exists(root));
+            var plain=await Database.CreateAsync(Path.Combine(root,"pottrace.db"));
+            Assert.Equal(last,Assert.Single((await new HistoryRepository(plain).GetSnapshotAsync(new(),default)).Sessions).SessionId);
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

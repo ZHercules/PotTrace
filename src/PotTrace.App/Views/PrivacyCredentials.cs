@@ -209,14 +209,15 @@ public sealed partial class PrivacyWindow
         LeaveShortcut();
         if (resetWizard?.PauseAfterCopy() != true)
         {
-            if (authenticating || editor) Lock();
+            if (authenticating || editor) AutoLock();
             return;
         }
 
-        // Revoke the owner session as usual. Only the pending reset survives until its deadline.
+        // Hide the form and apply the owner's lock policy. Resuming a pending
+        // reset still requires the new password before the copy deadline.
         var clear = clearAuth;
         clearAuth = null;
-        Lock();
+        AutoLock();
         editor = true;
         clearAuth = clear;
         Shield(this, true);

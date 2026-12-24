@@ -155,12 +155,14 @@ internal static class PublicationLedger
                 rules.Stopped || rules.Options.Hidden || (fields & rules.Options.FieldLimit)!=fields ||
                 !rules.Rules.Any(x=> (fields & x.Rule.Fields)==fields &&
                     (!rules.Options.Active || x.Rule.IncludePrivacy) &&
-                    (x.Rule.Alias.Length>0 ? x.Rule.Alias : "· "+movie.Key[..12])==movie.Name) ||
+                    (x.Rule.Alias.Length>0 ? x.Rule.Alias : PublicHistory.AnonymousName(movie.Key))==movie.Name) ||
                 (movie.Count!=null)!=fields.HasFlag(VisibleFields.Count) || movie.Count is not (null or 1) ||
                 (movie.PlayedMs!=null)!=fields.HasFlag(VisibleFields.Played) ||
                 (movie.Last!=null)!=fields.HasFlag(VisibleFields.Date) ||
                 (movie.Details!=null)!=fields.HasFlag(VisibleFields.Details) ||
-                movie.Details is {} d && (d.Length!=1 || d[0].Day!=movie.Last || d[0].PlayedMs!=movie.PlayedMs))
+                movie.Details is {} d && (d.Length!=1 || d[0].Day!=movie.Last || d[0].PlayedMs!=movie.PlayedMs ||
+                    (d[0].Clock!=null)!=fields.HasFlag(VisibleFields.Clock) ||
+                    d[0].Clock?.Any(s=>s.StartMs<0 || s.EndMs>86400000 || s.EndMs<=s.StartMs)==true))
                 throw new CryptographicException();
 
             var key=permit.Key;

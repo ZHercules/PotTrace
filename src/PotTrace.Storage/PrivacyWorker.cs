@@ -16,7 +16,7 @@ internal enum Operation : byte
     Backup, Restore, Pending, Confirm, Sources, Rename, Merge, Detach, Primary, Details, ReadExport,
     Publish, Quarantine, Revoke, ReviewRules, Movies, MovieSessions, SelectExport, Editor, SelectedCount,
     RecordPage, RecordSelect, RecordEdit, Favorites, ReviewDelete, DeleteReviewed, PreviewGrants, ApplyGrants,
-    PreviewFavorites, ReviewDirectories
+    PreviewFavorites, ReviewDirectories, MovieSnapshot, PreviewSync, SelectionStatus, PrepareRemoval
 }
 
 internal sealed record WorkerStart(string Directory, string? BindingDirectory);
@@ -306,6 +306,9 @@ internal sealed class PrivacyWorker : IDisposable
                 case Operation.ReviewDelete: return owner.ReadRemoval(Decode<RemovalRequest>(data));
                 case Operation.DeleteReviewed: return owner.DeleteReviewed(Decode<RecordRemoval>(data));
                 case Operation.PreviewGrants: return owner.PreviewGrants(Decode<GrantRequest>(data));
+                case Operation.PreviewSync: return owner.PreviewSync(Decode<VisibilitySync>(data));
+                case Operation.SelectionStatus: return owner.SelectionStatus();
+                case Operation.PrepareRemoval: return owner.PrepareRemoval(Decode<string>(data));
                 case Operation.ApplyGrants: owner.ApplyGrants(Decode<Guid>(data)); break;
                 case Operation.Settings: return owner.Settings;
                 case Operation.Exclusions: return owner.ExcludedDirectories;
@@ -318,6 +321,7 @@ internal sealed class PrivacyWorker : IDisposable
                 case Operation.Editor: return owner.ReadEditor(Decode<HistoryRead>(data));
                 case Operation.Movies: return new OwnerMovieRows(owner.Movies(Decode<HistoryFilter>(data)));
                 case Operation.MovieSessions: return owner.MovieSessions(Decode<HistoryFilter>(data));
+                case Operation.MovieSnapshot: return owner.ReadMoviePage(Decode<MovieRead>(data));
                 case Operation.SelectExport: return owner.SelectExport(Decode<HistoryFilter>(data));
                 case Operation.Preview:
                 case Operation.Share:

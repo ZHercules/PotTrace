@@ -14,6 +14,7 @@ internal readonly record struct EditorEntry(
     [property: JsonPropertyName("g"), JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] Authorization? State);
 
 internal sealed record EditorPage(LibrarySource[]? Sources = null, EditorEntry[]? Entries = null);
+public sealed record SelectionInfo(int Count, bool All);
 
 public sealed partial class PrivacyService
 {
@@ -40,6 +41,21 @@ public sealed partial class PrivacyService
 
 internal sealed partial class PrivacyArchive
 {
+    internal SelectionInfo SelectionStatus()
+    {
+        int count = SelectedCount();
+        if (count == 0) return new(0,false);
+        using var c = db.Open();
+        using var cmd = Database.Command(c,null,"""
+            SELECT EXISTS(SELECT 1 FROM Session s
+                WHERE s.Valid=1 AND NOT EXISTS(
+                    SELECT 1 FROM Authorization a WHERE a.Revision=$r AND a.Id=s.Id
+                    AND (json_type(a.Payload,'$.Grant')='object' OR json_extract(a.Payload,'$.ExplicitPrivate')=1))
+                AND json_extract(s.Payload,'$.EndedUtc') IS NOT NULL)
+            """,("$r",revision.ToString()));
+        return new(count,(long)cmd.ExecuteScalar()! == 0);
+    }
+
     internal int SelectedCount()
     {
         using var c = db.Open();
@@ -109,6 +125,9 @@ public sealed partial class PrivacyAccess
 
     public int SelectedCount() => Worker != null ? Remote<int>(Operation.SelectedCount, true)
         : service.Use(this, archive => archive.SelectedCount(), true);
+
+    public SelectionInfo SelectionStatus() => Worker != null ? Remote<SelectionInfo>(Operation.SelectionStatus)
+        : service.Use(this, archive => archive.SelectionStatus(), true);
 
     internal EditorPage ReadEditor(HistoryRead op)
     {
