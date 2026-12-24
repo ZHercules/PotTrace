@@ -587,6 +587,19 @@ int main() {
         // Measured on a face with 42 pixels between the eye centres.
         check(-r.at(48,52).dx*w > 1.2f && -r.at(48,52).dx*w < 1.5f, "eye adjustment range");
         check(-r.at(28,87).dx*w > 3.7f && r.at(102,87).dx*w > 3.7f, "jaw adjustment range");
+        {
+            auto edge=skin();
+            edge.skin.assign(w*h,.99f);
+            edge.skin[91*w+29]=0; // a one-cell interruption near the jaw
+            auto shaped=RegionBuilder{}.build({scene,1},edge,{face()});
+            check(!shaped.at(29,91).dx && shaped.at(29,82).dx<0,"jaw protection changed");
+            for (unsigned y=66;y<110;++y) for (unsigned x=10;x<120;++x) {
+                const auto& p=shaped.at(x,y);
+                for (auto& q:{shaped.at(x+1,y),shaped.at(x,y+1)})
+                    check(std::abs(p.dx-q.dx)*w<=.781f && std::abs(p.dy-q.dy)*h<=.781f,
+                          "jaw displacement spike across a protection edge");
+            }
+        }
         check(!r.at(65,90).kind, "mouth warped");
         for (auto t : r.pixels)
             check(std::abs(t.dx)<=.035f && std::abs(t.dy)<=.035f, "deformation exceeded limit");

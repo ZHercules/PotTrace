@@ -2,6 +2,7 @@
 // Motion guides contain only small patches of decoded luma. Never mix video
 // pixels, move a mask, or generate a deformation without current support.
 #include <windows.h>
+#include "ContourLimit.h"
 #include <emmintrin.h>
 #include <algorithm>
 #include <array>
@@ -170,6 +171,9 @@ struct State {
         next.assign(map.begin(),map.end());
         const int limitX=int(std::ceil(.78f*127/(.035f*w)));
         const int limitY=int(std::ceil(.78f*127/(.035f*h)));
+        const float step=currentSupport?contourStep:jawStep;
+        const int edgeX=int(std::ceil(step*127/(.035f*w)));
+        const int edgeY=int(std::ceil(step*127/(.035f*h)));
         unsigned changed=0;
         for(unsigned j=0,t=0;link && j<rows;++j)for(unsigned i=0;i<columns;++i,++t) {
             const auto& back=prepared->back;
@@ -209,6 +213,20 @@ struct State {
                     else value=raw>128?std::max(128,value):std::min(128,value);
                     if(pos)value=std::max(value,std::min(raw,read(at-stride)-limit));
                     if(pos+1<extent)value=std::min(value,std::max(raw,read(at+stride)+limit));
+                    // The packed map may already contain a gently tapered
+                    // body or jaw edge. Tile motion must not introduce a new spike
+                    // on either axis, even across a tile boundary.
+                    if ((currentSupport || (pixel&0xff00u)==0xff00u) && value!=raw) {
+                        const int gap=shift?edgeY:edgeX;
+                        auto respect=[&](unsigned n){
+                            const int other=read(n);
+                            value=std::clamp(value,std::min(raw,other-gap),std::max(raw,other+gap));
+                        };
+                        if(x)respect(at-1);
+                        if(x+1<w)respect(at+1);
+                        if(y)respect(at-w);
+                        if(y+1<h)respect(at+w);
+                    }
                     return unsigned(value)<<shift;
                 };
                 const auto packed=(pixel&0x00ffff00u)|bound(0,1,x,w,limitX,du)|bound(24,w,y,h,limitY,dv);

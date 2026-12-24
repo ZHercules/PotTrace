@@ -59,6 +59,26 @@ Describe 'PotTrace package version check' {
         $state.Version='0.3.4'
         {Assert-PotUpdate $manifest $state @('Core','Beauty')} | Should Throw
     }
+    It 'recognizes the registered 0.3.3 apphost before allowing a legacy update' {
+        $root="$TestDrive\legacy"
+        $app="$root\versions\old"
+        $state=@{Collector=$true;Version='0.3.3';Product='Studio';Edition='Full';Components=@('Core','Beauty')
+                 InstallRoot=$root;ActiveDirectory=$app;AppFiles=@("$app\PotTrace.exe")}
+        $manifest=@{CaptureBackend='DirectShow';Version='0.4.0';Product='Studio';Edition='Full';Variant='win10';Channel='dev'}
+        [void][IO.Directory]::CreateDirectory($app)
+        [IO.File]::WriteAllText("$app\PotTrace.exe",'unknown')
+        {Assert-PotUpdate $manifest $state $state.Components} | Should Throw
+        Mock Get-LegacyAppVariant { 'win10' }
+        Assert-PotUpdate $manifest $state $state.Components
+        $manifest.Variant='win11'
+        {Assert-PotUpdate $manifest $state $state.Components} | Should Throw
+        $manifest.Variant='win10'
+        $manifest.Channel='stable'
+        {Assert-PotUpdate $manifest $state $state.Components} | Should Throw
+        $manifest.Channel='dev'
+        $state.AppFiles=@()
+        {Assert-PotUpdate $manifest $state $state.Components} | Should Throw
+    }
     It 'keeps malformed registration data out of diagnostics' {
         $plan=Get-InstallVersionPlan '0.3.1' @{Version='C:\private\secret'}
         $plan.Action | Should Be 'Unknown'

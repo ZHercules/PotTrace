@@ -49,6 +49,15 @@ void tests() {
           "do not wait across a clock reset or without a pending anchor");
     auto p=fixture();
     auto still=frame(p),pan=frame(p,4,-2);
+    {
+        PoseInterval arm;
+        auto fit=p;
+        fit.joints[13]={{174,60},1};
+        arm.remember(w,h,still.data(),fit,100);
+        auto follow=arm.verifyFast(w,h,pan.data(),116);
+        check(follow && follow->joints[13].confidence>.6f && follow->joints[13].p.x==178 &&
+              follow->joints[13].p.y==58,"verified elbow missing from translated mesh");
+    }
     PoseRepeat repeat;
     repeat.remember(still,100);
     check(repeat.consume(still,108) && !repeat.consume(still,116),"bound anchor deferral to one check");
@@ -96,6 +105,14 @@ void tests() {
     for(int y=38;y<78;++y)std::fill_n(changedDigits.data()+3*(y*w+53),3*32,uint8_t(220));
     check(!interval.verifyFast(w,h,changedDigits.data(),116),"graphic must not hide a second subject");
     auto reset=[&]{interval.remember(w,h,still.data(),p,100);};
+    {
+        auto soft=p;
+        soft.mask[135*w+215]=.62f;
+        interval.remember(w,h,still.data(),soft,100);
+        auto edge=interval.verify(w,h,pan.data(),116);
+        check(edge && std::abs(edge->mask[133*w+219]-.62f)<.01f,
+              "verification promoted a soft silhouette to full coverage");
+    }
     reset();
     auto q=interval.verify(w,h,pan.data(),116);
     check(q && q->joints[25].p.x==212 && q->joints[25].p.y==133,"translation missed");
@@ -134,6 +151,15 @@ void tests() {
     reject(48,42,32,67,"second subject");
     reject(0,42,4,67,"entering subject");
     reject(0,0,w,h,"cut");
+    for (int mix:{45,50,55}) {
+        reset();
+        auto half=pan;
+        for (unsigned i=3;i<half.size();++i)
+            half[i]=uint8_t(((100-mix)*pan[i]+mix*pan[i-3])/100);
+        auto joint=interval.verifyFast(w,h,half.data(),108);
+        check(joint && std::abs(joint->joints[25].p.x-(212+mix*.01f))<.12f,
+              "ambiguous near-half-pixel translation");
+    }
     reset();
     auto quarter=pan;
     for (unsigned i=3;i<quarter.size();++i) quarter[i]=uint8_t((3*pan[i]+pan[i-3])/4);

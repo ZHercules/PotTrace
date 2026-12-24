@@ -55,14 +55,16 @@ class PoseInterval {
         Joint joint;
         std::array<Probe,36> probes;
     };
-    // Luma and opponent colour, with no RGB thumbnail or previous mask.
+    // Sparse verification samples. Keep the strength of foreground
+    // evidence in the original one-byte slot, without an RGB thumbnail.
     struct Evidence {
         int index;
         uint8_t light,left,right;
         int8_t red,blue;
-        bool interior;
+        uint8_t coverage;
     };
     std::vector<Patch> patches;
+    std::vector<Patch> arms;
     std::vector<Evidence> evidence;
     int width{},height{},firstRow{};
     EdgeGraphic graphic;
@@ -93,6 +95,7 @@ public:
         remaining=0;
         graphic={};
         erase(patches);
+        erase(arms);
         erase(evidence);
     }
     void remember(unsigned w,unsigned h,const unsigned char* rgb,const Pose& pose,uint64_t ms) {
@@ -100,15 +103,8 @@ public:
         if (!rgb || !ms || w<48 || h<48 || w>384 || h>384 || pose.mask.size()!=w*h) return;
         width=int(w); height=int(h);
         patches.reserve(std::size(ids));
-        for (int id:ids) {
-            const auto& j=pose.joints[id];
-            if (!(j.confidence>=.6f && j.confidence<=1)) {
-                if (id==11 || id==12 || id==23 || id==24) return;
-                continue;
-            }
-            constexpr int border=radius+6;
-            if (!(j.p.x>=border && j.p.x<width-border && j.p.y>=border && j.p.y<height-border)) return;
-            auto& patch=patches.emplace_back();
+        auto rememberPatch=[&](int id,const Joint& j,std::vector<Patch>& group) {
+            auto& patch=group.emplace_back();
             patch.id=id; patch.joint=j;
             int i=0;
             for (int y=-5;y<=5;y+=2) for (int x=-5;x<=5;x+=2) {
@@ -116,6 +112,23 @@ public:
                 const auto* c=rgb+3*k;
                 patch.probes[i++]={k,luma(c),luma(c-3),luma(c+3)};
             }
+        };
+        constexpr int border=radius+6;
+        for (int id:ids) {
+            const auto& j=pose.joints[id];
+            if (!(j.confidence>=.6f && j.confidence<=1)) {
+                if (id==11 || id==12 || id==23 || id==24) return;
+                continue;
+            }
+            if (!(j.p.x>=border && j.p.x<width-border && j.p.y>=border && j.p.y<height-border)) return;
+            rememberPatch(id,j,patches);
+        }
+        // Arms articulate independently. Do not let a hand determine
+        // torso translation or veto an otherwise verified waist.
+        for (int id:{13,14,15,16}) {
+            const auto& j=pose.joints[id];
+            if (j.confidence>=.6f && j.confidence<=1 && j.p.x>=border && j.p.x<width-border &&
+                j.p.y>=border && j.p.y<height-border) rememberPatch(id,j,arms);
         }
         // A complete skeleton and unrelated foreground are insufficient.
         // The source detection must connect its torso to this support.
@@ -145,7 +158,8 @@ public:
                 const auto* c=rgb+3*k;
                 evidence.push_back({k,luma(c),luma(x?c-3:c),luma(x+1<width?c+3:c),
                                     int8_t((c[0]-c[1])/2),int8_t((c[2]-c[1])/2),
-                                    pose.mask[k]>.50f});
+                                    uint8_t(pose.mask[k]>.50f && pose.mask[k]<=1.f ?
+                                            pose.mask[k]*255.f+.5f : 0.f)});
             }
         }
         if (support<128) return;
@@ -195,19 +209,7 @@ private:
         int delta=dy*width+dx;
         // Estimate a common horizontal subpixel correction. Sharp features
         // must agree on both magnitude and direction across the skeleton.
-        float fraction=0,improvement=0;
-        if (!fast) for (int side:{-1,1}) {
-            float energy=0,projection=0;
-            for (const auto& patch:patches) for (auto& p:patch.probes) {
-                int slope=(side>0?p.left:p.right)-p.light;
-                int diff=luma(rgb+3*(p.index+delta))-p.light;
-                energy+=float(slope*slope); projection+=float(slope*diff);
-            }
-            if (energy>0 && projection>0 && projection*projection>improvement*energy) {
-                fraction=side*projection/energy;
-                improvement=projection*projection/energy;
-            }
-        }
+        float fraction=0;
         if (fast) {
             float energy=0,projection=0;
             for (auto& patch:patches) for (auto& p:patch.probes) {
@@ -219,6 +221,26 @@ private:
             if (energy<n*6) return {};
             fraction=projection/energy;
         }
+        // The symmetric gradient can overestimate a half-pixel pan on
+        // sharp clothing. Check the actual one-sided interpolation fit
+        // before rejecting it. Keep the independent patch and scene vetoes.
+        if (!fast || std::abs(fraction)>.5f) {
+            float improvement=0,estimate=0,error=0;
+            for (int side:{-1,1}) {
+                float energy=0,projection=0;
+                for (const auto& patch:patches) for (auto& p:patch.probes) {
+                    int slope=(side>0?p.left:p.right)-p.light;
+                    int diff=luma(rgb+3*(p.index+delta))-p.light;
+                    if (side<0) error+=float(diff*diff);
+                    energy+=float(slope*slope); projection+=float(slope*diff);
+                }
+                if (energy>0 && projection>0 && projection*projection>improvement*energy) {
+                    estimate=side*projection/energy;
+                    improvement=projection*projection/energy;
+                }
+            }
+            if (!fast || (fraction*estimate>0 && improvement>.70f*error)) fraction=estimate;
+        }
         if (std::abs(fraction)>(fast?.72f:.48f)) return {};
         if (std::abs(fraction)<.04f) fraction=0;
         auto residual=[&](const auto& p,const unsigned char* c) {
@@ -226,7 +248,7 @@ private:
             return std::abs(luma(c)-p.light-int(std::abs(fraction)*slope));
         };
         Pose current;
-        for (const auto& patch:patches) {
+        auto aligned=[&](const Patch& patch) {
             // Require independent local evidence at each important joint.
             int here=0,other=INT_MAX;
             for (auto& p:patch.probes) {
@@ -237,10 +259,13 @@ private:
                 if ((std::abs(x)>(fast?1:0) || y) && std::abs(dx+x)<=radius && std::abs(dy+y)<=radius)
                     other=std::min(other,cost(patch,rgb,delta+y*width+x));
             }
-            if (here>36*(fast?17:13) || other<=here+18) return {};
+            if (here>36*(fast?17:13) || other<=here+18) return false;
             auto& j=current.joints[patch.id];
             j=patch.joint; j.p.x+=dx+fraction; j.p.y+=dy;
-        }
+            return true;
+        };
+        for (const auto& patch:patches) if (!aligned(patch)) return {};
+        for (const auto& patch:arms) aligned(patch);
         // Newly uncovered strips have no correspondence. Require that
         // the background continues smoothly to the edge.
         auto strip=[&](int start,int step,int span) {
@@ -265,7 +290,7 @@ private:
         for (const auto& p:evidence) {
             int x=p.index%width+dx,y=p.index/width+dy;
             if (x<0 || x>=width || y<0 || y>=height) continue;
-            if(fixed && !p.interior &&
+            if(fixed && !p.coverage &&
                (graphic.contains(x,y) || graphic.contains(x-dx,y-dy)))continue;
             int k=p.index+delta;
             const auto* c=rgb+3*k;
@@ -278,7 +303,7 @@ private:
                 // A second contour just outside the foreground can be too
                 // thin to dominate an entire block. Check for continuous
                 // new edges in previously uniform pixels.
-                if (!p.interior && std::abs(p.left-p.light)<12 && std::abs(p.right-p.light)<12 &&
+                if (!p.coverage && std::abs(p.left-p.light)<12 && std::abs(p.right-p.light)<12 &&
                     std::abs(luma(c)-p.light)>20) {
                     auto& column=columns[x];
                     column.count=column.end+1==y?column.count+1:1;
@@ -291,8 +316,10 @@ private:
                 }
             } else if (error>48 || (error>24 && ++errors>12)) return {};
             total+=error;
-            if (p.interior) {
-                float confidence=std::clamp(fast?(84-error)/40.f:(36-error)/16.f,0.f,1.f);
+            if (p.coverage) {
+                // Verification can only weaken support. A refresh and a
+                // verified copy of the same soft edge should agree.
+                float confidence=(p.coverage/255.f)*std::clamp(fast?(84-error)/40.f:(36-error)/16.f,0.f,1.f);
                 current.mask[k]+=confidence*(1-std::abs(fraction));
                 if (fraction) current.mask[k+(fraction>0?1:-1)]+=confidence*std::abs(fraction);
             }

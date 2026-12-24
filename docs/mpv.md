@@ -2,7 +2,7 @@
 
 [English](#english) · PotTrace v0.4.0 · mpv x64
 
-**从 v0.3.4 更新**　先备份历史，退出播放器与统计窗口，再使用相同规格的 Update 或完整安装包。较早版本请先更新到 v0.3.4。
+**从 v0.3.3 或 v0.3.4 更新**　先备份历史，退出播放器与统计窗口，再使用相同规格的 Update 或完整安装包。早于 v0.3.3 的版本请先更新到 v0.3.4。
 
 升级保留现有普通历史和设置，隐私保护由本人选择启用。v0.3.4 无法读取受保护的历史。
 
@@ -38,7 +38,7 @@ d3d11-output-csp=srgb
 
 ## 组件管理与版本维护
 
-v0.4.0 支持管理已有的 v0.3.4 受管副本。没有归属标记的副本请先备份，再安装到新目录。
+v0.4.0 支持管理已有的 v0.3.3 或 v0.3.4 受管副本。没有归属标记的副本请先备份，再安装到新目录。
 
 1. 双击 **Install.cmd** 或 **组件管理.cmd**，选择原版 `mpv.exe` 创建独立副本。选择已安装的副本可调整组件。Studio 包可仅安装统计，也可选基础美颜、精准面部、美体和人物同步。后两项各自依赖精准面部。仅选择基础美颜时无需 AI 模型。
 2. 手动选择 **检查更新** 才会联网。确认后下载并校验匹配的维护包，或从统计窗口导入离线包。已有受管副本可用 Update 保留原规格，v0.4.0 Standard 可用 Upgrade 增加 Studio。切换 Lite / Full 时请使用完整安装器。
@@ -79,7 +79,7 @@ Studio 仅在当前影片内保留用于人物同步的特征，只同步手动�
 
 ## English
 
-**Updating from v0.3.4**　Back up history and close the player and statistics window. Use Update or a full installer with the same edition and components. Earlier releases need to reach v0.3.4 first.
+**Updating from v0.3.3 or v0.3.4**　Back up history and close the player and statistics window. Use Update or a full installer with the same edition and components. Releases older than v0.3.3 need to reach v0.3.4 first.
 
 History protection is optional. Upgrading keeps ordinary history and settings. The public v0.3.4 build cannot read protected history.
 
@@ -110,7 +110,7 @@ Use statistics settings to change the shortcut for opening history. Under Studio
 
 ### Components and maintenance
 
-PotTrace v0.4.0 updates managed v0.3.4 copies. Back up unmarked installations and use a new folder.
+PotTrace v0.4.0 updates managed v0.3.3 and v0.3.4 copies. Back up unmarked installations and use a new folder.
 
 - Run **Install.cmd** or **Manage.cmd**. Select the original executable to create a portable copy, or select a managed copy to change components. Studio can install tracking alone, basic beauty without AI, or precision face with optional body and person matching.
 - **Check updates** runs on demand. Confirm before downloading the matching package, or import a verified offline ZIP from the history window. Use Update to keep your edition or Upgrade to add Studio at the same version.

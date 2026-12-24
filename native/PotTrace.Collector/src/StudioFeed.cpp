@@ -1,5 +1,6 @@
 #include "StudioFeed.h"
 #include "StudioBuffers.h"
+#include <chrono>
 
 namespace pottrace::studio {
 namespace {
@@ -93,15 +94,23 @@ class Feed final : public CTransInPlaceFilter {
     Delivery delivery;
     std::mutex state;
     ComPtr<IReferenceClock> clock;
+    PlaybackClock playbackClock;
+    const void* graph{};
     REFERENCE_TIME base{noClock};
     Layout format{};
     bool active{}, flushing{}, unitRate{true}, opening{};
 
-    REFERENCE_TIME streamTime() const {
+    REFERENCE_TIME streamTime() {
         REFERENCE_TIME now{};
         if (!clock || FAILED(clock->GetTime(&now)) || now<0) return noClock;
         if (base==noClock) return opening ? queue::awaitingRun : noClock;
         if (base<0 && now>INT64_MAX+base) return noClock;
+        using namespace std::chrono;
+        using Ticks = duration<int64_t, std::ratio<1,10000000>>;
+        const auto prior = playbackClock.speed();
+        playbackClock.observe(now, duration_cast<Ticks>(steady_clock::now().time_since_epoch()).count());
+        if (prior != 1. || playbackClock.speed() != 1.)
+            liveClock.update(graph, playbackClock.speed(), GetTickCount64());
         return now-base;
     }
 
@@ -131,7 +140,7 @@ class Feed final : public CTransInPlaceFilter {
         }
         Addon addon;
         const auto stream = streamTime();
-        if (!addon.submit || addon.submit(this, nullptr, format.width, 1, format.stride,
+        if (!playbackClock.allowed() || !addon.submit || addon.submit(this, nullptr, format.width, 1, format.stride,
                                          format.matrix, start, end - start, stream) <= 0) {
             close();
             return 0;
@@ -225,6 +234,8 @@ public:
         if (SUCCEEDED(hr)) {
             std::lock_guard guard(state);
             if (next != clock.Get()) {
+                liveClock.update(graph, 1., 0);
+                playbackClock = {};
                 base = noClock;
                 opening = false;
                 clock = next;
@@ -238,6 +249,8 @@ public:
         auto hr = CTransInPlaceFilter::Run(start);
         std::lock_guard guard(state);
         base = SUCCEEDED(hr) ? start : noClock;
+        graph = m_pGraph;
+        playbackClock.rebase();
         // The first samples can be offered in Pause, before Run publishes
         // the graph's origin. They were delivered directly to the renderer.
         // Supply only the time offset, never play those samples again.
@@ -266,6 +279,8 @@ public:
             unblock = busy && !flushing;
             flushing = true;
             base = noClock;
+            liveClock.update(graph, 1., 0);
+            graph = nullptr;
             opening = false;
             close();
         }
@@ -303,6 +318,7 @@ public:
             // The current presentation guard assumes unit-rate PTS.
             // Let the player own all scheduling for other rates.
             unitRate = rate == 1.0;
+            playbackClock.rebase();
             opening = unitRate && base==noClock;
         }
         auto hr = delivery.drain();

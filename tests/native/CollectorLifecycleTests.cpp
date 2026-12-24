@@ -30,13 +30,14 @@ int main(){try{
  check(!pottrace::videoRate(type),"invalid video duration accepted");
  pottrace::CollectorRuntime runtime;std::promise<void> release;
  auto first=std::make_shared<Work>();first->blocked=release.get_future().share();
+ first->control->graphIdentity=first.get();
  auto a=runtime.Attach(first);check(bool(a),"first attach failed");
  a->sourceFps=120;a->playbackRate=1.5;
  auto rate=runtime.StudioRate();
- check(rate.source==120&&rate.speed==1.5,"graph frame rate or speed unavailable");
+ check(rate.source==120&&rate.speed==1.5&&rate.graph==first.get(),"graph frame rate or speed unavailable");
  auto second=std::make_shared<Work>();auto b=runtime.Attach(second);check(bool(b),"second attach failed");
  b->sourceFps=24;
- check(!runtime.StudioRate().source,"ambiguous graph published its rate");
+ check(!runtime.StudioRate().source&&!runtime.StudioRate().graph,"ambiguous graph published its rate");
  check(admissions==2,"binding IDs must be allocated on admission, not construction");
  auto third=runtime.Attach(std::make_shared<Work>());check(!third,"ExhaustedSlotsDoNotSpawnWorkers");
  check(admissions==2&&nextBinding==3,"rejected attachment consumed a binding ID");

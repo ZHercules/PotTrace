@@ -16,12 +16,14 @@ internal sealed class FacePreview : IDisposable
     private int lastHitRevision, lastMissed;
     private const int Controls = 16456; // FaceChannel.h, up to (but excluding) rgb
     private const int StatusOffset = Controls + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32 + 160;
+    // One coverage bit per analysis vertex, after the existing status block.
+    private const int BodyGridBytes = 384 * 384 / 8 + 33 * 8 + 8;
 
     public bool Basic { get; }
 
     public static long Pack(Look look, int id, bool basic = false)
     {
-        if (look.Precise == basic || (basic && (look.Mesh || look.Edit != null || look.Shape != default ||
+        if (look.Precise == basic || (basic && (look.Mesh || look.BodyMesh || look.Edit != null || look.Shape != default ||
             look.Slim != 0 || look.Eyes != 0)) || id is <= 0 or >= (1 << 27) ||
             look.Smooth is < 0 or > 100 || look.Lift is < 0 or > 100 ||
             look.Tone is < -50 or > 50 || look.Slim is < 0 or > 100 || look.Eyes is < 0 or > 100 ||
@@ -29,10 +31,14 @@ internal sealed class FacePreview : IDisposable
             throw new ArgumentOutOfRangeException(nameof(look));
         long version = (long)id << 36;
         if (look.Original && look.Edit == null) return version;
-        return version | (look.Mesh || look.Edit?.Target > 0 || look.Edit?.Sync == true ? 1L << 35 : 0L) |
+        return version | (look.Mesh || look.BodyMesh || look.Edit?.Target > 0 || look.Edit?.Sync == true ? 1L << 35 : 0L) |
             (long)(uint)look.Smooth | ((long)look.Lift << 7) |
             ((long)(look.Tone + 50) << 14) | ((long)look.Slim << 21) | ((long)look.Eyes << 28);
     }
+
+    internal static int OverlayFlags(Look look) =>
+        (look.Mesh ? (look.Edit?.Interactive == true ? 3 : 1) : 0) |
+        (look.Edit?.Sync == true ? 4 : 0) | (look.BodyMesh && look.Edit?.Compare != true ? 16 : 0);
 
     public FacePreview(Process player, nint main, string models, bool basic = false)
     {
@@ -45,7 +51,7 @@ internal sealed class FacePreview : IDisposable
         {
             try
             {
-                memory = MemoryMappedFile.CreateNew(name, StatusOffset + RenderStatus.Size);
+                memory = MemoryMappedFile.CreateNew(name, StatusOffset + RenderStatus.Size + BodyGridBytes);
                 break;
             }
             catch (IOException ex) when ((ex.HResult & 0xffff) == 183)
@@ -157,8 +163,7 @@ internal sealed class FacePreview : IDisposable
         view.Write(128, -revision);
         Thread.MemoryBarrier();
         view.WriteArray(15768, look.Shape.Values, 0, 7);
-        int flags = Basic ? 8 : look.Mesh ? (edit?.Interactive == true ? 3 : 1) : 0;
-        if (edit?.Sync == true) flags |= 4;
+        int flags = Basic ? 8 : OverlayFlags(look);
         view.Write(132, flags);
         view.Write(136, edit?.Opacity ?? 0);
         view.Write(140, edit?.Tint ?? 0);
@@ -227,6 +232,7 @@ internal sealed class FacePreview : IDisposable
         1 or 2 when view.ReadInt32(15796) == 2 => L.T("美体 · 暂无可靠人体定位，已跳过身体处理"),
         1 or 2 when view.ReadInt32(15796) == 3 => L.T("美体 · 腿部交叉或定位不完整，已跳过受影响的调节"),
         2 when view.ReadInt32(15796) == 1 => L.T("美体 · 当前画面没有可调节的区域"),
+        1 when view.ReadInt32(15796) == 1 && (view.ReadInt32(132) & 16) != 0 => L.T("美体 · 人体网格已显示"),
         1 when view.ReadInt32(15796) == 1 => L.T("美体 · 已处理当前画面"),
         1 when view.ReadInt32(120) is > 0 and var count => L.F($"精准面部 · 网格已显示 · {count} 张人脸"),
         1 when Basic => L.T("基础美颜 · 已处理当前画面"),

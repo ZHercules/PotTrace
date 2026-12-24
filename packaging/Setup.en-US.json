@@ -57,7 +57,7 @@
   "升级 PotTrace　v{0} → v{1}": "Upgrade PotTrace v{0} → v{1}",
   "降级 PotTrace　v{0} → v{1}": "Downgrade PotTrace v{0} → v{1}",
   "不支持降级。请使用当前版本修复或更新到更高版本。": "Downgrades are not supported. Repair with the current version or install a newer version.",
-  "请先升级到 v0.3.4。": "Update to v0.3.4 first.",
+  "请先升级到 v0.3.3 或 v0.3.4。": "Update to v0.3.3 or v0.3.4 first.",
   "请使用与原安装匹配的安装包并保留原组件，更新后再调整。": "Use the matching package and keep the current components. Change them after updating.",
   "同版本 v{0}，可修复或调整组件。": "Version v{0} is installed. Repair or change components.",
   "需要 64 位 Windows 和 64 位 PowerShell。": "Requires 64-bit Windows and PowerShell.",

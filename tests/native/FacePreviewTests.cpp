@@ -35,6 +35,21 @@ int main() {
         if(!receipt.supportsWarp(body,LONG(ShapeStatus::Applied)) ||
            receipt.supportsWarp({},LONG(ShapeStatus::Applied)))return 84;
         const LONG64 neutral=50LL<<14;
+        // A very short Map timeout can starve analysis for the whole movie.
+        // Afford one longer read on repeat failures, not a wait on every frame.
+        ReadbackRecovery recovery;
+        if (recovery.budget(180,1)!=1810) return 86;
+        recovery.observe(Late);
+        recovery.observe(Late);
+        if (recovery.budget(180,1)<6500 || recovery.budget(180,2)!=1810) return 87;
+        recovery.observe(Rendered);
+        if (recovery.budget(180,2)!=1810) return 88;
+        recovery.observe(Late);
+        recovery.observe(Late);
+        recovery.observe(Rendered,true);
+        if (recovery.budget(180,2)<6500) return 89;
+        for (int i=0;i<12;++i) recovery.observe(Rendered);
+        if (recovery.budget(180,2)!=1810) return 90;
         if (bodyExtent(120,960,900)!=320 || bodyExtent(120,900,960)!=320 ||
             bodyExtent(120,1920,1080)!=edge || bodyExtent(60,960,900)!=edge) return 59;
         if (!bodyGeometryOnly(neutral,body) || bodyGeometryOnly(neutral|1,body) ||
@@ -59,6 +74,9 @@ int main() {
     if (delay.target(2,0.,958000)!=958000 || delay.target(2,120.,970000)>976000) return 55;
     if (delay.target(0,30.,980000)!=980000 || delay.target(2,NAN,990000)!=990000) return 56;
     if (delay.target(2,24.,1000000)>1025000 || delay.target(2,60.,1100000)>1112000) return 57;
+    // Keep the initial live hold below half a frame at 45 and 60 Hz.
+    if (delay.target(3,45.,1200000)>1211100 || delay.target(3,60.,1300000)>1308300 ||
+        delay.target(3,90.,1400000)>1403900 || delay.target(3,120.,1500000)>1502900) return 80;
     Cadence cadence;
     if (cadence.rate(1,120.,false,1000)!=120 || cadence.rate(1,120.,true,1500)) return 44;
     for (int i=0;i<12;++i) cadence.rate(1,0,false,2000+8333*i);

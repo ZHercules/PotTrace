@@ -8,7 +8,8 @@ import struct
 import time
 
 from studio_lifetime import Lifetime, session
-from studio_reserve import STATUS
+from studio_reserve import STATUS, current_reserve, uptime
+from pot_rate import live_verified, rate_hint, speed_steps
 from studio_motion import wait, check, psutil
 
 
@@ -32,6 +33,36 @@ def recovered(samples, fps):
 
 
 class Installed(Lifetime):
+    def check_speed(self, target):
+        from shortcut_player import send
+
+        def change(start, end):
+            for command in speed_steps(start, end):
+                self.owns(self.video)
+                send(self.video, 0x111, command)
+                time.sleep(.025)
+            time.sleep(1.5)
+
+        def snapshot():
+            return (time.monotonic()*1000, self.position(), self.word(48), self.word(52),
+                    struct.unpack_from("<i", self.feed, 5*4)[0],
+                    struct.unpack_from("<i", self.counter, 2*4)[0])
+
+        change(1, target)
+        try:
+            before = snapshot()
+            time.sleep(4)
+            elapsed, media, views, rendered, submitted, draws = (
+                end-start for end, start in zip(snapshot(), before))
+            print("live", json.dumps(dict(target=target, rate=round(media/elapsed, 3), views=views,
+                  rendered=rendered, submitted=submitted, draws=draws)), flush=True)
+            if not live_verified(target, media, elapsed, views, rendered, submitted, draws):
+                self.errors.append(f"Failed to verify live rendering at {target}x")
+        finally:
+            change(target, 1)
+        if not self.report(4):
+            self.errors.append("No verified reserve after restoring normal speed")
+
     def seek_report(self, target):
         from shortcut_player import send
         self.owns(self.video)
@@ -110,8 +141,9 @@ class Installed(Lifetime):
         drops = self.ipc("get_property", "frame-drop-count") if self.mpv else 0
         audio = self.mpv and any(t["type"] == "audio" for t in self.ipc("get_property", "track-list"))
         while time.monotonic()-begin < seconds:
-            cmd, tick, mode, duration, ready, horizon = struct.unpack_from("<2q4i", self.mem, STATUS)
-            if tick and cmd == self.number(32) and mode == 2 and tick not in samples:
+            snapshot = current_reserve(self.mem, STATUS, self.number(32), uptime())
+            if snapshot and snapshot[1] == 2 and snapshot[0] not in samples:
+                tick, _, duration, ready, horizon = snapshot
                 values.append((duration, ready, horizon))
                 samples.add(tick)
             if audio and time.monotonic() > next_av:
@@ -125,6 +157,8 @@ class Installed(Lifetime):
             time.sleep(.004)
         result = [a-b for a,b in zip((self.word(48), self.word(52), self.word(56)), counters)]
         elapsed = time.monotonic()-begin
+        media_ms = self.position()-start
+        hint = None if self.mpv else rate_hint(media_ms, elapsed*1000, result[0], self.fps)
         added = [a-b for a,b in zip(struct.unpack_from("<17i", self.counter),draws)]
         cpu, private = usage()
         peak = max(peak, private or 0)
@@ -132,6 +166,11 @@ class Installed(Lifetime):
         p10 = sorted(v[1] for v in values)[len(values)//10] if values else 0
         if self.no_conflicts and conflicts:
             self.errors.append(f"{conflicts} conflicting draws")
+        if hint is not None:
+            message = f"PotPlayer advanced at approximately {hint:.2f}x, verify 1x playback for the reserve test"
+            print(message, flush=True)
+            if self.min_ready or self.strict:
+                self.errors.append(message)
         if p10 < self.min_ready:
             self.errors.append(f"P10 reserve {p10} below {self.min_ready} frames")
         print("resources", json.dumps(dict(
@@ -140,7 +179,8 @@ class Installed(Lifetime):
             peakPrivateMiB=round(peak/1048576,1) if peak else None,
             conflicts=conflicts, unmatched=added[4 if self.mpv else 5], p10Ready=p10)), flush=True)
         print("installed", json.dumps(dict(counts=result, samples=len(samples), mode=self.number(15800),
-            rate=round(result[0]/elapsed,2), elapsedMs=round(elapsed*1000), mediaMs=self.position()-start,
+            rate=round(result[0]/elapsed,2), elapsedMs=round(elapsed*1000), mediaMs=media_ms,
+            mediaRate=round(media_ms/(elapsed*1000), 3),
             applied=added[2], matched=added[2]+added[6] if self.mpv else added[16],
             median=[statistics.median(col) for col in zip(*values)], maxReady=max((v[1] for v in values), default=0),
             draw=struct.unpack_from("<17i", self.counter),
@@ -162,6 +202,7 @@ class Installed(Lifetime):
         return bool(values and statistics.median(v[1] for v in values)>0 and added[2]>0)
 
     def run(self, seconds, seek, strict, min_ready=0, no_conflicts=False):
+        self.strict = strict
         self.min_ready, self.no_conflicts = min_ready, no_conflicts
         self.errors = []
         if not self.mpv:
@@ -209,6 +250,8 @@ class Installed(Lifetime):
                 print("modules", [m.path.split("\\")[-1] for m in self.player.memory_maps()
                                   if m.path.lower().endswith((".ax", ".addon64"))])
             verified = self.report(seconds)
+            if getattr(self, "verify_speed", None) and verified and not self.errors:
+                self.check_speed(self.verify_speed)
             if seek:
                 if self.mpv:
                     self.ipc("seek", 1, "absolute+exact")
@@ -244,6 +287,8 @@ if __name__ == "__main__":
     p.add_argument("--kind", choices=["face", "body"], default="body")
     p.add_argument("--movie")
     p.add_argument("--seek", action="store_true")
+    p.add_argument("--verify-speed", type=float, choices=[.5, .9, 1.1, 1.5, 2],
+                   help="check live PotPlayer output at this speed and pre-render recovery at 1x")
     p.add_argument("--seek-targets", type=int, nargs="+", help="PotPlayer seek positions in ms")
     p.add_argument("--verify-recovery", action="store_true",
                    help="require stable PotPlayer effects from 200 ms on a continuously visible subject")
@@ -253,12 +298,15 @@ if __name__ == "__main__":
     p.add_argument("--no-conflicts", action="store_true", help="fail on an ambiguous pre-render draw")
     p.add_argument("--min-ready", type=int, default=0, help="minimum P10 completed frames per interval")
     args = p.parse_args()
+    if args.verify_speed and (args.player != "pp" or not args.strict):
+        p.error("Speed verification requires an isolated PotPlayer --strict test")
     if (args.verify_recovery or args.verify_first) and (args.player != "pp" or not (args.seek or args.seek_targets)):
         p.error("Recovery needs a PotPlayer seek test")
     if args.seek_targets and (args.player!="pp" or min(args.seek_targets)<0 or max(args.seek_targets)>60000):
         p.error("Expected PotPlayer positions in 0..60000 ms")
     probe = session(Installed, args.player, args.movie or f"keys_{args.kind}{args.fps}.mp4", False, args.fps)
     probe.kind = args.kind
+    probe.verify_speed = args.verify_speed
     probe.verify_recovery = args.verify_recovery
     probe.verify_first = args.verify_first
     if args.seek_targets:

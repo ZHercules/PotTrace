@@ -456,6 +456,22 @@ public class PreviewTests
     }
 
     [Fact]
+    public void BodyMeshHasIndependentLiveOnlyControls()
+    {
+        var neutral = new Look(0, 0, 0, true);
+        var body = (neutral with { BodyMesh = true }).WithPrerender(true);
+        Assert.False(body.Original);
+        Assert.False(body.Prerender);
+        Assert.False(body.Mesh);
+        Assert.Equal((3L << 36) | (1L << 35) | (50L << 14), FacePreview.Pack(body, 3));
+        Assert.Equal(16, FacePreview.OverlayFlags(body));
+        Assert.Equal(17, FacePreview.OverlayFlags(body with { Mesh = true }));
+        Assert.True((body with { Shape = new(Waist: 50, SmallFace: 0, SmallHead: 0, ThinLeg: 0,
+            LegLength: 0, BodySmooth: 0, BodyWhite: 0), BodyMesh = false }).Prerender);
+        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(body with { Precise = false }, 1, basic: true));
+    }
+
+    [Fact]
     public void MeshIsOptInAndWorksWithoutRetouching()
     {
         var original = new Look(0, 0, 0, true);

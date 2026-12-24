@@ -1,4 +1,5 @@
 #include "FaceRegions.h"
+#include "ContourLimit.h"
 #include "Retouch.h"
 #include <algorithm>
 #include <array>
@@ -7,6 +8,29 @@
 
 namespace pottrace::beauty {
 namespace {
+// Bound the automatic jaw field before composing brush edits. The eye
+// channel has its own slider, so it cannot support a jaw displacement.
+void taperJaw(FaceRegions& m,const std::vector<unsigned char>& support,unsigned first,unsigned end) {
+    if (first>=end) return;
+    const auto w=m.width,h=m.height;
+    const float sx=jawStep/w,sy=jawStep/h;
+    auto limit=[&](RegionPixel& p,const RegionPixel& other) {
+        p.dx=limitOffset(p.dx,other.kind>0?other.dx:0.f,sx);
+        p.dy=limitOffset(p.dy,other.kind>0?other.dy:0.f,sy);
+    };
+    for (unsigned i=first;i<end;++i) {
+        auto& p=m.pixels[i];
+        if (!support[i] || p.kind<=0) continue;
+        if (i%w) limit(p,m.pixels[i-1]);
+        if (i>=w) limit(p,m.pixels[i-w]);
+    }
+    for (unsigned i=end;i-->first;) {
+        auto& p=m.pixels[i];
+        if (!support[i] || p.kind<=0) continue;
+        if (i%w+1<w) limit(p,m.pixels[i+1]);
+        if (i+w<w*h) limit(p,m.pixels[i+w]);
+    }
+}
 Point operator+(Point a, Point b) {return {a.x+b.x,a.y+b.y};}
 Point operator-(Point a, Point b) {return {a.x-b.x,a.y-b.y};}
 Point operator*(Point p, float k) {return {p.x*k,p.y*k};}
@@ -396,6 +420,7 @@ FaceRegions RegionBuilder::build(FrameKey key, const Segmentation& masks, std::v
         feather(skin,w,h);
         feather(support,w,h);
         const float border=std::max(std::clamp(span*.14f,1.5f,2.f),span*.09f);
+        unsigned firstJaw=w*h,endJaw=0;
         for (unsigned i=0;i<w*h;++i) {
             if (!support[i]) continue;
             auto& out=result.pixels[i];
@@ -431,9 +456,14 @@ FaceRegions RegionBuilder::build(FrameKey key, const Segmentation& masks, std::v
             float safe=std::clamp((support[i]-1.f)/(border+length(offset)),0.f,1.f);
             offset=offset*(confidence*safe*gain);
             out.kind=eye>0?-1.f:1.f;
+            if (out.kind>0) {
+                firstJaw=std::min(firstJaw,i);
+                endJaw=i+1;
+            }
             out.dx=std::clamp(offset.x/w,-.035f,.035f);
             out.dy=std::clamp(offset.y/h,-.035f,.035f);
         }
+        taperJaw(result,support,firstJaw,endJaw);
         result.tracks.push_back(f.track);
         if (f.landmarks.size()==meshPoints) {
             if (edits.count) refineRegions(result,f,support,edits);

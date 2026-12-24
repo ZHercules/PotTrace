@@ -10,16 +10,16 @@ internal readonly record struct ShapeLook(int SmallFace, int SmallHead, int Wais
 }
 
 internal readonly record struct Look(int Smooth, int Lift, int Tone, bool Precise = false, int Slim = 0, int Eyes = 0,
-    bool Mesh = false, Retouch? Edit = null, ShapeLook Shape = default)
+    bool Mesh = false, Retouch? Edit = null, ShapeLook Shape = default, bool BodyMesh = false)
 {
     private static readonly string Kernel = Load();
 
     private bool PrerenderRequested { get; init; }
     public bool Original => Edit?.Compare == true || (Smooth == 0 && Lift == 0 && Tone == 0 &&
-        Slim == 0 && Eyes == 0 && Shape == default && !Mesh && Edit == null);
+        Slim == 0 && Eyes == 0 && Shape == default && !Mesh && !BodyMesh && Edit == null);
 
     // Mesh overlays and manual edits belong to the currently displayed frame.
-    public bool Prerender => PrerenderRequested && Precise && !Original && !Mesh && Edit == null;
+    public bool Prerender => PrerenderRequested && Precise && !Original && !Mesh && !BodyMesh && Edit == null;
     public Look WithPrerender(bool enabled) => this with { PrerenderRequested = enabled && Precise };
 
     private static string Load()
@@ -30,7 +30,7 @@ internal readonly record struct Look(int Smooth, int Lift, int Tone, bool Precis
 
     public string Shader(string neutral)
     {
-        if (Precise || Slim != 0 || Eyes != 0 || Mesh || Edit != null || Shape != default)
+        if (Precise || Slim != 0 || Eyes != 0 || Mesh || BodyMesh || Edit != null || Shape != default)
             throw new InvalidOperationException(L.T("精准模式需要独立的面部分区通道"));
         if (Smooth is < 0 or > 100 || Lift is < 0 or > 100 || Tone is < -50 or > 50)
             throw new ArgumentOutOfRangeException(nameof(Look));
@@ -94,7 +94,8 @@ internal sealed class PreviewQueue
         // Retire outstanding future frames and manual edits as soon as their
         // values change. Basic sliders still use the normal coalescing interval.
         if (value is not {} next || next.Original || next.Prerender || command.Look.Prerender ||
-            next.Precise != command.Look.Precise || next.Edit != command.Look.Edit || next.Mesh != command.Look.Mesh)
+            next.Precise != command.Look.Precise || next.Edit != command.Look.Edit ||
+            next.Mesh != command.Look.Mesh || next.BodyMesh != command.Look.BodyMesh)
             command.Cancel();
     }
 

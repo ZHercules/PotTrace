@@ -71,7 +71,7 @@ if($UpdateOnly){
 $empty="$root\empty"
 [void][IO.Directory]::CreateDirectory($empty)
 $offline=& $update -PlayerDirectory $player -Preview -AssetDirectory $empty
-if($start.Version -eq '0.3.4'){
+if($start.Version -in '0.3.3','0.3.4'){
  Verify ($offline.DownloadBytes -gt 0 -and $offline.Missing -match '^pottrace-sqlite-') 'Missing new SQLite dependencies not reported'
  try{& $update -PlayerDirectory $player -AssetDirectory $empty -Apply;throw 'Missing resource accepted'}catch{if($_.Exception.Message -notmatch '\[Offline\]'){throw}}
  if($offline.Missing.Count -eq 1){

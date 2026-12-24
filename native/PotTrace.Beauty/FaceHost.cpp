@@ -28,6 +28,7 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
     // The two inference threads have already started at ordinary priority.
     SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_ABOVE_NORMAL);
     BodyMotion bodyMotion{},tentative{};
+    BodyContour contour;
     PoseInterval interval;
     ContinuousTracking continuous;
     warp::Guide guide;
@@ -48,7 +49,7 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
         pausedPose.reset();
     };
     unsigned lastWidth=0;
-    bool lastMesh=false,lastSync=false;
+    bool lastMesh=false,lastBodyMesh=false,lastSync=false;
     auto forget=[&] {
         if (lastSync) person.clear();
         c.letters={};
@@ -75,6 +76,7 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
                 continue;
             }
             person.settle(false);
+            contour.clear();
             guide.clear();
             geometry.clear();
             forget();
@@ -92,6 +94,8 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
             SecureZeroMemory(c.rgb,sizeof(c.rgb));
             SecureZeroMemory(c.regions,sizeof(c.regions));
             c.clearMeshes();
+            c.bodyGrid={};
+            lastBodyMesh=false;
             c.job={};
             c.jobShape={};
             InterlockedExchange(&c.state,Free);
@@ -101,8 +105,10 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
         if (signal!=WAIT_OBJECT_0) {
             if (!(c.control.flags&4)) forget();
             // A neutral look (including compare) bypasses the host entirely.
-            if (lastMesh && !(InterlockedCompareExchange64(&c.command,0,0)&meshFlag)) {
+            if ((lastMesh || lastBodyMesh) && !(InterlockedCompareExchange64(&c.command,0,0)&meshFlag)) {
                 c.clearMeshes();
+                c.bodyGrid={};
+                lastBodyMesh=false;
                 discardPaused();
                 last=Failed;
                 lastMesh=false;
@@ -153,7 +159,8 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
         const auto edits=c.job.edits;
         const auto shape=c.jobShape;
         if (!edits.valid() || !shape.valid()) break;
-        const bool needPose=shape.body() || shape.smallHead;
+        const bool showBodyMesh=(c.job.flags&bodyMeshFlag) && !c.job.compare;
+        const bool needPose=shape.body() || shape.smallHead || showBodyMesh;
         const bool sync=(c.job.flags&4) && showMesh;
         const bool fast=!paused && report.fps>=45 && canTrackBetweenDetections(showMesh,edits,shape);
         if (continuous.configure(fast,needPose,w,h,resetTracking)) {
@@ -169,6 +176,8 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
             previous.size()==3*w*h && std::equal(previous.begin(),previous.end(),c.rgb);
         auto look=c.ticket.look;
         const bool changedLook=lastLook!=look;
+        if (!accepted || changed || skipped || changedLook || lastShape!=shape || paused ||
+            showMesh || edits.count || c.job.compare || !shape.body()) contour.clear();
         const bool live=!decoded && !paused && !showMesh && !edits.count && !edits.target &&
             !c.job.compare && !c.job.flags;
         if(geometry.width && (!live || !accepted || changed || skipped || changedLook || lastShape!=shape)) {
@@ -183,12 +192,15 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
             paused?0.f:report.waistRisk,paused?0.f:report.legRisk,skipped};
         sample.opening=decoded && fast && accepted && !changed && !skipped &&
             report.view>1 && report.view<=report.fps/8+1;
-        sample.measuredOpening=decoded && fast && changed && report.view==1;
-        if (same && !changedLook && (!needPose || !posture || pausedPose) && lastMesh==showMesh && lastEdits==edits && lastShape==shape && lastSync==sync && c.person!=Confirming) {
+        sample.measuredOpening=measureFirstFit(decoded,fast,changed,report.view,report.fps);
+        if (same && !changedLook && (!needPose || !posture || pausedPose) && lastMesh==showMesh &&
+            lastBodyMesh==showBodyMesh && lastEdits==edits && lastShape==shape && lastSync==sync && c.person!=Confirming) {
             result=last;
             InterlockedIncrement(&c.reused);
         } else {
             if (c.meshCount) c.clearMeshes();
+            if (lastBodyMesh) c.bodyGrid={};
+            lastBodyMesh=showBodyMesh;
             if (!sync) forget();
             lastSync=sync;
             lastMesh=showMesh;
@@ -259,7 +271,7 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
             } else {
                 discardPaused();
                 key.frame=++analysis;
-                AnalysisInput image{key,w,h,{c.rgb,c.rgb+3*w*h},showMesh,sync?Edits{}:edits,paused,sync || shape.active() || decoded,sample};
+                AnalysisInput image{key,w,h,{c.rgb,c.rgb+3*w*h},showMesh,sync?Edits{}:edits,paused,sync || shape.active() || decoded || showBodyMesh,sample};
                 if (paused) {previous=image.rgb; lastWidth=w;}
                 // Body-only still needs the full multi-face veto. A
                 // neutral face needs no skin segmentation or warp map.
@@ -280,7 +292,7 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
                     else result=missingResult(model.failed());
                 }
                 if (paused && map) pausedFaces=std::move(map->pausedFaces);
-                if (!paused && (shape.active() || decoded) && map) anchors=map->pausedFaces;
+                if (!paused && (shape.active() || decoded || showBodyMesh) && map) anchors=map->pausedFaces;
                 if (sync && map) {
                     if (paused) map=compose(previous,pausedFaces,&*map);
                     else map=compose({c.rgb,c.rgb+3*w*h},map->pausedFaces,&*map);
@@ -319,7 +331,8 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
                         pixel.kind=0;
                     }
                     auto state=applyShape(*map,shape,anchors,
-                                          pausedPose?*pausedPose:currentPose,c.rgb,&tentative,sample);
+                                          pausedPose?*pausedPose:currentPose,c.rgb,&tentative,sample,
+                                          !paused && !showMesh && !edits.count && !c.job.compare ? &contour : nullptr);
                     if (poseMissing) tentative=bodyMotion;
                     if (verifyInterval && measured && state==ShapeStatus::Applied && anchors.size()<=1)
                         interval.remember(w,h,c.rgb,currentPose,sample.ms);
@@ -327,6 +340,14 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
                     c.poseStatus=(!body && state==ShapeStatus::NoPose)?-1:LONG(state);
                 }
                 result=Empty;
+                if (showBodyMesh) {
+                    const bool supported=anchors.size()<=1 && !poseMissing &&
+                        c.bodyGrid.capture(pausedPose?*pausedPose:currentPose,w,h);
+                    if (supported) {
+                        result=Ready;
+                        if (!c.poseStatus) c.poseStatus=LONG(ShapeStatus::Applied);
+                    } else c.poseStatus=body?LONG(ShapeStatus::NoPose):-1;
+                }
                 if (showMesh) {
                     for (const auto& mesh:map->meshes) {
                         if (mesh.size()!=meshPoints || c.meshCount>=LONG(maxFaces)) continue;
@@ -345,7 +366,8 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
                 if(live && result==Ready && map->tracks.size()<=1 && anchors.size()<=1 &&
                    (!shape.body() || c.poseStatus==LONG(ShapeStatus::Applied))) {
                     guide.capture(c.rgb,w,h,w*3,true);
-                    geometry.apply(guide,{},{c.regions,size_t(w)*h},w,h,DWORD(report.view),sample.ms);
+                    geometry.apply(guide,{},{c.regions,size_t(w)*h},w,h,DWORD(report.view),sample.ms,
+                                   false,{},c.poseStatus);
                 } else if(geometry.width) {
                     geometry.clear();
                     guide.clear();
@@ -359,6 +381,7 @@ void serve(Link& link,HANDLE player,HANDLE ui,SessionModels& models) {
             guide.clear();
         }
         last=result;
+        if (result!=Ready || c.poseStatus!=LONG(ShapeStatus::Applied)) contour.clear();
         SecureZeroMemory(c.rgb,3*w*h);
         c.done=id;
         InterlockedExchange(&c.state,result);

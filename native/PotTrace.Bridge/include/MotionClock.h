@@ -15,6 +15,7 @@ class PlaybackClock {
     std::atomic<uint64_t> graphSerial{1};
     std::atomic<double> speed{1};
     std::atomic<double> presentationFps{};
+    std::atomic<double> presentationRate{};
     SRWLOCK gate=SRWLOCK_INIT;
     Clock last{};
     LONG film{};
@@ -22,13 +23,16 @@ class PlaybackClock {
 public:
     void setFps(double nominal,double rate) noexcept {
         const double result=nominal*rate;
-        presentationFps.store(nominal>0 && rate>0 && std::isfinite(result)?result:0);
+        const bool valid=nominal>0 && rate>0 && std::isfinite(result);
+        presentationRate.store(valid && rate>=.2 && rate<=4 ? rate : 0);
+        presentationFps.store(valid?result:0);
     }
     double fps(const mpv::Surface* screen,LONG token) const noexcept {
         const auto value=presentationFps.load();
         return screen && screen->matches(token)?value:0;
     }
     void change(double rate=1) noexcept {
+        presentationRate.store(0);
         speed.store(rate);
         graphSerial.fetch_add(1);
         serial.fetch_add(1);
@@ -59,10 +63,16 @@ public:
                 // callbacks spaced ~1.1 s apart. A +1.5 s step can be normal.
                 // Bound cumulative lead too, so repeated jumps cannot hide
                 // behind the tolerance. DirectShow NewSegment always wins.
-                const double excess=double(delta)-double(dt)*rate;
+                // PotPlayer can scale IReferenceClock while NewSegment
+                // continues to report 1x. Use the measured multiplier only
+                // to predict callback progress. Small measurement variations
+                // are not new segments and never modify the media clock.
+                const auto observed=potCallback && rate==1 ? presentationRate.load() : 0.;
+                const auto expected=observed>0 ? observed : rate;
+                const double excess=double(delta)-double(dt)*expected;
                 const bool coarse=potCallback && !last.paused && screen->current>0 && dt>=900;
                 if(coarse && callbackLead+excess>0)lead=callbackLead+excess;
-                const bool jumped=coarse ? lead>550*rate : excess>250;
+                const bool jumped=coarse ? lead>550*expected : excess>250;
                 if(rate!=last.rate || delta<0 || jumped ||
                    (last.paused && screen->current<0 && delta!=0)){
                     lead=0;

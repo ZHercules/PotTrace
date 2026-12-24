@@ -21,8 +21,19 @@ Describe 'Maintenance plan' {
   $p.Product|Should Be Studio
   ($p.Components -join ',')|Should Be Core
  }
- It 'requires a supported source even if the index has a lower minimum' {
+ It 'accepts both released sources for 0.4.0 and respects a higher index minimum' {
   $state.Version='0.3.3'
+  {Get-MaintenanceTarget $index $state potplayer} | Should Throw
+  $index.Minimum='0.3.3'
+  $index.Version='0.4.0'
+  foreach($old in '0.3.3','0.3.4'){
+   $state.Version=$old
+   (Get-MaintenanceTarget $index $state potplayer).Version | Should Be '0.4.0'
+   (Get-InstallVersionPlan '0.4.0' $state).Status | Should Be Pass
+  }
+ }
+ It 'requires a supported source even if the index has a lower minimum' {
+  $state.Version='0.3.3-rc.1'
   $index.Minimum='0.3.2'
   {Get-MaintenanceTarget $index $state potplayer} | Should Throw
   {Assert-ForwardVersion '0.4.0' $state} | Should Throw

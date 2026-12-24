@@ -6,6 +6,11 @@
 namespace pottrace::beauty {
 // The host samples the monotonic clock once per thumbnail. Hints are
 // independently confirmed limits, never candidate coordinates.
+inline bool measureFirstFit(bool decoded,bool fast,bool changed,int view,int fps) {
+    // On a high-rate restart, the first analyzable picture can follow
+    // expired jobs. Run the same direct detector on this actual picture.
+    return decoded && fast && changed && view>0 && (view==1 || (fps>=100 && view<=fps/4));
+}
 struct MotionSample {
     uint64_t ms{};
     bool paused{},adjusted{};

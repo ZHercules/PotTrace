@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -15,6 +16,88 @@
 namespace pottrace::studio {
 inline constexpr CLSID feedClass = {0xd2b62792,0x14f3,0x408c,{0x82,0xd0,0xb4,0xf4,0x7d,0x40,0x03,0x46}};
 inline constexpr int64_t noClock = INT64_MIN;
+
+// The presentation deadline uses graph time as elapsed wall time. Some
+// players scale IReferenceClock without changing NewSegment's rate.
+// Both inputs are in 100 ns units. Never adjust either clock.
+class PlaybackClock {
+    int64_t reference_{}, wall_{};
+    bool anchored_{}, allowed_{true}, recovering_{};
+    struct Point { int64_t reference, wall; };
+    std::array<Point, 4> history_{};
+    size_t next_{}, used_{}, withinTick_{};
+    double speed_{1};
+public:
+    void rebase() noexcept { anchored_ = recovering_ = false; next_ = used_ = withinTick_ = 0; }
+    bool allowed() const noexcept { return allowed_; }
+    double speed() const noexcept { return speed_; }
+    bool observe(int64_t reference, int64_t wall) noexcept {
+        if (anchored_) {
+            const auto elapsed = wall - wall_;
+            // Decode bursts give noisy slopes. Allow one 10 ms audio
+            // clock tick, but still detect a 0.1x step at 150 ms.
+            if (elapsed >= 0 && elapsed < 1500000) return allowed_;
+            const double slope = elapsed > 0 ? double(reference - reference_) / elapsed : 0;
+            const bool withinTick = std::abs(double(reference-reference_)-elapsed)<=105000;
+            if (std::abs(slope-1.)>.05 && !withinTick)
+                allowed_ = false;
+            const bool stable = slope >= .97 && slope <= 1.03;
+            if (allowed_ || slope < 0 || slope > 5 || elapsed > 10000000) {
+                next_ = used_ = withinTick_ = 0;
+                speed_ = 1;
+                recovering_ = false;
+            } else {
+                // Leave pre-render immediately, but budget live work over
+                // four windows. The audio clock advances in uneven steps.
+                history_[next_] = {reference_, wall_};
+                next_ = (next_ + 1) % history_.size();
+                if (used_ < history_.size()) ++used_;
+                const auto first = history_[used_ == history_.size() ? next_ : 0];
+                const auto average = double(reference - first.reference) / (wall - first.wall);
+                // Two short windows can both look normal at 0.9x.
+                // Require agreement with the entire recent clock span.
+                // If every interval is within one audio tick, use the
+                // complete window to disambiguate alternating quantization.
+                withinTick_ = withinTick ? std::min(history_.size(),withinTick_+1) : 0;
+                const bool normal = (recovering_ && stable) || withinTick_==history_.size();
+                if (normal && used_==history_.size() && std::abs(average-1)<.02) {
+                    allowed_ = true;
+                    speed_ = 1;
+                    next_ = used_ = withinTick_ = 0;
+                } else if (std::abs(average - speed_) > .06)
+                    speed_ = average >= .2 && average <= 4 ? std::round(average*10)/10 : 1.;
+                recovering_ = !allowed_ && stable;
+            }
+        }
+        anchored_ = true;
+        reference_ = reference;
+        wall_ = wall;
+        return allowed_;
+    }
+};
+
+// Feed and Collector are separate filters in the same graph. Share only
+// the current clock multiplier, never a COM reference or a media position.
+class ClockHint {
+    std::mutex mutex_;
+    const void* graph_{};
+    uint64_t at_{};
+    double speed_{1};
+public:
+    void update(const void* graph, double speed, uint64_t now) {
+        if (!graph) return;
+        std::lock_guard lock(mutex_);
+        if (speed == 1 && graph != graph_) return;
+        graph_ = graph;
+        at_ = now;
+        speed_ = speed;
+    }
+    double read(const void* graph, uint64_t now) {
+        std::lock_guard lock(mutex_);
+        return graph && graph == graph_ && now - at_ < 500 ? speed_ : 1.;
+    }
+};
+inline ClockHint liveClock;
 
 struct Layout {
     unsigned width{}, height{}, stride{};

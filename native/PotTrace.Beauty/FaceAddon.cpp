@@ -71,7 +71,7 @@ void finishOriginal(api::command_queue*,api::swapchain* chain) noexcept try {
 // put lines into the analysis thumbnail or beauty sampling texture.
 bool drawMeshes(IDirect3DDevice9* d,const RECT& r,Channel& c,Settings s,unsigned tw,unsigned th) {
     const LONG count=c.meshCount;
-    if (count<=0 || count>LONG(maxFaces)) return false;
+    if (count<0 || count>LONG(maxFaces)) return false;
     if (FAILED(d->SetPixelShader(nullptr)) || FAILED(d->SetTexture(0,nullptr)) ||
         FAILED(d->SetTexture(1,nullptr)) || FAILED(d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE)) ||
         FAILED(d->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_SELECTARG1)) ||
@@ -87,8 +87,9 @@ bool drawMeshes(IDirect3DDevice9* d,const RECT& r,Channel& c,Settings s,unsigned
         FAILED(d->SetRenderState(D3DRS_COLORWRITEENABLE,7)) ||
         FAILED(d->SetScissorRect(&r)) || FAILED(d->SetRenderState(D3DRS_SCISSORTESTENABLE,TRUE))) return false;
     d->SetRenderState(D3DRS_ANTIALIASEDLINEENABLE,TRUE);
-    return overlayGeometry([&](const Vertex* points,unsigned n,bool lines) {
+    return overlayGeometry([&](const Vertex* points,unsigned n,bool lines,bool indexed=true) {
         if (!lines) return SUCCEEDED(d->DrawPrimitiveUP(D3DPT_TRIANGLELIST,n/3,points,sizeof(Vertex)));
+        if (!indexed) return SUCCEEDED(d->DrawPrimitiveUP(D3DPT_LINELIST,n/2,points,sizeof(Vertex)));
         return SUCCEEDED(d->DrawIndexedPrimitiveUP(D3DPT_LINELIST,0,n,UINT(std::size(faceEdges)/2),
             faceEdges,D3DFMT_INDEX16,points,sizeof(Vertex)));
     },r,c,s,tw,th);
@@ -171,7 +172,7 @@ struct __declspec(uuid("7A12733B-36F1-47F8-A066-5846FA64D2D7")) Surfaces {
         const float quad[][6]={{l,t,0,1,0,0},{a,t,0,1,1,0},{l,b,0,1,0,1},{a,b,0,1,1,1}};
         if (s!=Settings{0,0,0,true} &&
             FAILED(d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,quad,sizeof(quad[0])))) return false;
-        return !(c.job.flags&1) || drawMeshes(d,r,c,s,tw,th);
+        return !(c.job.flags&(1|bodyMeshFlag)) || drawMeshes(d,r,c,s,tw,th);
     }
 };
 // A regular millisecond timeout can round up to a full scheduler tick.
@@ -226,6 +227,9 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
     // correction and the distant-head detector keep their full grid.
     unsigned extent=c.ticket.fps>=80 && !c.jobShape.body() && !c.jobShape.smallHead &&
         !c.job.edits.count && !(cmd&meshFlag) ? 256 : edge;
+    const bool fastBody=c.ticket.fps>=100 && c.jobShape.body() && !(cmd&meshFlag) &&
+        !c.paused && canTrackBetweenDetections(false,c.job.edits,c.jobShape);
+    if (fastBody) extent=256;
     constexpr bool dx11=std::is_same_v<GPU,Preview11>;
     using Device=std::conditional_t<dx11,ID3D11Device,IDirect3DDevice9>;
     using Back=std::conditional_t<dx11,ID3D11Texture2D,IDirect3DSurface9>;
@@ -249,7 +253,7 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
             (!src && !GetClientRect(static_cast<HWND>(chain->get_hwnd()),&rect))) return Unsupported;
 #endif
         if constexpr(potPlayer) {
-            if (!(cmd&meshFlag) && !c.job.edits.target && !c.job.edits.count && !c.job.compare &&
+            if (!fastBody && !(cmd&meshFlag) && !c.job.edits.target && !c.job.edits.count && !c.job.compare &&
                 bodyGeometryOnly(cmd&(meshFlag-1),c.jobShape))
                 extent=bodyExtent(c.ticket.fps,rect.right-rect.left,rect.bottom-rect.top);
         }
@@ -268,11 +272,12 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
         return gpu.draw(device,back,rect,c,settings)?Rendered:DeviceError;
     }
     if constexpr(dx11) {
+        c.ticket.segment=LONG64(segment);
         auto status=gpu.shrink(device,back,rect,c);
         if (status!=Rendered) return status;
     } else if (!gpu.shrink(device,back,rect,c)) return DeviceError;
     c.width=gpu.tw; c.height=gpu.th;
-    c.meshRequested=(cmd&meshFlag)!=0;
+    c.meshRequested=(cmd&meshFlag) && ((c.job.flags&5) || c.job.edits.target);
     LONG frame=c.frame==LONG_MAX?1:c.frame+1;
     c.ticket.view=c.views;
     c.ticket.segment=LONG64(segment);
@@ -288,8 +293,14 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
         presentAt+=std::chrono::microseconds(delay.target(segment,rate,startUs)-startUs);
         if (presentAt>begin && rate<45) c.ticket.fps=std::min(44L,LONG(std::ceil(rate)));
     }
-    const auto deadline=(c.ticket.fps?begin:Timer::now())+
+    auto deadline=(c.ticket.fps?begin:Timer::now())+
         std::chrono::microseconds(presentationBudget(c.ticket.fps,c.paused!=0));
+    if constexpr(dx11) {
+        // Bound an isolated overrun. A missed job can otherwise make the
+        // next several current-frame checks start over from a cold fit.
+        if (gpu.draining || (!c.paused && c.ticket.fps>=100))
+            deadline=std::max(deadline,Timer::now()+std::chrono::microseconds(5200));
+    }
     if (Timer::now()>=deadline) return Late;
     c.frame=frame;
     ResetEvent(link.reply.h);

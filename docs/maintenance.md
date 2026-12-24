@@ -1,6 +1,6 @@
 # PotTrace v0.4.0 更新与维护
 
-**v0.4.0 的最低更新来源为 v0.3.4。** 早期版本请先按[已发布的 v0.3.4 说明](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.4)更新。Windows 10 兼容版仅支持 PotPlayer Studio Full 对应构建。首次安装请用完整包。升级保留现有历史和设置，隐私保护由本人选择开启。
+**v0.3.3 和 v0.3.4 均可直接更新到 v0.4.0。** 早于 v0.3.3 的版本请先按[已发布的 v0.3.4 说明](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.4)更新。Windows 10 兼容版仅支持 PotPlayer Studio Full 对应构建。首次安装请用完整包。升级保留现有历史和设置，隐私保护由本人选择开启。
 
 ## 如何选包
 
@@ -14,6 +14,8 @@
 直达更新取决于目标索引的来源下限、安装登记和历史库兼容性。预发布后缀参与版本比较。无法确认的旧版程序、重复更新、降级和跨播放器操作会被拒绝。Full 缺失或变化的运行时由对应资源组补齐，不借用 Lite 程序。
 
 ## 选择目标与应用
+
+从 v0.3.3 更新时，可直接从[发布页](https://github.com/ZHercules/PotTrace/releases/tag/v0.4.0)下载匹配的 Update ZIP 和同名校验文件。核对摘要后解压，从第 2 步开始。PotPlayer 旧版登记缺少系统构建信息时，安装器会核对原程序文件的摘要。无法确认文件归属时保留原文件，升级成功后只启用新版。
 
 1. 在统计窗口打开「检查更新」。选择「在线检查」时访问项目的 GitHub Releases，确认下载后才获取维护包。选择「导入离线更新包」时，选择可信来源的 ZIP，确保同目录下有同名 `.zip.sha256` 文件。离线导入不查询网络。校验文件只用于核对内容完整性，来源需另外确认。
 2. 成功后打开一个独立目录。先退出目标播放器、托盘及面板。运行 `Update.cmd` 或 `Upgrade.cmd`，选取已安装的播放器。mpv 应选择含 `app` 和 `Data` 的便携副本。两个包都提供中英文卸载入口。
@@ -37,12 +39,12 @@ $player = 'D:\Players\Example'
 
 ## 生成与验收
 
-先构建并检查完整 ZIP 及其对应的 SHA-256 文件。将同版本、同播放器、同架构、同系统构建、同通道的最终安装包一次交给[构建脚本](../scripts/build-maintenance.py)。不同播放器分开调用，可以共用一个新输出目录。下面以常规 PotPlayer 包为例。Win10 兼容包单独生成维护包，最低来源版本指定为 `0.3.4`。
+先构建并检查完整 ZIP 及其对应的 SHA-256 文件。将同版本、同播放器、同架构、同系统构建、同通道的最终安装包一次交给[构建脚本](../scripts/build-maintenance.py)。不同播放器分开调用，可以共用一个新输出目录。下面以常规 PotPlayer 包为例。Win10 兼容包单独生成维护包，最低来源版本指定为 `0.3.3`。
 
 ```powershell
 $packages = (Get-ChildItem -Path 'artifacts\v0.4.0-win11-x64-potplayer-dev-*.zip' |
     Where-Object Name -Match '-(standard|studio)-(lite|full)\.zip$').FullName
-python scripts/build-maintenance.py --minimum 0.3.4 --output out\maintenance-example @packages
+python scripts/build-maintenance.py --minimum 0.3.3 --output out\maintenance-example @packages
 ```
 
 来源下限由每次发布的验证结果决定。相同规格的 Standard 与 Studio 同时存在时生成 Upgrade。生成 Studio Lite 维护包需要对应 Studio Full 中的离线资源。产物包含索引、维护包、依赖资源 ZIP 与各自的校验文件。索引最后写入。构建器检查来源和清单，同名文件按内容区分。相同的依赖归组复用，某个依赖不匹配时可能需要整个资源组。脚本不发布附件。

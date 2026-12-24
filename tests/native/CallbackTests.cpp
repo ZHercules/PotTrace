@@ -124,6 +124,26 @@ int main(){int failures=0;
   clock.sample(&screen,1,fourth,10812,6138,1);
   check(clock.segment(&screen,1)!=fourth,"precise clock inherited PotPlayer tolerance");
  });
+ test("A scaled reference clock is not a periodic PotPlayer seek",[]{
+  mpv::Surface screen{1,1,0,1};
+  motion::PlaybackClock clock;
+  clock.change(1.);
+  const auto start=clock.segment(&screen,1);
+  clock.setFps(60.,2.);
+  clock.sample(&screen,1,1000,1000);
+  for(int i=1;i<=6;++i){
+   clock.setFps(60.,i==2?1.9:2.);
+   clock.sample(&screen,1,1000+2200*i,1000+1100*i);
+   check(clock.segment(&screen,1)==start,"2x callback repeatedly reset the body tracker");
+  }
+  clock.sample(&screen,1,18900,8700);
+  check(clock.segment(&screen,1)!=start,"2x callback hid a real seek");
+  clock.change();
+  auto next=clock.segment(&screen,1);
+  clock.sample(&screen,1,1000,9000);
+  clock.sample(&screen,1,3200,10100);
+  check(clock.segment(&screen,1)!=next,"clock multiplier survived a segment change");
+ });
  test("Studio uses PotPlayer time and segment boundaries while history is paused",[]{
   privacy_fixture::Fixture f;f.protect(1,{{128,{}}});f.update(1,true);
   State s;s.graphMode=true;s.policyFile=f.policy;updateCapture(s);

@@ -11,6 +11,10 @@ void check(bool ok,const char* msg) {if (!ok) throw std::runtime_error(msg);}
 void synthetic() {
     {
         MotionStrength start,live,unsafe;
+        check(measureFirstFit(true,true,true,12,120) &&
+              !measureFirstFit(true,true,true,12,60) && !measureFirstFit(true,true,true,31,120) &&
+              !measureFirstFit(false,true,true,1,120) && !measureFirstFit(true,true,false,6,120),
+              "high rate reentry must refit the first available frame only");
         MotionSample first{1},next{10},third{18};
         next.opening=third.opening=true;
         check(!start.update(first,1) && !start.update(next,1),"single interval started a warp");
@@ -71,6 +75,43 @@ void synthetic() {
     applyShape(ambiguous,{100,100},{face,neighbor},pose,rgb.data());
     check(!ambiguous.at(107,32).dx && !ambiguous.at(90,20).dy,"overlapping face regions warped a head");
     auto waist=build({0,0,100});
+    {
+        BodyGrid grid{};
+        check(grid.capture(pose,w,h) && grid.covers(108,94,w,h),"body mesh missing");
+        check(grid.has(11) && grid.has(24) && grid.has(25) && !grid.has(13),"joint visibility");
+        int edges=0;
+        check(grid.anatomy(w,h,[&](Point a,Point b) {
+            ++edges; return grid.inside(a,b,w,h);
+        }) && edges>250,"joint-aligned triangles missing");
+        // Conservative triangle relaxation may spread a spike but never
+        // change total strength or pull a protected vertex into the field.
+        Point peak{3,-2},adjacent{1,-1},zero{};
+        grid.relax(peak,adjacent);
+        check(peak.x<3 && peak.y>-2 && std::abs(peak.x+adjacent.x-4)<.001f &&
+              std::abs(peak.y+adjacent.y+3)<.001f,"mesh smoothing lost strength");
+        grid.relax(peak,zero);
+        check(!zero.x && !zero.y,"protected mesh vertex moved");
+        check(!grid.covers(14,96,w,h),"body mesh escaped support");
+        pose.mask[94*w+108]=0;
+        check(grid.capture(pose,w,h) && !grid.inside({106.5f,94.5f},{110.5f,94.5f},w,h),
+              "mesh bridged a hole in the body");
+        unsigned outer=0,hole=0;
+        grid.trace(w,h,[&](Point a,Point b) {
+            check(std::hypot(a.x-b.x,a.y-b.y)<=1.01f,"disconnected silhouette");
+            if (a.x>106 && a.x<111 && a.y>92 && a.y<97) ++hole;
+            else ++outer;
+            return true;
+        });
+        check(outer==2*(67+211) && hole==4,"missing body outline or inner boundary");
+        pose.mask[94*w+108]=1;
+        check(grid.smoothEdge({57,91.5f},w,h).x==57,"straight edge moved");
+        pose.mask[94*w+57]=0;
+        check(grid.capture(pose,w,h),"silhouette notch");
+        auto tip=grid.smoothEdge({58,94.5f},w,h);
+        check(tip.x>57.5f && tip.x<57.9f && tip.y==94.5f,"mesh contour kept a one-row spike");
+        pose.mask[94*w+57]=1;
+        check(!grid.capture({},w,h) && !grid.covers(108,94,w,h) && !grid.has(11),"stale body mesh");
+    }
     check(waist.at(108,94).dx>0 && waist.at(72,94).dx<0 && !waist.at(78,32).dx,"waist");
     {
         // The same high-contrast edge can fluctuate slightly in the model
@@ -85,10 +126,105 @@ void synthetic() {
         float low=edge(.3999f), high=edge(.4001f);
         check(std::abs(high-low)<.01f*waist.pixels[k].dx,"body silhouette flickered at 40% coverage");
         check(edge(.1f)<waist.pixels[k].dx*.4f,"background edge protection lost");
+        auto uneven=build({0,0,100,100,100});
+        for (unsigned y=1;y<h;++y) for (unsigned x=1;x<w;++x) {
+            const auto& p=uneven.at(x,y);
+            for (auto q:{uneven.at(x-1,y),uneven.at(x,y-1)})
+                check(std::abs(p.dx-q.dx)*w<.5f && std::abs(p.dy-q.dy)*h<.5f,
+                      "isolated mask hole created a body contour spike");
+        }
         pose.mask[k]=1;
         rgb[(k-1)*3+1]=original;
     }
+    {
+        // A dark vest against a bright sky. Isolated missing samples on
+        // the outline must not carve a notch into a straight waist.
+        auto saved=pose.mask;
+        auto original=rgb;
+        for (unsigned y=75;y<123;++y) for (unsigned x=57;x<=123;++x) {
+            const auto i=y*w+x;
+            bool outside=x<68 || x>111;
+            pose.mask[i]=outside?0.f:1.f;
+            rgb[3*i+1]=outside?245:24;
+        }
+        auto straight=build({0,0,85});
+        for (int x:{68,111}) pose.mask[96*w+x]=.08f;
+        auto nick=build({0,0,85});
+        for (int x:{71,108}) {
+            auto dx=[&](int row){return nick.at(x,row).dx*w;};
+            check(std::abs(dx(96)-straight.at(x,96).dx*w)<.14f &&
+                  std::abs(2*dx(96)-dx(95)-dx(97))<.14f,"contrast notch at waist");
+            check(std::abs(dx(96))>2.55f,"lost waist strength at clothing edge");
+        }
+        check(!nick.at(48,96).dx && !nick.at(132,96).dx,"waist dragged distant scenery");
+        pose.mask=std::move(saved);
+        rgb=std::move(original);
+    }
     auto legs=build({0,0,0,100});
+    {
+        // Isolate the hip seam from the knee detectors. A waist adjustment
+        // must taper out at the pelvis, including when one hip is raised.
+        for(unsigned x:{72u,108u}) {
+            float prior=std::abs(waist.at(x,106).dx)*w;
+            for(unsigned y=107;y<=125;++y) {
+                auto p=waist.at(x,y);
+                float current=std::abs(p.dx)*w;
+                check(current<=prior+.02f && prior-current<=.40f,"waist kink entering pelvis");
+                if (y>=122) check(!p.dx && !p.dy,"waist spilled onto thigh");
+                prior=current;
+            }
+        }
+        pose.joints[23].p.y=114;
+        pose.joints[24].p.y=130;
+        auto tilted=build({0,0,100});
+        check(!tilted.at(74,115).dx && tilted.at(106,115).dx>0 &&
+              !tilted.at(106,131).dx,"waist ignored sloping hip line");
+        pose.joints[23].p.y=pose.joints[24].p.y=122;
+        auto combined=build({0,0,100,100,100});
+        auto below=build({0,0,0,100,100});
+        for (auto x:{70u,78u,101u,110u}) {
+            check(std::abs(combined.at(x,126).dx-below.at(x,126).dx)*w<.10f,
+                  "leg blend amplified waist below pelvis");
+        }
+    }
+    {
+        BodyContour history;
+        std::vector<Point> field(w*h,{1.f,-1.f});
+        history.stabilize(field,rgb.data(),w,h);
+        field.assign(w*h,{1.08f,-.94f});
+        auto noise=rgb;
+        for (auto& c:noise) c+=2;
+        history.stabilize(field,noise.data(),w,h);
+        check(field[0].x==1.f && field[0].y==-1.f,"still contour oscillated on mild noise");
+        field[0]={0,0};
+        field[1]={-1,1};
+        field.back()={1.08f,-.94f};
+        std::fill(noise.end()-w*3*5,noise.end(),uint8_t{});
+        history.stabilize(field,noise.data(),w,h);
+        check(!field[0].x && !field[0].y && field[1].x<0 && field[1].y>0,
+              "old contour overrode lost or reversed support");
+        check(field.back().x==1.08f,"moving edge retained a still contour");
+        field[0]={1.f,-1.f};
+        history.stabilize(field,noise.data(),w,h);
+        check(field[0].x>0 && field[0].x<.2f && field[0].y<0 && field[0].y>-.2f,
+              "a tiny static mask gap flashed back to full strength");
+        for (int i=0;i<12;++i) {
+            field[0]={1.f,-1.f};
+            history.stabilize(field,noise.data(),w,h);
+        }
+        check(field[0].x>.85f && field[0].y<-.85f,"persistent support never recovered");
+        history.clear();
+        field.assign(w*h,{2.f,-2.f});
+        history.stabilize(field,noise.data(),w,h);
+        field[0]={1.25f,-1.25f};
+        history.stabilize(field,noise.data(),w,h);
+        check(field[0].x>1.45f && field[0].x<1.55f && field[0].y==-field[0].x,
+              "unstable still edge or excessive retention");
+        history.clear();
+        field.assign(w*h,{1.1f,-.94f});
+        history.stabilize(field,noise.data(),w,h);
+        check(field[0].x==1.1f,"prior segment contaminated a new one");
+    }
     check(legs.at(69,167).dx<0 && legs.at(79,167).dx>0 && !legs.at(110,90).dx,"legs");
     auto tall=build({0,0,0,0,100});
     check(tall.at(106,179).dy<0 && !tall.at(90,52).dy,"long legs");

@@ -41,6 +41,12 @@ int main(){
     require(!deferRetry(2000,2500,awaitingRun));
     require(deferRetry(1010,2500,awaitingRun));
     require(!deferRetry(2500,2500,1000));
+    // A completed rate transition can deliver the next segment after
+    // Run, without an awaitingRun notice. Scope cooldown to its owner.
+    require(!deferRetry(2000,2500,1000,22,23));
+    require(deferRetry(2000,2500,1000,22,22));
+    require(deferRetry(1010,2500,1000,22,23));
+    require(deferRetry(2000,2500,1000,0,23));
     require(prior.rebuilding(1000,1080,1100));
     require(!prior.behind(1100,1103,120) && !prior.behind(1100,1118,120));
     require(!prior.behind(1100,1098,120) && prior.behind(1100,1089,120));
@@ -52,11 +58,23 @@ int main(){
     require(!prior.preview(false,1,1000,1020) && !prior.preview(true,1,1000,1040));
     require(!prior.preview(true,1,1000,999));
     require(!prior.behind(1100,1103,30));
+    // During high-rate re-entry the decoder can already have enough
+    // work queued to resume with a full inference period in hand.
+    require(prior.recoveryLead(1100,1097,1125,120,3,0,true)==1124);
+    require(prior.recoveryLead(1100,1097,1116,120,3,0,true)==1112);
+    require(!prior.recoveryLead(1100,1097,1105,120,3,0,true));
+    require(!prior.recoveryLead(1100,1097,1125,120,1,0,true));
+    require(!prior.recoveryLead(1100,1097,1125,60,3,2,true));
+    require(!prior.recoveryLead(1100,1108,1125,120,3,0,true));
     require(!prior.rebuilding(1000,1150,1160));
     require(!prior.rebuilding(1000,1000,1110));
     require(!prior.rebuilding(1000,1100,999));
     require(!prior.adjacent(2,-8,17));
     prior.confirm(1,-8);
+    require(!prior.recoveryLead(1100,1097,1125,120,3,0,false));
+    require(prior.recoveryLead(1100,1097,1125,120,3,2,false)==1124);
+    require(prior.recoveryLead(1100,1104,1125,120,3,2,false)==1124);
+    require(!prior.recoveryLead(1100,1104,1125,120,3,0,false));
     require(prior.refilling(1000,1450,1460,120,2,0));
     // After a miss a nonempty queue can consist entirely of old samples.
     // Never wait on an already-complete queue or on a sufficiently early lead.

@@ -63,6 +63,8 @@ public partial class PreviewWindow : Window
         MaxHeight = Math.Max(320, SystemParameters.WorkArea.Bottom - Top - 12);
         if (player.Installed) ProductCaption.Text = "PotTrace Studio   /   " + (player.IsMpv ? "mpv · D3D11" : player.D3D11 ? "D3D11" : "EVR");
         BodyGroup.IsEnabled = player.SupportsBody;
+        BodyMesh.Checked += (_, _) => Submit(true);
+        BodyMesh.Unchecked += (_, _) => Submit(true);
         Original.IsEnabled = false;
         Precise.IsEnabled = player.SupportsFace;
         if (player.SupportsFace)
@@ -93,7 +95,7 @@ public partial class PreviewWindow : Window
         {
             bool precise = Precise.IsChecked == true;
             Mesh.Visibility = Shape.Visibility = precise ? Visibility.Visible : Visibility.Collapsed;
-            if (!precise) { ClearEditing(); Mesh.IsChecked = false; }
+            if (!precise) { ClearEditing(); Mesh.IsChecked = false; BodyMesh.IsChecked = false; }
             SmoothLabel.Text = precise ? L.T("精准磨皮") : L.T("磨皮");
             prepare = !enabled;
             Submit(true);
@@ -148,7 +150,7 @@ public partial class PreviewWindow : Window
             Prerender.IsChecked != true ? L.T("当前帧 · 提前渲染已关闭") :
             !player.D3D11 ? L.T("当前帧 · 当前渲染器不支持提前渲染") :
             Precise.IsChecked != true ? L.T("当前帧 · 基础美颜无需提前渲染") :
-            Mesh.IsChecked == true || HasEdits || Syncing ? L.T("当前帧 · 网格和精修使用当前画面") :
+            Mesh.IsChecked == true || BodyMesh.IsChecked == true || HasEdits || Syncing ? L.T("当前帧 · 网格和精修使用当前画面") :
             !busy && !recovery.Active && queue.Command?.Look.Prerender == true && player.Status is {} status
                 ? status.Description() : L.T("当前帧 · 未检测到可用的提前画面");
     }
@@ -279,7 +281,8 @@ public partial class PreviewWindow : Window
             (int)ThinLeg.Value, (int)LegLength.Value, (int)BodySmooth.Value, (int)BodyWhite.Value) : default;
         queue.Set(!enabled ? null : (compare || keyCompare) ? new Look(0, 0, 0, precise, Edit: edit) :
             new Look((int)Smooth.Value, (int)Lift.Value, (int)Tone.Value, precise,
-                precise ? (int)Slim.Value : 0, precise ? (int)Eyes.Value : 0, precise && Mesh.IsChecked == true, edit, shape)
+                precise ? (int)Slim.Value : 0, precise ? (int)Eyes.Value : 0, precise && Mesh.IsChecked == true, edit, shape,
+                precise && player.SupportsBody && BodyMesh.IsChecked == true)
                 .WithPrerender(player.D3D11 && Prerender.IsChecked == true));
         ShowPrerenderStatus();
         if (immediate) { flush = true; Pump(); }

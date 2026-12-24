@@ -1,6 +1,7 @@
 """Self-contained release test. No private media, installer downloads or player required."""
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -63,21 +64,23 @@ class MaintenancePackages(unittest.TestCase):
                 self.sources.append(path)
 
     def test_invalid_minimum_or_missing_resource_source_cannot_ship(self):
-        self.assertNotEqual(self.build('0.3.3').returncode, 0)
+        self.assertNotEqual(self.build('0.3.2').returncode, 0)
+        self.assertNotEqual(self.build('0.3.3-rc.1').returncode, 0)
         self.assertNotEqual(self.build('0.8.0').returncode, 0)
         self.assertNotEqual(self.build('0.7.0-01').returncode, 0)
         self.sources = [p for p in self.sources if 'studio-full' not in p.name]
         self.assertNotEqual(self.build().returncode, 0)
 
-    def build(self, minimum='0.3.4'):
-        return subprocess.run([sys.executable, REPO / 'scripts/build-maintenance.py', '--minimum', minimum,
+    def build(self, minimum=None):
+        args = ['--minimum', minimum] if minimum else []
+        return subprocess.run([sys.executable, REPO / 'scripts/build-maintenance.py', *args,
                                '--output', self.out, *self.sources], capture_output=True, text=True)
 
     def test_single_target_package_keeps_distinct_runtime_metadata_and_skips_shared_core(self):
         result = self.build()
         self.assertEqual(result.returncode, 0, result.stderr)
         index = json.loads((self.out / (self.prefix + '-index.json')).read_bytes())
-        self.assertEqual(index['Minimum'], '0.3.4')
+        self.assertEqual(index['Minimum'], '0.3.3')
         self.assertEqual(len(index['Targets']), 4)
         for kind in ('Update', 'Upgrade'):
             name = f'{self.prefix}-{kind.lower()}'
@@ -85,6 +88,7 @@ class MaintenancePackages(unittest.TestCase):
             self.assertEqual(index[kind]['Sha256'], digest(package.read_bytes()))
             with ZipFile(package) as z:
                 meta = json.loads(z.read(name + '/maintenance.json'))
+                self.assertEqual(meta['Minimum'], index['Minimum'])
                 for target in meta['Targets']:
                     if target['Edition'] == 'Lite':
                         self.assertNotIn('runtime', {entry['Group'] for entry in target['Files']})
@@ -111,6 +115,34 @@ class MaintenancePackages(unittest.TestCase):
             stream.write(b'changed')
         self.assertNotEqual(self.build().returncode, 0)
         self.assertFalse(self.out.exists() and list(self.out.glob('*-index.json')))
+
+    def test_maintenance_launchers_isolate_powershell_and_propagate_failure(self):
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for kind, label in [('Update', '快速更新'), ('Upgrade', '同版本升级')]:
+            name = f'{self.prefix}-{kind.lower()}'
+            with ZipFile(self.out / (name + '.zip')) as bundle:
+                for entry in (kind, label, 'Uninstall', '卸载'):
+                    with self.subTest(entry=entry, kind=kind):
+                        launcher = bundle.read(f'{name}/{entry}.cmd')
+                        before, command, after = launcher.decode('ascii').partition('powershell.exe')
+                        self.assertTrue(command)
+                        self.assertIn('setlocal', before)
+                        self.assertIn('set "PSModulePath="', before)
+                        self.assertIn('exit /b', after)
+                        if sys.platform != 'win32':
+                            continue
+                        # Exercise the generated wrapper without opening a picker or modifying a player.
+                        (self.root / 'start.cmd').write_bytes(launcher)
+                        (self.root / 'MaintenanceEntry.ps1').write_text(
+                            'param([switch]$Interactive,[string]$Language,[switch]$Uninstall)\n'
+                            'if (!$Interactive -or $env:PSModulePath -like "*foreign-modules*") {exit 2}\n'
+                            'Get-Command Get-FileHash -ErrorAction Stop | Out-Null\n'
+                            'exit 19\n', encoding='ascii')
+                        run = subprocess.run(['cmd.exe', '/d', '/c', 'start.cmd'], cwd=self.root,
+                                             env=dict(os.environ, PSModulePath=str(self.root / 'foreign-modules')),
+                                             input=b'\r\n', capture_output=True, timeout=20)
+                        self.assertEqual(run.returncode, 19, run.stderr)
 
     def test_mpv_private_files_ship_in_studio_updates_and_upgrades(self):
         self.make_sources('mpv')

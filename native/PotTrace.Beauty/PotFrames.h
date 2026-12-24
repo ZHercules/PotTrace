@@ -183,8 +183,7 @@ struct Device {
             settings->slim=settings->eyes=100;
         }
         const auto look=LONG64(v.command)&(meshFlag-1);
-        const bool compact=fps>=100 && (bodyGeometryOnly(look,c.jobShape) ||
-            (!c.jobShape.body() && !c.jobShape.smallHead));
+        const bool compact=fps>=100 && canTrackBetweenDetections(false,c.job.edits,c.jobShape);
         if(!gpu.prepare(device.Get(),back.Get(),rect,compact?256:edge) ||
            gpu.shrink(device.Get(),back.Get(),rect,c,std::chrono::milliseconds(12))!=Rendered)
             return false;
@@ -244,6 +243,7 @@ struct Device {
 };
 inline std::atomic<uint64_t> nextTimeline{1};
 inline std::atomic<int64_t> retryAfter{};
+inline std::atomic<uint64_t> failedSegment{};
 // Keep only the adapter identity across a flush. Do not keep any old
 // device, frame or swap chain alive while waiting for another segment.
 inline std::atomic<uint64_t> lastAdapter{};
@@ -318,7 +318,10 @@ struct Session {
         prepared.notify_one();
     }
     void fail() {
-        if(!closed)retryAfter=tick()+retryDelay;
+        if(!closed){
+            failedSegment=version.segment;
+            retryAfter=tick()+retryDelay;
+        }
         stop();
     }
     bool begin(int64_t stream) {
@@ -421,9 +424,11 @@ struct Session {
                 // presentation. The graph still delivers every original.
                 const auto now=tick();
                 const bool catchingUp=waits<16 && pending.front()->serial>2 && phase.starting(created,lastInput,now);
-                if(!opening && pending.size()>1 && phase.behind(now,pending.front()->display.due,fps,catchingUp,misses)){
+                const auto lead=phase.recoveryLead(now,pending.front()->display.due,pending.back()->display.due,
+                                                   fps,pending.front()->serial,misses,catchingUp);
+                if(!opening && pending.size()>1 && (lead || phase.behind(now,pending.front()->display.due,fps,catchingUp,misses))){
                     const auto first=pending.front()->serial;
-                    while(pending.size()>1 && (catchingUp || phase.serial ?
+                    while(pending.size()>1 && (lead ? pending.front()->display.due<lead : catchingUp || phase.serial ?
                             phase.behind(now,pending.front()->display.due,fps,catchingUp,misses) :
                             pending.front()->display.due-now<12)){
                         pending.pop_front();
@@ -545,11 +550,11 @@ inline int feed(void* owner,const BYTE* data,unsigned w,unsigned h,unsigned stri
         return 0;
     }
     count(0);
-    if(!s && deferRetry(tick(),retryAfter,stream))return 0;
     Link link(channelName());
     const auto v=current(link.c);
     if(s && (s->closed || s->version!=v)){retire(s);s.reset();}
     if(!v.segment)return 0;
+    if(!s && deferRetry(tick(),retryAfter,stream,failedSegment,v.segment))return 0;
     if(!data && h==runNotice)return s && s->begin(stream)?int(s->target.load()):0;
     if(!data)return s?int(s->target.load()):1;
     if(stride<w || stride>16384 || (matrix!=1 && matrix!=6))return 0;
@@ -751,7 +756,14 @@ inline bool present(reshade::api::swapchain* chain,const reshade::api::rect* src
     adjacent.reset();
     if(!hit || ambiguous){
         count(ambiguous?15:5);
-        if(rebuilding())return true;
+        if(rebuilding()){
+            // Let the worker see the first late miss even while Present
+            // is yielding to startup. Keep the normal retry bound after
+            // startup and never treat an ambiguous match as a valid hit.
+            if(!hit && !s->ready.empty() && s->ready.back()->display.due<=now)
+                s->misses=std::max(s->misses,1u);
+            return true;
+        }
         if(++s->misses>=8)s->fail();
         return false;
     }

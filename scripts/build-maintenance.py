@@ -13,6 +13,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 from history_contract import require_history_reader
 
 SETUP = Path(__file__).resolve().parents[1] / 'packaging'
+MINIMUM_SOURCE = '0.3.3'
 VERSION = r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?'
 NAME = re.compile(rf'v({VERSION})-(win1[01])-x64-(mpv|potplayer)-(dev|stable)-(studio|standard)-(lite|full)\.zip')
 
@@ -129,7 +130,7 @@ def build(sources, directory, minimum):
         raise ValueError('Invalid release or minimum version')
     identity = match.groups()[:4]
     version, variant, player, channel = identity
-    if not version_key('0.3.4') <= version_key(minimum) <= version_key(version) or (channel == 'stable' and '-' in version):
+    if not version_key(MINIMUM_SOURCE) <= version_key(minimum) <= version_key(version) or (channel == 'stable' and '-' in version):
         raise ValueError('Unsupported minimum or release channel')
     stem = f'v{version}-{variant}-x64-{player}-{channel}'
     blobs, products, groups = {}, {}, {}
@@ -193,9 +194,11 @@ def build(sources, directory, minimum):
         files['maintenance.json'] = encode(dict(base, PackageKind=kind, Targets=targets, Assets=assets))
         for cmd, lang, action in [(kind, 'en-US', ''), (label, 'zh-CN', ''),
                                   ('Uninstall', 'en-US', ' -Uninstall'), ('卸载', 'zh-CN', ' -Uninstall')]:
-            files[cmd + '.cmd'] = ('@echo off\r\npowershell.exe -NoProfile -STA -ExecutionPolicy Bypass '
+            files[cmd + '.cmd'] = ('@echo off\r\nsetlocal\r\nset "PSModulePath="\r\n'
+                                  'powershell.exe -NoProfile -STA -ExecutionPolicy Bypass '
                                   '-File "%~dp0MaintenanceEntry.ps1" -Interactive -Language ' + lang + action +
-                                  '\r\nif errorlevel 1 pause\r\n').encode('ascii')
+                                  '\r\nset "result=%errorlevel%"\r\nif not "%result%"=="0" pause\r\n'
+                                  'exit /b %result%\r\n').encode('ascii')
         # The v0.3.4 importer validates the compressed and expanded sizes independently.
         if len(files) > 2048 or sum(map(len, files.values())) > 128 * 1024 * 1024:
             raise ValueError('Too much maintenance content. Move dependencies to a resource group.')
@@ -210,7 +213,7 @@ def build(sources, directory, minimum):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--minimum', default='0.3.4')
+    parser.add_argument('--minimum', default=MINIMUM_SOURCE)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('sources', nargs='+', type=Path)
     args = parser.parse_args()

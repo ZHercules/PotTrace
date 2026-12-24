@@ -9,10 +9,11 @@ namespace pottrace::beauty::potqueue {
 constexpr int64_t awaitingRun=INT64_MIN+1;
 constexpr unsigned runNotice=2;
 constexpr int64_t retryDelay=1500;
-inline bool deferRetry(int64_t now,int64_t until,int64_t stream) {
+inline bool deferRetry(int64_t now,int64_t until,int64_t stream,uint64_t failed=0,uint64_t current=0) {
     // A fresh DirectShow segment can start before the previous segment's
     // cooldown expires. Still prevent loops within its 180 ms opening.
-    return now<until && (stream!=awaitingRun || until-now>retryDelay-180);
+    const bool fresh=stream==awaitingRun || (current && failed && current!=failed);
+    return now<until && (!fresh || until-now>retryDelay-180);
 }
 // Keep decoded samples, renderer originals, final images, and the
 // handoff to the presentation thread within one bounded host budget.
@@ -128,6 +129,19 @@ struct Phase {
         return now+std::min<int64_t>(9,int64_t(std::ceil(1000/fps)));
     }
     static constexpr int64_t waitBudget(double fps) { return fps>60 ? 12 : 8; }
+    int64_t recoveryLead(int64_t now,int64_t due,int64_t newest,double fps,
+                         unsigned first,unsigned misses,bool startingJob) const {
+        // Once a late worker has lost the display, chasing each due PTS
+        // can restart the live tracker on every other frame. Catch up only
+        // when a later input with a full processing budget already exists.
+        if (fps<100 || first==1 || (!misses && (serial || !startingJob))) return 0;
+        // A 120 Hz frame can still be early by a few milliseconds and
+        // already be too late to analyze and transfer. Prefer one extra
+        // full budget when the decoder has supplied it, without waiting.
+        const auto budget=waitBudget(fps);
+        if (due>now+budget/2 || newest<now+budget) return 0;
+        return now+(newest>=now+2*budget?2:1)*budget;
+    }
     bool behind(int64_t now,int64_t due,double fps,bool startingJob=false,unsigned misses=0) const {
         if(fps>60 && serial && misses && !startingJob)return due<now;
         // Preserve the first decoded observation, even near its deadline.

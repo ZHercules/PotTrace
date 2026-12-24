@@ -3,10 +3,43 @@ import unittest
 from studio_motion import Image
 
 from studio_installed import Installed, opening_drawn, recovered
+from pot_rate import speed_steps, rate_hint
 from studio_scenes import contour_error, tagged, vacated
 
 
 class SeekTests(unittest.TestCase):
+    def test_live_speed_verification_requires_output_and_no_reserve_work(self):
+        from pot_rate import live_verified
+        self.assertTrue(live_verified(.9, 3600, 4000, 108, 108, 0, 0))
+        self.assertFalse(live_verified(.9, 4000, 4000, 120, 120, 0, 0))
+        self.assertFalse(live_verified(.9, 3600, 4000, 108, 0, 0, 0))
+        self.assertFalse(live_verified(.9, 3600, 4000, 108, 108, 1, 0))
+        self.assertFalse(live_verified(.9, 3600, 4000, 108, 108, 0, 1))
+
+    def test_rate_changes_never_toggle_last_speed(self):
+        self.assertEqual(speed_steps(1, 1), [])
+        self.assertEqual(speed_steps(1, .9), [10247])
+        self.assertEqual(speed_steps(.9, 1), [10248])
+        self.assertEqual(speed_steps(2, 1), [10247] * 10)
+        self.assertEqual(speed_steps(1, 1.5), [10248] * 5)
+
+    def test_rate_hint_requires_both_position_and_frame_evidence(self):
+        self.assertAlmostEqual(rate_hint(2697, 3000, 81, 30), .9, places=2)
+        self.assertAlmostEqual(rate_hint(4500, 3000, 135, 30), 1.5)
+        self.assertIsNone(rate_hint(3000, 3000, 81, 30))
+        self.assertIsNone(rate_hint(2697, 3000, 90, 30))
+        self.assertIsNone(rate_hint(270, 300, 8, 30))
+        self.assertIsNone(rate_hint(0, 3000, 0, 30))
+
+    def test_reserve_rejects_stale_status_after_rate_change(self):
+        from studio_reserve import current_reserve
+        import struct
+        memory = struct.pack("<qqiiii", 7, 900, 2, 266, 8, 66)
+        self.assertEqual(current_reserve(memory, 0, 7, 1049), (900, 2, 266, 8, 66))
+        self.assertIsNone(current_reserve(memory, 0, 7, 1050))
+        self.assertIsNone(current_reserve(memory, 0, 7, 899))
+        self.assertIsNone(current_reserve(memory, 0, 8, 901))
+
     def test_strict_conflict_check_includes_seek_transition(self):
         probe = object.__new__(Installed)
         probe.errors = []

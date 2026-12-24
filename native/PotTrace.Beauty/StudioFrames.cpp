@@ -327,7 +327,7 @@ struct Stream {
         ticket.fps=LONG(std::ceil(fps));
         // Only shrink the geometry detector's thumbnail. Full resolution
         // originals, output and detailed skin/head analysis are unchanged.
-        const bool simpleBody=bodyGeometryOnly(j.version.command&(meshFlag-1),c->jobShape);
+        const bool simpleBody=c->jobShape.body() && canTrackBetweenDetections(false,c->job.edits,c->jobShape);
         const bool compact=(fps>=100 && simpleBody) ||
             (fps>=80 && !c->jobShape.body() && !c->jobShape.smallHead);
         const unsigned extent=compact?256:edge;

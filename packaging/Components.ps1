@@ -82,8 +82,19 @@ function Assert-PotUpdate($Manifest,$State,[string[]]$Selection){
  $product=if($State.PackageProduct){$State.PackageProduct}else{$State.Product}
  $changed=$Manifest.Product -cne $product -or $Manifest.Edition -cne $State.Edition -or
           ($Selection -join ',') -cne ($State.Components -join ',')
- if($Manifest.CaptureBackend -cne 'DirectShow' -or $Manifest.Variant -cne $State.Variant -or
-    $Manifest.Channel -cne $State.Channel -or ($plan.Action -eq 'Upgrade' -and $changed)){
+ $variant=$State.Variant
+ $channel=$State.Channel
+ if($State.Version -ceq '0.3.3' -and !$variant -and !$channel){
+  # v0.3.3 shipped only on dev. Derive the variant from the registered
+  # application, never from the incoming package or the host OS.
+  $app=[string]$State.ActiveDirectory
+  if(!$State.InstallRoot -or [IO.Path]::GetDirectoryName($app) -ne "$($State.InstallRoot)\versions" -or
+     "$app\PotTrace.exe" -notin $State.AppFiles){throw '[Record] Unverified PotPlayer installation'}
+  $variant=Get-LegacyAppVariant $app
+  $channel='dev'
+ }
+ if($Manifest.CaptureBackend -cne 'DirectShow' -or $Manifest.Variant -cne $variant -or
+    $Manifest.Channel -cne $channel -or ($plan.Action -eq 'Upgrade' -and $changed)){
   throw (Get-SetupText '请使用与原安装匹配的安装包并保留原组件，更新后再调整。')
  }
 }

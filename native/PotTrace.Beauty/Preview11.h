@@ -24,6 +24,8 @@ struct __declspec(uuid("488A49C1-F60C-45E6-ABB2-913821A736DE")) Preview11 {
     ComPtr<ID3D11Buffer> constants,vertices,indices;
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11BlendState> blend;
+    ReadbackRecovery recovery;
+    bool draining{};
 
     static bool supports(const D3D11_TEXTURE2D_DESC& d,RECT r) {
         return (d.Format==DXGI_FORMAT_B8G8R8A8_UNORM || d.Format==DXGI_FORMAT_R8G8B8A8_UNORM) &&
@@ -123,12 +125,17 @@ struct __declspec(uuid("488A49C1-F60C-45E6-ABB2-913821A736DE")) Preview11 {
         // GetTickCount64 may advance by an entire scheduler tick between
         // adjacent polls, even if only microseconds actually elapsed.
         using Clock=std::chrono::steady_clock;
-        const auto liveUs=c.paused?50000:c.ticket.fps>=45?
-            std::min(4000,presentationBudget(c.ticket.fps,false)*2/5):10000;
-        const auto limit=Clock::now()+(workerWait.count()>0?workerWait:std::chrono::microseconds(liveUs));
+        const auto slice=recovery.budget(c.ticket.fps,c.ticket.segment);
+        const auto liveUs=c.paused?50000:c.ticket.fps>=100?std::max(4400,slice):slice;
+        draining=!workerWait.count() && !c.paused && c.ticket.fps>=45 && slice>4000;
+        const auto readStart=Clock::now();
+        const auto limit=readStart+(workerWait.count()>0?workerWait:std::chrono::microseconds(liveUs));
         for (;;) {
             HRESULT hr=ctx->Map(read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&mapped);
             const auto status=readStatus(hr,Clock::now()>=limit);
+            if (!workerWait.count() && status!=Waiting)
+                recovery.observe(status,draining && Clock::now()-readStart>
+                    std::chrono::microseconds(presentationBudget(c.ticket.fps,false)*2/5));
             if (status==Rendered) break;
             if (status!=Waiting) return status;
             SwitchToThread();
@@ -165,7 +172,7 @@ struct __declspec(uuid("488A49C1-F60C-45E6-ABB2-913821A736DE")) Preview11 {
         commands->PSSetConstantBuffers(0,1,constants.GetAddressOf());
         pass(target.Get(),{float(r.left),float(r.top),float(w),float(h),0,1},skinOnly?basic.Get():face.Get());
         // A body-only frame still needs the skin pass, with no overlay.
-        if ((c.job.flags&1) && c.meshCount!=0) {
+        if (((c.job.flags&1) && c.meshCount!=0) || (c.job.flags&bodyMeshFlag)) {
             commands->VSSetConstantBuffers(0,1,constants.GetAddressOf());
             commands->VSSetShader(overlay.Get(),nullptr,0);
             commands->PSSetShader(tint.Get(),nullptr,0);
@@ -174,13 +181,13 @@ struct __declspec(uuid("488A49C1-F60C-45E6-ABB2-913821A736DE")) Preview11 {
             commands->IASetInputLayout(layout.Get());
             commands->IASetVertexBuffers(0,1,vertices.GetAddressOf(),&stride,&offset);
             commands->IASetIndexBuffer(indices.Get(),DXGI_FORMAT_R16_UINT,0);
-            if (!overlayGeometry([&](const Vertex* points,unsigned n,bool lines) {
+            if (!overlayGeometry([&](const Vertex* points,unsigned n,bool lines,bool indexed=true) {
                 D3D11_MAPPED_SUBRESOURCE map{};
                 if (FAILED(commands->Map(vertices.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) return false;
                 memcpy(map.pData,points,n*sizeof(Vertex));
                 commands->Unmap(vertices.Get(),0);
                 commands->IASetPrimitiveTopology(lines?D3D11_PRIMITIVE_TOPOLOGY_LINELIST:D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                if (lines) commands->DrawIndexed(UINT(std::size(faceEdges)),0,0);
+                if (lines && indexed) commands->DrawIndexed(UINT(std::size(faceEdges)),0,0);
                 else commands->Draw(n,0);
                 return true;
             },r,c,s,tw,th)) { *this={}; return false; }

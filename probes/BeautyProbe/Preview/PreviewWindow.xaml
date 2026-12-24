@@ -1,5 +1,6 @@
 <Window x:Class="PotTrace.BeautyPreview.PreviewWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:loc="clr-namespace:PotTrace.Localization" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="{loc:Tr 'PotTrace · 美颜验证'}" Width="424" Topmost="True" SizeToContent="Height" ResizeMode="CanMinimize" Background="#202124" Foreground="#E3E5E8" FontFamily="Microsoft YaHei UI" FontSize="14" UseLayoutRounding="True">
  <Window.Resources>
+  <BooleanToVisibilityConverter x:Key="ShowWhenChecked"/>
   <Style TargetType="Button">
    <Setter Property="Foreground" Value="#E3E5E8"/><Setter Property="Background" Value="#31353B"/><Setter Property="BorderBrush" Value="#464C54"/><Setter Property="Height" Value="34"/><Setter Property="Margin" Value="3,0"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
@@ -42,6 +43,13 @@
      <Border Background="#22262B" CornerRadius="4" Padding="10" Margin="0,0,0,8">
       <Expander x:Name="BodyGroup" Header="{loc:Tr '美体'}" Foreground="#90DFE9" HorizontalContentAlignment="Stretch">
        <StackPanel Margin="0,10,0,0">
+        <CheckBox x:Name="BodyMesh" Content="{loc:Tr '显示人体网格'}" Margin="0,0,0,8" Foreground="#90DFE9"
+                  ToolTip="{loc:Tr '仅显示当前帧已确认的人体区域。隐藏线条后仍会使用网格计算形变。'}"/>
+        <TextBlock TextWrapping="Wrap" FontSize="12" Margin="0,0,0,10"
+                   Visibility="{Binding IsChecked, ElementName=BodyMesh, Converter={StaticResource ShowWhenChecked}}">
+         <Run Foreground="#73FFB5" Text="{loc:Tr '绿点 · 肩、肘、腕、髋、膝、踝'}"/><LineBreak/>
+         <Run Foreground="#FFCA63" Text="{loc:Tr '金点 · 颈根、胸、腰、骨盆中心（估算）'}"/>
+        </TextBlock>
         <UniformGrid Columns="2">
          <StackPanel Margin="0,0,8,0">
           <DockPanel><TextBlock DockPanel.Dock="Right" Text="{Binding ElementName=SmallHead,Path=Value}" Foreground="#8CBCD5"/><TextBlock Text="{loc:Tr '小头'}"/></DockPanel>

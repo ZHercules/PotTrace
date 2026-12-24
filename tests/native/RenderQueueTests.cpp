@@ -50,6 +50,15 @@ void alignedWarp() {
            "no resurrection, cross-region transfer or direction reversal");
     expect((moved[i]&0xffff00u)==(raw[i]&0xffff00u),"mask changed");
     {
+        State body;
+        std::vector<uint32_t> old(w*h,neutral+28),current(w*h,neutral+18);
+        current[i+w]=neutral+12;
+        body.apply(a,{},old,w,h,1,16,false,{},1);
+        body.apply(b,ahead,current,w,h,2,32,false,{},1);
+        expect(int(current[i]&255)-int(current[i+w]&255)<=6,
+               "motion correction sharpened a body contour across scanlines");
+    }
+    {
         State pipelined;
         pipelined.apply(a,{},seed,w,h,1,16);
         const auto motion=pipelined.measure(b,ahead);

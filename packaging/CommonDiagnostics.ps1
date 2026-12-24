@@ -12,6 +12,18 @@ function Get-SetupToken([string]$Text){
  $sha=[Security.Cryptography.SHA256]::Create()
  try{[BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::Unicode.GetBytes($Text))).Replace('-','')}finally{$sha.Dispose()}
 }
+function Get-LegacyAppVariant([string]$App){
+ Assert-NoRedirect "$App\PotTrace.exe"
+ # Legacy releases have no Variant field. Identify the actual apphost, not the running OS.
+ $hostDigest=(Get-FileHash -LiteralPath "$app\PotTrace.exe").Hash
+ switch($hostDigest){
+  '26D2A26B6796FA274708E851E621B555E7FE0109BDD98BB4668B6AA34664C356' {'win11'}
+  'C5EAAA735989E10DA30A0719144F8F8B2F877E3F369BBA235F46B2384B1F4964' {'win11'}
+  'F23C1573886E96AC7662E0ADA349D6645BD6DD3772EF25AA2664F21F2050F2E6' {'win10'}
+  '8D90D20EC317BB4401C3330F6CE9649FD1CA36F5382641A442BE067C303B3A24' {'win11'}
+  default {throw '[Build] Unknown legacy apphost. Use a verified complete package.'}
+ }
+}
 function Get-InstallVersionPlan([string]$PackageVersion,$State){
  if(!('PotTrace.Versioning.ReleaseVersion' -as [type])){Add-Type -Path "$PSScriptRoot\ReleaseVersion.cs"}
  $installed=$null
@@ -39,9 +51,9 @@ function Get-InstallVersionPlan([string]$PackageVersion,$State){
    $action='Upgrade'
    $message=(Get-SetupText '升级 PotTrace　v{0} → v{1}' $installed $PackageVersion)
    if([PotTrace.Versioning.ReleaseVersion]::Compare($PackageVersion,'0.4.0') -ge 0 -and
-      [PotTrace.Versioning.ReleaseVersion]::Compare($installed,'0.3.4') -lt 0){
+      [PotTrace.Versioning.ReleaseVersion]::Compare($installed,'0.3.3') -lt 0){
     $status='Fail'
-    $advice=Get-SetupText '请先升级到 v0.3.4。'
+    $advice=Get-SetupText '请先升级到 v0.3.3 或 v0.3.4。'
    }
   }elseif($order -lt 0){
    $action='Downgrade'

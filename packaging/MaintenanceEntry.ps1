@@ -67,15 +67,7 @@ if($Uninstall){
  return
 }
 if(!$state.Variant){
- # Legacy releases have no Variant field. Identify the actual apphost, not the running OS.
- $hostDigest=(Get-FileHash -LiteralPath "$app\PotTrace.exe").Hash
- $variant=switch($hostDigest){
-  '26D2A26B6796FA274708E851E621B555E7FE0109BDD98BB4668B6AA34664C356' {'win11'}
-  'C5EAAA735989E10DA30A0719144F8F8B2F877E3F369BBA235F46B2384B1F4964' {'win11'}
-  'F23C1573886E96AC7662E0ADA349D6645BD6DD3772EF25AA2664F21F2050F2E6' {'win10'}
-  '8D90D20EC317BB4401C3330F6CE9649FD1CA36F5382641A442BE067C303B3A24' {'win11'}
-  default {throw '[Build] Unknown legacy apphost. Use a verified complete package.'}
- }
+ $variant=Get-LegacyAppVariant $app
  $state|Add-Member NoteProperty Variant $variant -Force
 }
 if($Interactive -and $index.PackageKind -eq 'Upgrade'){

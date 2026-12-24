@@ -118,7 +118,10 @@ struct Service {
    ConnectStudio();
    if(publishRate){
     const auto rate=runtime.StudioRate();
-    publishRate(rate.source,rate.speed);
+    // Some graphs report a unit segment even while scaling their clock.
+    // This affects only Studio's frame budget, never recorded duration.
+    const double speed=rate.speed==1. ? studio::liveClock.read(rate.graph,GetTickCount64()) : rate.speed;
+    publishRate(rate.source,speed);
    }
    auto policy=config.valid?ReadCapturePolicy(config.policy):CapturePolicy{};
    auto status=sink.State();if(status&4)gate.suppress();
@@ -259,6 +262,7 @@ class Collector final : public CTransInPlaceFilter {
   // These calls are to this filter's own pins, not external graph traversal.
   if(FAILED(m_pInput->ConnectedTo(input.GetAddressOf()))||FAILED(m_pOutput->ConnectedTo(output.GetAddressOf())))return;
   auto work=std::make_shared<Watch>(input.Get(),output.Get(),m_pGraph);
+  work->control->graphIdentity=m_pGraph;
   work->control->sourceFps=videoRate(m_pInput->CurrentMediaType());
   work->control->playbackRate=m_pInput->CurrentRate();
   auto attached=service().runtime.Attach(work);if(!attached){++service().rejected;return;}GraphLease empty;if(!lease.compare_exchange_strong(empty,attached))service().runtime.Retire(attached);

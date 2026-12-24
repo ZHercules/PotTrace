@@ -22,6 +22,14 @@ uptime = ctypes.windll.kernel32.GetTickCount64
 uptime.restype = ctypes.c_ulonglong
 
 
+def current_reserve(view, offset, command, now):
+    cmd, tick, mode, ready, count, look = struct.unpack_from("<qqiiii", view, offset)
+    if (cmd > 0 and cmd == command and tick > 0 and 0 <= now - tick < 150
+            and struct.unpack_from("<q", view, offset + 8)[0] == tick):
+        return tick, mode, ready, count, look
+    return None
+
+
 class Probe(Recovery):
     def rendered(self):
         return super().rendered() or (self.kind == "body" and self.word(40) == 2
@@ -50,11 +58,9 @@ class Probe(Recovery):
 
     def collect(self):
         with mmap.mmap(-1, STATUS + 32, tagname=self.face, access=mmap.ACCESS_READ) as view:
-            cmd, tick, mode, ready, count, look = struct.unpack_from("<qqiiii", view, STATUS)
-            if (cmd > 0 and cmd == self.number(32) and tick > 0 and 0 <= uptime() - tick < 150
-                    and struct.unpack_from("<q", view, 15800)[0] == 1
-                    and struct.unpack_from("<q", view, STATUS + 8)[0] == tick):
-                self.snapshots[tick] = (mode, ready, count, look)
+            snapshot = current_reserve(view, STATUS, self.number(32), uptime())
+            if snapshot and struct.unpack_from("<q", view, 15800)[0] == 1:
+                self.snapshots[snapshot[0]] = snapshot[1:]
         self.offsets.append(self.ipc("get_property", "avsync") * 1000)
         # PDH initialization can take longer than the entire simulated
         # stall. Trigger after measurement has started, between callbacks.

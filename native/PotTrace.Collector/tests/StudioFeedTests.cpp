@@ -385,9 +385,76 @@ void stream(HMODULE module, const wchar_t* addon) {
     CHECK(FreeLibrary(fixture));
 }
 
+void clockRate() {
+    // PotPlayer can change the graph clock without announcing a new rate.
+    for (auto percent : {50, 90, 110, 150, 200}) {
+        PlaybackClock clock;
+        int64_t graph = 10000000, wall = 0;
+        CHECK(clock.observe(graph, wall));
+        auto advance = [&](int speed) {
+            wall += 2000000;
+            graph += 20000 * speed;
+            return clock.observe(graph, wall);
+        };
+        CHECK(advance(100));
+        CHECK(!advance(percent));
+        CHECK(std::abs(clock.speed()-percent/100.) < .001);
+        CHECK(!advance(percent));
+        // Re-basing on a seek must not admit the first frame at the old speed.
+        clock.rebase();
+        CHECK(!clock.observe(graph, wall));
+        CHECK(!advance(100));
+        CHECK(!advance(percent));
+        CHECK(!advance(100));
+        CHECK(!advance(100));
+        CHECK(!advance(100));
+        CHECK(advance(100));
+        CHECK(advance(101));
+        CHECK(advance(99));
+        CHECK(clock.speed() == 1);
+    }
+    // The audio clock can alternate between adjacent speeds. A 0.9x
+    // stream must not alternate between 1x and 0.8x presentation budgets.
+    PlaybackClock jitter;
+    PlaybackClock coarse;
+    CHECK(coarse.observe(0,0));
+    // A 10 ms audio clock tick can straddle the boundary of a 150 ms
+    // observation. Do not discard the whole pre-render buffer on jitter.
+    CHECK(coarse.observe(1600000,1500000));
+    CHECK(coarse.observe(3000000,3000000));
+    CHECK(!coarse.observe(4350000,4500000));
+    // Returning from an off-speed clock can land on alternating audio
+    // tick boundaries. Four windows together establish the 1x cadence.
+    for (int i=1;i<=4;++i)
+        CHECK(coarse.observe(4350000+i*1500000+(i%2?100000:0),4500000+i*1500000)==(i==4));
+    CHECK(coarse.speed()==1);
+    CHECK(jitter.observe(0, 0));
+    int64_t graph = 0;
+    for (int i = 1; i <= 12; ++i) {
+        graph += i % 2 ? 1600000 : 2000000;
+        CHECK(!jitter.observe(graph, i * 2000000));
+        if (i >= 4) CHECK(jitter.speed() == .9);
+    }
+    ClockHint hint;
+    PlaybackClock uneven;
+    CHECK(uneven.observe(0,0));
+    CHECK(!uneven.observe(1600000,2000000));
+    CHECK(!uneven.observe(3600000,4000000));
+    CHECK(!uneven.observe(5600000,6000000));
+    CHECK(!uneven.observe(7200000,8000000));
+    int video{}, preview{};
+    hint.update(&video, 2., 1000);
+    CHECK(hint.read(&video, 1140) == 2.);
+    CHECK(hint.read(&preview, 1140) == 1.);
+    CHECK(hint.read(&video, 1600) == 1.);
+    hint.update(&video, 1., 1600);
+    CHECK(hint.read(&video, 1610) == 1.);
+}
+
 int wmain(int argc, wchar_t** argv) {
     CHECK(argc == 3 && SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)));
     formats();
+    clockRate();
     allocator();
     preferences(argv[1]);
     HMODULE module = LoadLibraryW(argv[1]);

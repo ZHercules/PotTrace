@@ -12,6 +12,7 @@
 namespace pottrace::beauty::preview {
 constexpr unsigned edge=384, capacity=edge*edge;
 constexpr LONG64 meshFlag=1LL<<35;
+constexpr LONG bodyMeshFlag=16;
 constexpr int revisionShift=36;
 enum State : LONG { Free, Busy, Ready, Failed, Empty, Expired };
 inline State missingResult(bool fault) { return fault ? Failed : Expired; }
@@ -91,7 +92,9 @@ public:
             return now;
         }
         const auto period=std::llround(1e6/fps);
-        const auto hold=std::min<int64_t>(24000,period*(fps>=80?45:65)/100);
+        // Use presentation cadence, including accelerated playback. Leave
+        // room for the renderer and the next callback at short periods.
+        const auto hold=std::min<int64_t>(24000,period*(fps>=80?32:fps>=45?45:65)/100);
         const auto expected=targetUs+period;
         const auto desired=now+hold;
         const auto tolerance=std::min<int64_t>(4500,period/5);
@@ -112,6 +115,25 @@ inline int presentationBudget(LONG fps,bool paused) {
     return 24000;
 }
 
+// A queued GPU can take longer than the readback slice on every Present.
+// Allow a bounded drain after consecutive misses, never reuse a thumbnail.
+class ReadbackRecovery {
+    uint64_t segment{};
+    unsigned misses{},hold{};
+public:
+    int budget(LONG fps,uint64_t source) {
+        if (source!=segment || fps<45) {segment=source;misses=hold=0;}
+        if (fps<45) return 10000;
+        if (misses>=2 || hold) return 8500;
+        return std::min(4000,presentationBudget(fps,false)*2/5);
+    }
+    void observe(Status status,bool slow=false) {
+        if (status==Rendered && slow) hold=12;
+        else if (hold) --hold;
+        misses=status==Late?std::min(misses+1,2u):0;
+        if (status!=Rendered && misses==2) hold=0;
+    }
+};
 // A nearly square thumbnail otherwise costs up to 78% more pixels
 // than the usual widescreen analysis. Only for automatic body geometry.
 inline unsigned bodyExtent(LONG fps,LONG width,LONG height) {
@@ -163,6 +185,7 @@ struct Channel {
     Receipt ticket;
 
     RenderStatus buffer;
+    BodyGrid bodyGrid;
 
     bool freeze(LONG64 cmd) {
         auto rev=LONG(cmd>>revisionShift);
@@ -193,7 +216,8 @@ static_assert(offsetof(Channel,meshCount)==112 && offsetof(Channel,displayedMesh
               offsetof(Channel,control)==128 && sizeof(EditControl)==616 && offsetof(Channel,hit)==744 &&
               offsetof(Channel,hit)+offsetof(HitMap,letters)==15760 && sizeof(Letters)==8 &&
               offsetof(Channel,shape)==15768 && offsetof(Channel,poseStatus)==15796 &&
-              offsetof(Channel,rgb)==16456 && sizeof(Channel)==16456+capacity*7+4*468*8+16+616+8+32+160+sizeof(RenderStatus));
+              offsetof(Channel,rgb)==16456 && offsetof(Channel,bodyGrid)==16456+capacity*7+4*468*8+16+616+8+32+160+sizeof(RenderStatus));
+static_assert(sizeof(BodyGrid)==capacity/8+33*8+8 && sizeof(Channel)==offsetof(Channel,bodyGrid)+sizeof(BodyGrid));
 // Coexist with the optional decoded-frame probe. Neither renderer may
 // wait on the other or submit two thumbnails using the same control block.
 struct RenderLease {
