@@ -6,12 +6,13 @@ ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'probes/PotP
 from probe_tools import TOOLS
 from window_probe import windows,u,CB,info
 from make_fixture import make
+from pot_rate import speed_steps
 parser=argparse.ArgumentParser()
 for flag in ['rate-transition-probe','suspend-probe','restart-host','precision-probe','rate-probe','ingest','detailed-flow','baseline','startup-only','presentation','preview','error-reopen','preload']:parser.add_argument('--'+flag,action='store_true')
 parser.add_argument('--bridge-config',choices=['Debug','Release'],default='Debug')
 parser.add_argument('--startup-play-seconds',type=int,default=4)
 parser.add_argument('--frame-rate',type=int,default=30)
-parser.add_argument('--transition-speed',type=float,choices=[.5,1.1,1.5,2],default=2)
+parser.add_argument('--transition-speed',type=float,choices=[.5,.9,1.1,1.5,2],default=2)
 parser.add_argument('--transition-hold',type=float,choices=[6.2,8.0],default=6.2)
 parser.add_argument('--held-preload',choices=['resume','cancel'])
 parser.add_argument('--format',choices=['avi','mp4','mkv'],default='avi')
@@ -50,6 +51,8 @@ def send(h,msg,wparam=0,lparam=0):
  result=ctypes.c_size_t()
  if not u.SendMessageTimeoutW(h,msg,wparam,lparam,3,300,ctypes.byref(result)):raise TimeoutError('Owned player query/control timed out')
  return ctypes.c_ssize_t(result.value).value
+def change_speed(h,start,target):
+ for command in speed_steps(start,target):send(h,0x111,command)
 def guard(pid=None):
  others=[]
  @CB
@@ -170,19 +173,18 @@ try:
   assert after_suspend['StayMs']-before_suspend['StayMs']<1500,'Unobserved suspended interval counted as dwell'
   assert not after_suspend['IsValid'],'Unknown interval incorrectly qualified a short opening'
  if args.rate_probe:
-  report['rate_probe_started']=clock();send(h,0x111,10246)
-  for _ in range(10):send(h,0x111,10248)
-  send(h,0x400,0x5007,2);report['rate_probe_samples']=observe(h,3);send(h,0x400,0x5007,1);observe(h,.7);send(h,0x111,10246);report['rate_probe_ended']=clock()
+  report['rate_probe_started']=clock();change_speed(h,1,2)
+  send(h,0x400,0x5007,2);report['rate_probe_samples']=observe(h,3);send(h,0x400,0x5007,1);observe(h,.7);change_speed(h,2,1);report['rate_probe_ended']=clock()
  if args.rate_transition_probe:
-  send(h,0x111,10246);send(h,0x400,0x5005,0);observe(h,.7)
+  send(h,0x400,0x5005,0);observe(h,.7)
   with sqlite3.connect(base/'data/pottrace.db') as db:played_before=json.loads(db.execute('SELECT Payload FROM Session').fetchone()[0])['PlayedMs']
   transition={'started':clock(),'changes':[],'target_speed':args.transition_speed};report['rate_transition']=transition
   transition['hold_seconds']=args.transition_hold
   send(h,0x400,0x5007,2);transition['normal_before']=observe(h,args.transition_hold)
   transition['changes'].append(clock())
-  for unused in range(round(abs(args.transition_speed-1)*10)):send(h,0x111,10248 if args.transition_speed>1 else 10247)
+  change_speed(h,1,args.transition_speed)
   transition['changed_speed']=observe(h,args.transition_hold);transition['changes'].append(clock())
-  send(h,0x111,10246);transition['normal_after']=observe(h,args.transition_hold)
+  change_speed(h,args.transition_speed,1);transition['normal_after']=observe(h,args.transition_hold)
   send(h,0x400,0x5007,1);transition['ended']=clock();observe(h,.7)
   with sqlite3.connect(base/'data/pottrace.db') as db:played_after=json.loads(db.execute('SELECT Payload FROM Session').fetchone()[0])['PlayedMs']
   transition['recorded_ms']=played_after-played_before
@@ -194,7 +196,7 @@ try:
    samples=[e for e in values if e['at']>=values[-1]['at']-2500];x=[e['at']-samples[0]['at'] for e in samples];y=[e['position'] for e in samples];mx=sum(x)/len(x);my=sum(y)/len(y)
    return sum((a-mx)*(b-my) for a,b in zip(x,y))/sum((a-mx)**2 for a in x)
   settled={name:settled_slope(transition[name]) for name in slopes};transition['independent_settled_slopes']=settled
-  assert .85<settled['normal_before']<1.15 and args.transition_speed*.9<settled['changed_speed']<args.transition_speed*1.1 and .85<settled['normal_after']<1.15,'The requested speed changes did not take effect after settling'
+  assert all(abs(settled[key]-expected)<.05*max(1,expected) for key,expected in [('normal_before',1),('changed_speed',args.transition_speed),('normal_after',1)]),f'The requested speed changes did not take effect after settling: {settled}'
   assert abs(transition['recorded_ms']-(transition['ended']-transition['started']))<=150,'Real playing duration diverged during rate changes'
   assert len(transition['rate_events'])==2,'Live speed changes missing or fragmented into extra boundaries'
   assert all(e.get('rateIsEstimated') and e.get('rate') is None and e.get('rateWindowStartMs') is not None and e['rateWindowStartMs']<e['monotonicMs'] for e in transition['rate_events']),'Estimated transition fabricated exact rate or lost observation window'
@@ -290,8 +292,7 @@ try:
    current=[json.loads(row[0]) for row in db.execute('SELECT Payload FROM Session')]
   if any(row['SourcePath']!=str(A) for row in current):raise AssertionError('Queue-only source admitted')
   report['queue_only_excluded']=True
-  send(h,0x111,10246)
-  for _ in range(10):send(h,0x111,10248)
+  change_speed(h,1,2)
   send(h,0x400,0x5005,0);observe(h,.8)
   with sqlite3.connect(database) as db:rate_before=json.loads(db.execute('SELECT Payload FROM Session').fetchone()[0])['PlayedMs']
   rate_start=clock();send(h,0x400,0x5007,2);rate_samples=observe(h,12);send(h,0x400,0x5007,1);rate_end=clock();observe(h,.7)
@@ -299,7 +300,7 @@ try:
   report['double_speed']={'started':rate_start,'ended':rate_end,'recorded_ms':rate_after-rate_before,'elapsed_ms':rate_end-rate_start,'samples':rate_samples}
   if abs((rate_after-rate_before)-(rate_end-rate_start))>150:raise AssertionError('Double-speed real playing duration differs by more than 150 ms')
   if not 23000<=rate_samples[-1]['position']<=25000:raise AssertionError('Double speed not independently observed')
-  send(h,0x111,10246)
+  change_speed(h,2,1)
  if args.preview:
   from ctypes import wintypes as wt
   site.addsitedir(str(TOOLS / 'python'));import win32gui,win32con

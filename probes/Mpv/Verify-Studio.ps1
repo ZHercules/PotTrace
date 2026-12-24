@@ -1,4 +1,4 @@
-﻿# Runs only against an isolated test build under out. No real viewing history.
+# Runs only against an isolated test build under out. No real viewing history.
 param([Parameter(Mandatory=$true)][string]$Directory,[Parameter(Mandatory=$true)][string]$Video,[switch]$BodyFixture,
       [string]$DiagnosticPackage,[switch]$PersonFixture,[switch]$PauseCapture,[switch]$RendererMismatch)
 $ErrorActionPreference = 'Stop'
@@ -31,7 +31,7 @@ function Show-State([string]$Step) {
     $feedback=(Get-Control Feedback).Current.Name
     $status='no channel'
     try {
-        $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face5.$($player.Id).$created")
+        $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face7.$($player.Id).$created")
         $view=$map.CreateViewAccessor(0,15800,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
         try {
             # FaceHost clears poseStatus while analysing the next frame.
@@ -61,7 +61,7 @@ function Show-State([string]$Step) {
     if(!$BodyFixture -and $Step -in 'paused sync','playing','repaused' -and $status -notmatch 'letter=65 '){throw 'Missing person A'}
 }
 function Measure-Adjustment([double]$Value) {
-    $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face5.$($player.Id).$created")
+    $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face7.$($player.Id).$created")
     $view=$map.CreateViewAccessor(0,15800,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
     try {
         $before=$view.ReadInt32(84)
@@ -79,7 +79,7 @@ function Wait-Model {
     do {
         Start-Sleep -Milliseconds 40
         try {
-            $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face5.$($player.Id).$created")
+            $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face7.$($player.Id).$created")
             $view=$map.CreateViewAccessor(0,15800,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
             try{
                 if(($view.ReadInt32(132) -band 8) -eq 0 -and $view.ReadInt32(84) -gt 0 -and

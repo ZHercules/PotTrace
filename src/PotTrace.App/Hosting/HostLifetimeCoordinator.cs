@@ -15,4 +15,5 @@ public sealed class HostLifetimeCoordinator
     public void RequestUserExit() { lock(gate)exitRequested=true; }
     public bool ShouldExit { get {lock(gate)return exitRequested||(!visible&&players.Count==0&&clock.GetUtcNow()-idleSince>=TimeSpan.FromSeconds(3));} }
     public int PlayerCount { get {lock(gate)return players.Count;} }
+    public IReadOnlyList<Guid> ConnectedPlayers { get { lock(gate) return players.ToArray(); } }
 }

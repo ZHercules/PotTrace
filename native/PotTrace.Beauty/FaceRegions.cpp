@@ -1,4 +1,5 @@
 #include "FaceRegions.h"
+#include "ContourLimit.h"
 #include "Retouch.h"
 #include <algorithm>
 #include <array>
@@ -7,6 +8,29 @@
 
 namespace pottrace::beauty {
 namespace {
+// Bound the automatic jaw field before composing brush edits. The eye
+// channel has its own slider, so it cannot support a jaw displacement.
+void taperJaw(FaceRegions& m,const std::vector<unsigned char>& support,unsigned first,unsigned end) {
+    if (first>=end) return;
+    const auto w=m.width,h=m.height;
+    const float sx=jawStep/w,sy=jawStep/h;
+    auto limit=[&](RegionPixel& p,const RegionPixel& other) {
+        p.dx=limitOffset(p.dx,other.kind>0?other.dx:0.f,sx);
+        p.dy=limitOffset(p.dy,other.kind>0?other.dy:0.f,sy);
+    };
+    for (unsigned i=first;i<end;++i) {
+        auto& p=m.pixels[i];
+        if (!support[i] || p.kind<=0) continue;
+        if (i%w) limit(p,m.pixels[i-1]);
+        if (i>=w) limit(p,m.pixels[i-w]);
+    }
+    for (unsigned i=end;i-->first;) {
+        auto& p=m.pixels[i];
+        if (!support[i] || p.kind<=0) continue;
+        if (i%w+1<w) limit(p,m.pixels[i+1]);
+        if (i+w<w*h) limit(p,m.pixels[i+w]);
+    }
+}
 Point operator+(Point a, Point b) {return {a.x+b.x,a.y+b.y};}
 Point operator-(Point a, Point b) {return {a.x-b.x,a.y-b.y};}
 Point operator*(Point p, float k) {return {p.x*k,p.y*k};}
@@ -21,6 +45,8 @@ float ramp(float x) {
     return smooth(.65f,.90f,x);
 }
 // Distances from the eye midpoint in the face's own coordinate system.
+constexpr std::array<Point,5> skinAnchors{Point{-.55f,.38f},Point{.55f,.38f},Point{0,-.53f},
+                                         Point{-.32f,.49f},Point{.32f,.49f}};
 float cheekBand(float side,float down) {
     return smooth(.32f,.58f,std::abs(side))*smooth(.12f,.33f,down)*(1-smooth(1.12f,1.52f,down));
 }
@@ -104,8 +130,7 @@ Segmentation localSkin(unsigned w,unsigned h,const std::vector<unsigned char>& r
         };
         unsigned count=0;
         const int radius=std::max(1,int(span*.056f));
-        for (Point delta : {Point{-.55f,.38f},Point{.55f,.38f},Point{0,-.53f},
-                            Point{-.32f,.49f},Point{.32f,.49f}}) {
+        for (Point delta:skinAnchors) {
             const auto center=mid+across*delta.x+down*delta.y;
             int good=0;
             Point mean{};
@@ -245,6 +270,79 @@ Segmentation localSkin(unsigned w,unsigned h,const std::vector<unsigned char>& r
     return masks;
 }
 
+FaceStrength currentLimits(const Face& f,const Segmentation& masks) {
+    if (!f.usable(masks.width,masks.height)) return {0,0,0};
+    const Point mid=(f.leftEye+f.rightEye)*.5f;
+    const Point across=f.rightEye-f.leftEye;
+    const float span=length(across);
+    const Point axis=across*(1/span);
+    const float noseY=dot(f.nose-mid,{-axis.y,axis.x})/span;
+    const float yaw=std::abs(dot(f.nose-mid,axis))/span;
+    auto reliable=[&](Point p) {
+        auto i=unsigned(p.y)*masks.width+unsigned(p.x);
+        return i<masks.face.size() && masks.face[i]>=.7f;
+    };
+    // Both eyes and the nose are required for a facial warp. The skin
+    // mask is independently verified, including on a severe profile.
+    float pose=smooth(.20f,.62f,axis.x)*(1-smooth(.19f,.41f,yaw))*smooth(13,20,span);
+    if (!(noseY>.14f && noseY<.94f && reliable(f.nose) && reliable(f.leftEye) && reliable(f.rightEye)))
+        pose=0;
+    float jaw=pose,skin=1;
+    if (!masks.skin.empty()) {
+        // A mesh can remain visible while the skin pass has no usable
+        // samples. Re-arm its own recovery only on current facial colour.
+        const Point down{-across.y,across.x};
+        auto coverage=[&](Point p) {
+            if (!(p.x>=0 && p.x<masks.width && p.y>=0 && p.y<masks.height)) return 0.f;
+            auto i=unsigned(p.y)*masks.width+unsigned(p.x);
+            if(i>=masks.skin.size() || !(masks.skin[i]>=0 && masks.skin[i]<=1))return 0.f;
+            return masks.skin[i];
+        };
+        skin=0;
+        for (Point p:skinAnchors)
+            if (coverage(mid+across*p.x+down*p.y)>.65f) skin=1;
+        // Inspect several points just inside either cheek. A single
+        // outlier at the outline cannot cancel the other effects.
+        for (auto anchor:{f.leftJaw,f.rightJaw}) {
+            // Approaching the confidence threshold must not add an entire
+            // vote in one frame. Never give credit below the visibility gate.
+            float valid=0;
+            for (float inward:{0.f,.1f,.2f,.3f}) {
+                auto p=anchor+(f.nose-anchor)*inward;
+                valid+=smooth(.65f,.75f,coverage(p));
+            }
+            jaw=std::min(jaw,smooth(0,3,valid));
+        }
+    }
+    return {skin,jaw,pose};
+}
+
+// Bound adjacent inverse sample coordinates after combining the fields.
+// Shrink toward zero only, so a protected or unsupported pixel stays fixed.
+// Opposing displacements share one step. A small margin absorbs quantization.
+void constrainSampling(FaceRegions& m) {
+    const auto w=m.width,h=m.height;
+    auto limit=[](float& a,float& b,float step) {
+        if (a-b<=step) return;
+        if (a<=0) b=a-step;
+        else if (b>=0) a=b+step;
+        else {
+            a=std::min(a,.5f*step);
+            b=std::max(b,-.5f*step);
+        }
+    };
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+        auto i=y*w+x;
+        if (x) limit(m.pixels[i-1].dx,m.pixels[i].dx,.78f/w);
+        if (y) limit(m.pixels[i-w].dy,m.pixels[i].dy,.78f/h);
+    }
+    for (unsigned y=h;y-->0;) for (unsigned x=w;x-->0;) {
+        auto i=y*w+x;
+        if (x) limit(m.pixels[i-1].dx,m.pixels[i].dx,.78f/w);
+        if (y) limit(m.pixels[i-w].dy,m.pixels[i].dy,.78f/h);
+    }
+}
+
 void RegionBuilder::reset() {
     prior_.clear();
     last_={};
@@ -292,33 +390,20 @@ FaceRegions RegionBuilder::build(FrameKey key, const Segmentation& masks, std::v
         }
         // Suppress both regions when there is no unambiguous ownership.
         if (overlap) continue;
-        const float noseY=dot(f.nose-mid,{-axis.y,axis.x});
-        // The nose offset is expressed in interocular distances. Attenuate
-        // moderate turns continuously to avoid on/off flicker near 0.24.
-        const float yaw=std::abs(dot(f.nose-mid,axis))/span;
-        // Roll rotates both sampling axes. Only near-sideways poses, yaw
-        // and undersampled geometry need to fade, independently of skin.
-        const float pose=smooth(.20f,.62f,axis.x)*(1-smooth(.19f,.41f,yaw))*smooth(13,20,span);
-        bool warp=pose>0 && noseY>span*.14f && noseY<span*.94f;
-        auto reliable=[&](Point p) {
-            return masks.face[static_cast<unsigned>(p.y)*w+static_cast<unsigned>(p.x)]>=.7f;
-        };
-        warp=warp && reliable(f.nose) && reliable(f.leftEye) && reliable(f.rightEye);
-        // No reuse across cuts. Only smooth small motion in deformation anchors.
+        const auto limits=currentLimits(f,masks);
+        f.gain.eyes=std::min(f.gain.eyes,limits.eyes);
+        f.gain.jaw=std::min(f.gain.jaw,limits.jaw);
+        // The tracker has already registered any verified translation.
+        // A large unverified jump still vetoes displacement.
         for (const auto& prev:prior_) {
+            if (f.timed) break; // already checked against the raw observation
             if (prev.track!=f.track) continue;
             const auto delta=length(mid-(prev.left+prev.right)*.5f);
             if (delta>span*1.5f) continue;
             const auto shift=f.motion.value_or(Point{});
             const float jump=std::max({length(prev.left+shift-f.leftEye),length(prev.right+shift-f.rightEye),
                                        length(prev.jawL+shift-f.leftJaw),length(prev.jawR+shift-f.rightJaw)});
-            if (jump>span*.18f) warp=false;
-            else if (!f.motion && jump<span*.08f) {
-                f.leftEye=f.leftEye*.75f+prev.left*.25f;
-                f.rightEye=f.rightEye*.75f+prev.right*.25f;
-                f.leftJaw=f.leftJaw*.75f+prev.jawL*.25f;
-                f.rightJaw=f.rightJaw*.75f+prev.jawR*.25f;
-            }
+            if (jump>span*.18f) f.gain.jaw=f.gain.eyes=0;
             break;
         }
         current.push_back({f.leftEye,f.rightEye,f.leftJaw,f.rightJaw,f.track});
@@ -335,6 +420,7 @@ FaceRegions RegionBuilder::build(FrameKey key, const Segmentation& masks, std::v
         feather(skin,w,h);
         feather(support,w,h);
         const float border=std::max(std::clamp(span*.14f,1.5f,2.f),span*.09f);
+        unsigned firstJaw=w*h,endJaw=0;
         for (unsigned i=0;i<w*h;++i) {
             if (!support[i]) continue;
             auto& out=result.pixels[i];
@@ -348,8 +434,9 @@ FaceRegions RegionBuilder::build(FrameKey key, const Segmentation& masks, std::v
                 Point relative=Point{(i%w)+.5f,(i/w)+.5f}-mid;
                 cheek=cheekBand(dot(relative,axis)/span,dot(relative,{-axis.y,axis.x})/span);
             }
-            out.skin=skinConfidence*std::clamp((skin[i]-1.f+.44f*cheek)/(border*(1-.48f*cheek)),0.f,1.f);
-            if (!warp) continue;
+            const float visible=skinConfidence*std::clamp((skin[i]-1.f+.44f*cheek)/(border*(1-.48f*cheek)),0.f,1.f);
+            out.skin=visible*f.gain.skin;
+            if (!f.gain.eyes && !f.gain.jaw) continue;
             const Point p{(i%w)+.5f,(i/w)+.5f};
             const auto left=dot(p-mid,axis)<0;
             Point fromEye=p-(left?f.leftEye:f.rightEye);
@@ -361,15 +448,22 @@ FaceRegions RegionBuilder::build(FrameKey key, const Segmentation& masks, std::v
             };
             float eye=weight(fromEye,span*.34f);
             float jaw=weight(fromJaw,span*.52f);
-            if (eye==0 && (jaw==0 || !out.skin)) continue;
+            if (eye==0 && (jaw==0 || !visible)) continue;
+            const float gain=eye>0?f.gain.eyes:f.gain.jaw;
+            if (!gain) continue;
             constexpr float eyePull=.36f, jawPull=.10f;
-            auto offset=eye>0 ? fromEye*(-eyePull*eye) : axis*((left?-jawPull:jawPull)*span*jaw*out.skin);
+            auto offset=eye>0 ? fromEye*(-eyePull*eye) : axis*((left?-jawPull:jawPull)*span*jaw*visible);
             float safe=std::clamp((support[i]-1.f)/(border+length(offset)),0.f,1.f);
-            offset=offset*(confidence*safe*pose);
+            offset=offset*(confidence*safe*gain);
             out.kind=eye>0?-1.f:1.f;
+            if (out.kind>0) {
+                firstJaw=std::min(firstJaw,i);
+                endJaw=i+1;
+            }
             out.dx=std::clamp(offset.x/w,-.035f,.035f);
             out.dy=std::clamp(offset.y/h,-.035f,.035f);
         }
+        taperJaw(result,support,firstJaw,endJaw);
         result.tracks.push_back(f.track);
         if (f.landmarks.size()==meshPoints) {
             if (edits.count) refineRegions(result,f,support,edits);
@@ -377,6 +471,7 @@ FaceRegions RegionBuilder::build(FrameKey key, const Segmentation& masks, std::v
         }
     }
     prior_=std::move(current);
+    if (edits.count) constrainSampling(result);
     return result;
 }
 }

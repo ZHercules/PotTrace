@@ -9,7 +9,6 @@
     <EmbeddedResource Include="../../../src/PotTrace.App/Localization/English.json" LogicalName="PotTrace.English.json" />
     <!-- Match the full host's Desktop runtime facades when both apphosts share a directory. -->
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" Condition="'$(SelfContained)' == 'true'" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
     <Compile Include="../../../packaging/StudioProfile.cs" Link="StudioProfile.cs" />
     <EmbeddedResource Include="../../../native/PotTrace.Beauty/Beauty.hlsl" LogicalName="Beauty.hlsl" />
     <InternalsVisibleTo Include="PotTrace.BeautyPreview.Tests" />

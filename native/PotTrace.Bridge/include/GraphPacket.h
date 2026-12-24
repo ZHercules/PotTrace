@@ -12,4 +12,5 @@ struct PotTraceGraphPacket {
  const char* path=nullptr;
  uint32_t rateFlags=0; // 1 known, 2 estimated, 4 rate change, 8 discontinuity, 16 main-player start observation (v3)
  uint64_t rateWindowFrom=0;
+ uint64_t captureRevision=0,opening=0;
 };

@@ -1,4 +1,5 @@
 using PotTrace.Contracts;
+using PotTrace.Core;
 using System.IO;
 using System.IO.Pipes;
 using System.Collections.Concurrent;
@@ -19,6 +20,8 @@ public sealed class NamedPipeServer:IAsyncDisposable
     private Task? listener;
     private int handlerId;
     public event Action<Exception>? Error;
+    public PlayerProcess? OwnerOf(Guid instance) =>
+        clients.TryGetValue(instance,out var client) ? client.Owner : null;
     public NamedPipeServer(string name,HostLifetimeCoordinator life,Func<PlaybackEvent,CancellationToken,Task<long>> ingest,Func<Guid,CancellationToken,Task> disconnected,Func<string,Task> control)
     {this.name=name;this.life=life;this.ingest=ingest;this.disconnected=disconnected;this.control=control;}
     public void Start()=>listener=ListenAsync();
@@ -40,8 +43,9 @@ public sealed class NamedPipeServer:IAsyncDisposable
         {
             using var handshake=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);handshake.CancelAfter(5000);
             if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out uint pid))throw new IOException("Cannot identify pipe client");
-            using(var process=Process.GetProcessById((int)pid))
-                if(process.SessionId!=Process.GetCurrentProcess().SessionId)throw new InvalidDataException("Wrong login session");
+            using var process=Process.GetProcessById((int)pid);
+            using var host=Process.GetCurrentProcess();
+            if(process.SessionId!=host.SessionId)throw new InvalidDataException("Wrong login session");
             var hello=await FrameCodec.ReadAsync(pipe,handshake.Token);
             if(hello?.Type=="Control")
             {
@@ -49,7 +53,7 @@ public sealed class NamedPipeServer:IAsyncDisposable
                 else await control(hello.Command??"");return;
             }
             if(hello?.Type!="Hello"||hello.InstanceId==Guid.Empty||hello.ProcessId!=(int)pid)throw new InvalidDataException("Invalid handshake");
-            instance=hello.InstanceId;client=new(pipe);
+            instance=hello.InstanceId;client=new(pipe,PlayerLifetime.Identify(process));
             if(!clients.TryAdd(instance,client))throw new InvalidDataException("Instance already connected");
             life.OnPlayerConnected(instance);
             await client.SendAsync(new(){Type="Status",InstanceId=instance,Command="Connected",ProcessId=Environment.ProcessId,PlayerCount=life.PlayerCount},stop.Token);
@@ -57,8 +61,18 @@ public sealed class NamedPipeServer:IAsyncDisposable
             {
                 var message=await FrameCodec.ReadAsync(pipe,stop.Token);if(message is null)break;
                 if(message.Type!="Events"||message.InstanceId!=instance||message.Events!.Any(e=>e.InstanceId!=instance))throw new InvalidDataException("Invalid instance batch");
-                long committed=0;foreach(var e in message.Events!)committed=await ingest(e,stop.Token);
-                await client.SendAsync(new(){Type="Ack",InstanceId=instance,AckSequence=committed},stop.Token);
+                // Event sequences start at one. Zero is an intentional gap
+                // under disk pressure, never a durable acknowledgement.
+                long committed=0;
+                bool skipped=false;
+                foreach(var e in message.Events!)
+                {
+                    committed=await ingest(e,stop.Token);
+                    skipped|=committed==0;
+                }
+                await client.SendAsync(skipped
+                    ? new(){Type="Status",InstanceId=instance,Command="Skipped"}
+                    : new(){Type="Ack",InstanceId=instance,AckSequence=committed},stop.Token);
             }
         }
         catch(Exception ex) when(ex is IOException or OperationCanceledException or InvalidDataException or ArgumentException or System.Text.Json.JsonException)
@@ -88,8 +102,9 @@ public sealed class NamedPipeServer:IAsyncDisposable
     [DllImport("kernel32.dll",SetLastError=true)]
     [return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe,out uint pid);
-    private sealed class Client(NamedPipeServerStream pipe)
+    private sealed class Client(NamedPipeServerStream pipe,PlayerProcess? owner)
     {
+        public PlayerProcess? Owner {get;}=owner;
         private readonly SemaphoreSlim writeGate=new(1,1);
         public async Task SendAsync(WireMessage message,CancellationToken ct)
         {

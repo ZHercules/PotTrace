@@ -14,9 +14,10 @@
 
 namespace pottrace::beauty {
 FaceRegions composePaused(FrameKey key,unsigned w,unsigned h,const std::vector<unsigned char>& rgb,
-                          std::vector<Face> faces,const Edits& edits) {
+                          std::vector<Face> faces,const Edits& edits,bool adjusted) {
     // Redraw from the same stabilized fit, without advancing the tracker
     // or feeding any manual corrections back into its history.
+    if (adjusted) for (auto& f:faces) f.usePausedLimits();
     if (edits.count) for (auto& f:faces) correctLandmarks(f,edits);
     auto masks=localSkin(w,h,rgb,faces);
     return RegionBuilder{}.build(key,masks,std::move(faces),edits);
@@ -237,21 +238,28 @@ struct Models {
     FaceRegions infer(const AnalysisInput& job, RegionBuilder& builder, FaceTracker& tracker) {
         if (!skin) {
             auto faces=detectLocal(job,builder);
-            // Fit the same silhouette with or without the overlay. Manual
-            // corrections are applied last so automatic fitting cannot undo them.
-            tracker.match(job.key,job.width,job.height,job.rgb,faces);
-            if (job.paused) {
-                auto result=composePaused(job.key,job.width,job.height,job.rgb,faces,job.edits);
-                tracker.keep(result.tracks);
-                if (!job.showMesh) result.meshes.clear();
+            // A background detection is a search reference only. It must
+            // never advance a track, produce a map or enroll an identity.
+            if (job.locateOnly) {
+                FaceRegions result{job.key,job.width,job.height,{}};
                 result.pausedFaces=std::move(faces);
                 return result;
             }
-            if (job.edits.count) for (auto& f:faces) correctLandmarks(f,job.edits);
-            auto regions=localSkin(job.width,job.height,job.rgb,faces);
-            auto observations=job.observe ? faces : std::vector<Face>{};
-            auto result=builder.build(job.key,regions,std::move(faces),job.edits);
+            // Fit the same silhouette with or without the overlay. Manual
+            // corrections are applied last so automatic fitting cannot undo them.
+            std::optional<Segmentation> regions;
+            if (job.motion) regions=tracker.analyze(job.key,job.width,job.height,job.rgb,faces,*job.motion);
+            else tracker.match(job.key,job.width,job.height,job.rgb,faces);
+            auto observations=job.observe || job.paused ? faces : std::vector<Face>{};
+            if (job.edits.count && job.edits.valid() &&
+                std::any_of(job.edits.ops,job.edits.ops+job.edits.count,[](auto& op){return op.tool==Tool::Correct;})) {
+                for (auto& f:faces) correctLandmarks(f,job.edits);
+                regions.reset();
+            }
+            if (!regions) regions=localSkin(job.width,job.height,job.rgb,faces);
+            auto result=builder.build(job.key,*regions,std::move(faces),job.edits);
             tracker.keep(result.tracks);
+            if (!job.showMesh) result.meshes.clear();
             result.pausedFaces=std::move(observations);
             return result;
         }
@@ -270,15 +278,22 @@ struct Models {
 }
 
 struct ModelWorker::Impl {
+    struct History {
+        RegionBuilder builder;
+        FaceTracker tracker;
+        void reset() {builder.reset();tracker.reset();}
+    };
     Models models;
     std::mutex lock;
     std::condition_variable wake;
     std::condition_variable completed;
     std::optional<AnalysisInput> pending;
     std::optional<FaceRegions> result;
+    History confirmed;
+    std::optional<History> candidate;
     FrameKey latest{};
     uint64_t generation=0;
-    bool failed=false, stopping=false;
+    bool failed=false, stopping=false,discarded=false;
     std::thread thread;
     Impl(const fs::path& path,SkinMode mode): models(path,mode),thread([this]{run();}) {}
     ~Impl() {
@@ -288,24 +303,23 @@ struct ModelWorker::Impl {
     }
 
     void run() {
-        RegionBuilder builder;
-        FaceTracker tracker;
-        uint64_t previous=0;
         while (true) {
             std::unique_lock guard(lock);
-            wake.wait(guard,[&]{return stopping || pending || previous!=generation;});
+            wake.wait(guard,[&]{return stopping || pending;});
             if (stopping) return;
-            if (previous!=generation) {builder.reset();tracker.reset();previous=generation;}
-            if (!pending) continue;
             auto job=std::move(*pending);
             pending.reset();
+            auto previous=generation;
+            auto next=confirmed;
             guard.unlock();
             std::optional<FaceRegions> output;
-            try { output=models.infer(job,builder,tracker); }
-            catch (const std::exception&) {builder.reset();tracker.reset();}
+            try { output=models.infer(job,next.builder,next.tracker); }
+            catch (const std::exception&) {next.reset();}
+            if (job.locateOnly) SecureZeroMemory(job.rgb.data(),job.rgb.size());
             guard.lock();
-            if (generation!=previous || latest!=job.key) {builder.reset();tracker.reset();continue;}
+            if (generation!=previous || latest!=job.key || discarded) continue;
             failed=!output;
+            if (output) candidate=std::move(next);
             result=std::move(output);
             completed.notify_all();
         }
@@ -321,6 +335,11 @@ bool ModelWorker::submit(AnalysisInput job) {
     auto& i=*impl_;
     std::lock_guard guard(i.lock);
     if (i.latest.frame && (job.key.target!=i.latest.target || job.key.frame<=i.latest.frame)) return false;
+    // The host can still reject an already consumed result at its draw
+    // deadline. Only advance once the next request commits that decision.
+    if (i.candidate && !i.result) i.confirmed=std::move(*i.candidate);
+    i.candidate.reset();
+    i.discarded=false;
     i.latest=job.key;
     i.failed=false;
     i.result.reset();
@@ -339,7 +358,7 @@ std::optional<FaceRegions> ModelWorker::waitForResult(FrameKey key,std::chrono::
     auto& i=*impl_;
     std::unique_lock guard(i.lock);
     i.completed.wait_for(guard,budget,[&] {
-        return i.latest!=key || i.failed || i.result.has_value();
+        return i.latest!=key || i.failed || i.discarded || i.result.has_value();
     });
     if (i.latest!=key) return {};
     return std::exchange(i.result,std::nullopt);
@@ -348,10 +367,25 @@ bool ModelWorker::failed() const {
     std::lock_guard guard(impl_->lock);
     return impl_->failed;
 }
+void ModelWorker::discard(FrameKey key) {
+    auto& i=*impl_;
+    std::lock_guard guard(i.lock);
+    if (key!=i.latest || i.discarded) return;
+    i.discarded=true;
+    i.pending.reset();
+    i.candidate.reset();
+    i.result.reset();
+    i.confirmed.builder.reset();
+    i.confirmed.tracker.missed(key);
+    i.completed.notify_all();
+}
 void ModelWorker::reset() {
     auto& i=*impl_;
     std::lock_guard guard(i.lock);
     ++i.generation;
+    if (i.candidate && !i.result) i.confirmed=std::move(*i.candidate);
+    i.candidate.reset();
+    i.confirmed.reset();
     i.latest={};
     i.failed=false;
     i.pending.reset();

@@ -70,7 +70,36 @@ class PersonSession {
     int owner=0,state=Inactive;
     uint64_t started=0;
     bool obsolete=false;
+    // Async descriptors may complete while a render is cancelled. Keep
+    // only the confirmed identity state and never promote that batch.
+    struct Snapshot {
+        PersonMemory memory;
+        PersonLabels labels;
+        char selected;
+        std::vector<int> visible;
+        Target movie;
+        int owner,state;
+    };
+    std::optional<Snapshot> checkpoint;
 public:
+    void stage() {
+        checkpoint.emplace(Snapshot{memory,labels,selectedLetter,visible,movie,owner,state});
+    }
+    void settle(bool confirmed) {
+        if (!checkpoint) return;
+        if (!confirmed) {
+            memory=checkpoint->memory;
+            labels=checkpoint->labels;
+            selectedLetter=checkpoint->selected;
+            visible=std::move(checkpoint->visible);
+            movie=checkpoint->movie;
+            owner=checkpoint->owner;
+            state=checkpoint->state;
+            obsolete=true;
+            started=0;
+        }
+        checkpoint.reset();
+    }
     explicit PersonSession(const std::filesystem::path& folder):model(folder) {}
     void clear();
     bool enrolled() const {return memory.enrolled();}

@@ -1,3 +1,5 @@
+using Microsoft.Win32;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -7,43 +9,35 @@ using System.Windows.Threading;
 
 namespace PotTrace.BeautyPreview;
 
-internal enum PreviewAction { None, Panel, Toggle, Original, Restore }
-
 internal sealed class PreviewKeys
 {
     public bool Active { get; private set; }
     public bool Holding { get; private set; }
 
-    public static uint Bind(char key, Func<uint, bool> register)
-    {
-        if (register(3)) return 3; // Control + Alt
-        // Control + Alt + Shift + B is reserved for playback statistics.
-        return key != 'B' && register(7) ? 7u : 0u;
-    }
-
-    public static string Caption(char key, uint modifiers) => modifiers switch
-    {
-        3 => $"Ctrl + Alt + {key}",
-        7 => $"Ctrl + Alt + Shift + {key}",
-        _ => L.T("已被占用")
-    };
-
     public static bool ShouldShow(bool visible, bool minimized) => !visible || minimized;
 
-    public PreviewAction Update(bool active, bool chordDown)
+    public PreviewAction Update(bool active, bool chordDown, bool rebind = false)
     {
         Active = active;
-        if (!Holding || (active && chordDown)) return PreviewAction.None;
+        if (!Holding || (active && chordDown && !rebind)) return PreviewAction.None;
         Holding = false;
         return PreviewAction.Restore;
     }
 
-    public PreviewAction Press(int key)
+    // A WM_HOTKEY already in the queue can refer to an earlier registration.
+    public static PreviewAction Resolve(IReadOnlyDictionary<PreviewAction, StudioChord> registered, nint id, nint data)
+    {
+        var action = (PreviewAction)(int)id;
+        if (!registered.TryGetValue(action, out var chord) ||
+            (data & 0xffff) != chord.Modifiers || (data >> 16) != chord.Key) return PreviewAction.None;
+        return action;
+    }
+
+    public PreviewAction Press(PreviewAction action)
     {
         if (!Active) return PreviewAction.None;
-        if (key == 'M') return PreviewAction.Panel;
-        if (key == 'B') return PreviewAction.Toggle;
-        if (key != 'O' || Holding) return PreviewAction.None;
+        if (action is PreviewAction.Panel or PreviewAction.Toggle) return action;
+        if (action != PreviewAction.Original || Holding) return PreviewAction.None;
         Holding = true;
         return PreviewAction.Original;
     }
@@ -58,36 +52,48 @@ internal sealed class PreviewSession : IDisposable
     private readonly EventWaitHandle show;
     private readonly PreviewKeys keys = new();
     private readonly HwndSource sink;
-    private readonly Dictionary<int,uint> registered = [];
+    private readonly StudioShortcutStore store;
+    private StudioShortcuts shortcuts = StudioShortcuts.Defaults;
+    private StudioChord statistics;
+    private Dictionary<PreviewAction, StudioChord> registered = [];
     private readonly DispatcherTimer tick = new() { Interval = TimeSpan.FromMilliseconds(25) };
     private readonly ForegroundCallback focus;
     private readonly nint focusHook;
     private PreviewWindow? panel;
     private nint panelHandle;
-    private readonly DispatcherTimer languageTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer preferenceTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private bool locked, suspended, exiting;
+    private (DateTime Settings, DateTime Shortcuts)? timestamps;
 
-    private DateTime? settingsTimestamp;
-
-    private void ReadLanguage()
+    private void ReadPreferences()
     {
-        DateTime timestamp;
-        try { timestamp = System.IO.File.GetLastWriteTimeUtc(player.SettingsPath); }
-        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { return; }
-        if (timestamp == settingsTimestamp) return;
-        if (L.ReadPreference(player.SettingsPath) is not { } preference) return;
-        settingsTimestamp = timestamp;
-        var before = L.Current.Code;
-        L.SetLanguage(preference);
-        if (before == L.Current.Code || panel == null) return;
-        panel.RefreshLanguage();
-        panel.ShowKeyStatus(KeyHint());
+        (DateTime Settings, DateTime Shortcuts) current;
+        try { current = (File.GetLastWriteTimeUtc(player.SettingsPath), File.GetLastWriteTimeUtc(store.FilePath)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+        if (current == timestamps) return;
+        var next = store.Load();
+        var hotkey = store.Statistics();
+        if (current.Settings != timestamps?.Settings && L.ReadPreference(player.SettingsPath) is { } preference)
+        {
+            var before = L.Current.Code;
+            L.SetLanguage(preference);
+            if (before != L.Current.Code) panel?.RefreshLanguage();
+        }
+        timestamps = current;
+        if (next != shortcuts || hotkey != statistics)
+        {
+            shortcuts = next;
+            statistics = hotkey;
+            Update(rebind: true);
+        }
+        else ShowKeyStatus();
     }
-    private bool exiting;
 
     public PreviewSession(TestPlayer player, EventWaitHandle show)
     {
         this.player = player;
         this.show = show;
+        store = new(player.SettingsPath, player.IsMpv);
         sink = new HwndSource(new HwndSourceParameters("PotTrace.PreviewKeys")
         {
             ParentWindow = new IntPtr(-3), WindowStyle = 0
@@ -109,52 +115,90 @@ internal sealed class PreviewSession : IDisposable
             Update();
             if (show.WaitOne(0)) ShowPanel();
         };
-        languageTimer.Tick += (_, _) => { if (panel?.IsVisible == true) ReadLanguage(); };
-        languageTimer.Start();
+        SystemEvents.SessionSwitch += SessionChanged;
+        SystemEvents.PowerModeChanged += PowerChanged;
+        preferenceTimer.Tick += (_, _) => ReadPreferences();
+        preferenceTimer.Start();
         tick.Start();
+        ReadPreferences();
         Update();
+    }
+
+    private void SessionChanged(object sender, SessionSwitchEventArgs e) => sink.Dispatcher.InvokeAsync(() =>
+    {
+        if (e.Reason == SessionSwitchReason.SessionLock) locked = true;
+        if (e.Reason == SessionSwitchReason.SessionUnlock) locked = false;
+        Update(rebind: true);
+    }, DispatcherPriority.Send);
+
+    private void PowerChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.StatusChange) return;
+        sink.Dispatcher.InvokeAsync(() =>
+        {
+            suspended = e.Mode == PowerModes.Suspend;
+            Update(rebind: true);
+        }, DispatcherPriority.Send);
     }
 
     private bool Foreground()
     {
+        if (locked || suspended) return false;
         nint window = GetForegroundWindow();
-        return window != 0 && (window == player.Main || window == panelHandle);
+        return window != 0 && (window == player.Main || (window == panelHandle && panel?.EditingShortcuts != true));
     }
 
-    private void Update()
+    private bool Register(PreviewAction action, StudioChord chord) =>
+        RegisterHotKey(sink.Handle, (int)action, NoRepeat | (uint)chord.Modifiers, (uint)chord.Key);
+
+    private void Update(bool rebind = false)
     {
         if (exiting) return;
         bool active = Foreground();
         bool changed = active != keys.Active;
-        bool held = active && keys.Holding && GetAsyncKeyState('O') < 0 &&
-                    GetAsyncKeyState(0x11) < 0 && GetAsyncKeyState(0x12) < 0 &&
-                    (registered.GetValueOrDefault('O') != 7 || GetAsyncKeyState(0x10) < 0);
-        if (keys.Update(active, held) == PreviewAction.Restore)
+        bool held = active && keys.Holding &&
+            registered.TryGetValue(PreviewAction.Original, out var original) && original.IsDown(key => GetAsyncKeyState(key) < 0);
+        if (keys.Update(active, held, rebind) == PreviewAction.Restore)
             panel?.ShortcutCompare(false);
-        if (!changed) return;
-        if (!active) { Release(); return; }
-        void Bind(char key)
-        {
-            uint modifiers = PreviewKeys.Bind(key, mask => RegisterHotKey(sink.Handle, key, NoRepeat | mask, key));
-            if (modifiers != 0) registered.Add(key, modifiers);
-        }
-        Bind('M'); Bind('B'); Bind('O');
-        panel?.ShowKeyStatus(KeyHint());
+        if (!changed && !rebind) return;
+        Release();
+        if (active) registered = shortcuts.Register(statistics, Register);
+        ShowKeyStatus();
     }
 
-    private string KeyHint()
+    private void ShowKeyStatus() => panel?.ShowKeyStatus(shortcuts, statistics,
+        keys.Active ? shortcuts.Hint(registered, statistics) :
+        panel.EditingShortcuts ? L.T("编辑时暂停 Studio 快捷键。保存或取消后恢复。") :
+        L.T("切回播放器或面板后启用快捷键"));
+
+    private void SaveShortcuts(StudioShortcuts next)
     {
-        if (!keys.Active) return L.T("切回播放器或面板后启用快捷键");
-        string Key(char key) => PreviewKeys.Caption(key, registered.GetValueOrDefault(key));
-        return L.F($"显示 / 隐藏面板　{Key('M')}\n开启 / 关闭美颜　{Key('B')}\n按住查看原画　　{Key('O')}");
+        ReadPreferences();
+        if (locked || suspended || exiting || GetForegroundWindow() != panelHandle)
+            throw new ArgumentException(L.T("请返回 Studio 面板后保存。"));
+        // Accessibility tools can invoke Save without moving keyboard focus.
+        // Test candidate registrations before replacing any saved preferences.
+        Release();
+        registered = next.Register(statistics, Register);
+        try
+        {
+            // Check only changed history shortcuts. Release immediately so
+            // the player never delivers Undo/Redo through WM_HOTKEY.
+            bool CheckLocal(PreviewAction action, StudioChord chord) =>
+                Register(action, chord) && UnregisterHotKey(sink.Handle, (int)action);
+            next.ValidateChange(shortcuts, statistics, registered, CheckLocal);
+            store.Save(next);
+            shortcuts = next;
+        }
+        finally { Update(rebind: true); }
     }
 
     private nint Receive(nint hwnd, int message, nint wp, nint lp, ref bool handled)
     {
-        if (message != 0x312 || exiting || !registered.TryGetValue((int)wp, out var modifiers)) return 0;
+        if (message != 0x312 || exiting) return 0;
         handled = true;
-        if (!Foreground() || ((long)lp & 0xffff) != modifiers || ((long)lp >> 16) != (int)wp) return 0;
-        switch (keys.Press((int)wp))
+        if (!Foreground()) return 0;
+        switch (keys.Press(PreviewKeys.Resolve(registered, wp, lp)))
         {
             case PreviewAction.Panel:
                 if (panel == null || PreviewKeys.ShouldShow(panel.IsVisible, panel.WindowState == WindowState.Minimized))
@@ -178,8 +222,9 @@ internal sealed class PreviewSession : IDisposable
     private PreviewWindow GetPanel()
     {
         if (panel != null) return panel;
-        panel = new PreviewWindow(player);
-        panel.ShowKeyStatus(KeyHint());
+        panel = new PreviewWindow(player, SaveShortcuts);
+        panel.ShortcutFocusChanged += () => Update();
+        ShowKeyStatus();
         panel.SourceInitialized += (sender, _) => panelHandle = new WindowInteropHelper((Window)sender!).Handle;
         panel.Closed += (_, _) =>
         {
@@ -195,7 +240,7 @@ internal sealed class PreviewSession : IDisposable
     private bool CanUseStudio()
     {
         if (exiting) return false;
-        ReadLanguage();
+        ReadPreferences();
         if (player.RendererReady)
         {
             guidance?.Close();
@@ -247,7 +292,7 @@ internal sealed class PreviewSession : IDisposable
 
     private void Release()
     {
-        foreach (var key in registered.Keys) UnregisterHotKey(sink.Handle, key);
+        foreach (var key in registered.Keys) UnregisterHotKey(sink.Handle, (int)key);
         registered.Clear();
     }
 
@@ -255,7 +300,9 @@ internal sealed class PreviewSession : IDisposable
     {
         exiting = true;
         tick.Stop();
-        languageTimer.Stop();
+        preferenceTimer.Stop();
+        SystemEvents.SessionSwitch -= SessionChanged;
+        SystemEvents.PowerModeChanged -= PowerChanged;
         if (focusHook != 0) UnhookWinEvent(focusHook);
         Release();
         sink.Dispose();

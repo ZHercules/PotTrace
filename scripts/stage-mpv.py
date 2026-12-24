@@ -7,6 +7,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import subprocess
 import sys
 from hashlib import sha256
+from mpv_prerender import DEFAULT_ARCHIVES, stage_prerender
 
 parser = argparse.ArgumentParser()
 parser.add_argument('destination', type=Path)
@@ -14,6 +15,9 @@ parser.add_argument('--product', choices=['Standard', 'Studio'], required=True)
 parser.add_argument('--edition', choices=['Lite', 'Full'], required=True)
 parser.add_argument('--version', required=True)
 parser.add_argument('--assets', type=Path)
+parser.add_argument('--native', type=Path)
+parser.add_argument('--prerender-archives', type=Path, default=DEFAULT_ARCHIVES)
+parser.add_argument('--published', type=Path, required=True)
 args = parser.parse_args()
 out = Path(__file__).resolve().parents[1] / 'out'
 package = args.destination
@@ -21,7 +25,7 @@ root = package / 'payload'
 if package.exists() or package.with_name(package.name + '.zip').exists():
     raise FileExistsError(package)
 full = args.edition == 'Full'
-host = out / f'mpv-host-{args.edition}'
+host = args.published / f'mpv-host-{args.edition}'
 for name in ('coreclr.dll', 'hostfxr.dll', 'PresentationFramework.dll'):
     if (host / name).exists() != full:
         raise ValueError(f'Wrong runtime payload for {args.edition}: {name}')
@@ -34,8 +38,9 @@ components = ['Core']
 if args.product == 'Studio':
     components.extend(['Beauty', 'Face', 'Body', 'Person'])
     assets = args.assets or out / 'mpv-assets'
-    native = out / 'beauty/Release'
-    panel = out / f'mpv-panel-{args.edition}'
+    native = args.native or out / 'beauty/Release'
+    stage_prerender(app / 'prerender', native, args.prerender_archives)
+    panel = args.published / f'mpv-panel-{args.edition}'
     for item in panel.rglob('*'):
         if not item.is_file() or item.suffix == '.pdb':
             continue

@@ -1,6 +1,10 @@
 using PotTrace.Contracts;
 using System.Text.Json;
 namespace PotTrace.Core;
+// Saved only alongside an active public tracker checkpoint. A reused PID
+// must never make a dead player appear to own a new session.
+public readonly record struct PlayerProcess(int Id,long StartedFileTime);
+
 public sealed class SessionTracker
 {
     private CaptureMode mode;
@@ -11,11 +15,12 @@ public sealed class SessionTracker
     public SessionTracker(CaptureMode mode=CaptureMode.Simple,TimeZoneInfo? timeZone=null)
     { this.mode=mode;zone=timeZone??TimeZoneInfo.Local; }
 
-    public EngineUpdate Apply(PlaybackEvent e)
+    public EngineUpdate Apply(PlaybackEvent e)=>Apply(e,afterReconnect:false);
+    public EngineUpdate Apply(PlaybackEvent e,bool afterReconnect)
     {
         long lastSequence=sequences.GetValueOrDefault(e.InstanceId);
         if (lastSequence>=e.Sequence) return EngineUpdate.Empty;
-        if(lastSequence>0 && e.Sequence!=lastSequence+1)e=e with {Quality=ObservationQuality.Gap};
+        if(!afterReconnect && lastSequence>0 && e.Sequence!=lastSequence+1)e=e with {Quality=ObservationQuality.Gap};
         sequences[e.InstanceId]=e.Sequence;
         if(!enabled) return EngineUpdate.Empty;
         var changed=new List<ActiveSession>();
@@ -32,7 +37,10 @@ public sealed class SessionTracker
             {
                 Record=new SessionRecord {SessionId=Guid.NewGuid(),InstanceId=e.InstanceId,MediaEpoch=e.MediaEpoch.Value,
                     SourceId=MovieIdentity.SourceId(e.SourcePath,e.SourceVersion),SourcePath=e.SourcePath,MovieKey=MovieIdentity.GetKey(e.SourcePath),
-                    StartedUtc=e.ObservedAtUtc,Mode=mode,TimeZoneId=zone.Id}, Last=e
+                    StartedUtc=e.ObservedAtUtc,Mode=mode,TimeZoneId=zone.Id,Interruptions=0},
+                // A sequence hole before the first permitted observation
+                // cannot bridge into a prior session. This is a fresh anchor.
+                Last=e.Quality==ObservationQuality.Gap ? e with { Quality=ObservationQuality.Observed } : e
             };
             active[e.InstanceId]=current;
         }
@@ -40,7 +48,22 @@ public sealed class SessionTracker
         {
             var previous=current.Last;
             long dt=Math.Max(0,e.MonotonicMs-previous.MonotonicMs);
-            bool gap=e.Kind is PlaybackEventKind.Gap or PlaybackEventKind.Suspended || e.Quality==ObservationQuality.Gap;
+            bool interrupted=e.Kind is PlaybackEventKind.Gap or PlaybackEventKind.Suspended || e.Quality==ObservationQuality.Gap;
+            bool restarting=previous.Kind is PlaybackEventKind.Gap or PlaybackEventKind.Suspended || previous.Quality==ObservationQuality.Gap;
+            // Both backends send regular samples even when paused. Treat a
+            // missing heartbeat as an interruption even if Windows never
+            // delivered a suspend notification. Wall time alone is not a gap.
+            // A confirmed reconnect excludes only the preceding interval.
+            // Preserve the actual quality of the new sample for the next pair.
+            bool gap=afterReconnect || interrupted || restarting || dt>30_000 || e.MonotonicMs<previous.MonotonicMs;
+            if(gap && !restarting)
+            {
+                string reason=e.Kind==PlaybackEventKind.Suspended ? "Suspended" : interrupted || afterReconnect ? "Gap" : "ObservationTimeout";
+                current.Record=current.Record.Interrupted(reason,previous.ObservedAtUtc,interrupted ? null : e.ObservedAtUtc);
+                current.Segments.End(reason);
+            }
+            else if (restarting && !interrupted)
+                current.Record=current.Record.EndInterruption(e.ObservedAtUtc);
             long stay=!gap && previous.State is PlaybackState.Playing or PlaybackState.Paused ? dt : 0;
             long played=0;
             if(!gap && previous.State==PlaybackState.Playing && e.Kind is not (PlaybackEventKind.Seeked or PlaybackEventKind.PositionDiscontinuity) && previous.PositionMs is {} from && e.PositionMs is {} to)
@@ -56,11 +79,11 @@ public sealed class SessionTracker
             }
             current.Record=current.Record with {StayMs=current.Record.StayMs+stay,PlayedMs=current.Record.PlayedMs+played};
             current.Record=current.Record with {IsValid=current.Record.StayMs>10000};
-            AddDays(current,previous.ObservedAtUtc,dt,stay,played);
+            if (!gap) AddDays(current,previous.ObservedAtUtc,dt,stay,played);
             current.Segments.Observe(current.Record,previous,e,played);
             RefreshShortDays(current);
-            if(e.Kind!=PlaybackEventKind.Snapshot)
-                current.Timeline.Add(new(current.Record.SessionId,e.Sequence,e.ObservedAtUtc,e.Kind.ToString(),e.PositionMs)
+            if(current.Record.Mode==CaptureMode.Detailed && (e.Kind!=PlaybackEventKind.Snapshot || (gap && !restarting)))
+                current.Timeline.Add(new(current.Record.SessionId,e.Sequence,e.ObservedAtUtc,gap && !restarting?"Gap":e.Kind.ToString(),e.PositionMs)
                 {RateIsEstimated=e.RateIsEstimated,RateWindowStartUtc=e.RateWindowStartMs is {} start&&start>=0&&start<=e.MonotonicMs
                     ? e.ObservedAtUtc.AddMilliseconds(start-e.MonotonicMs):null});
             current.Last=e;
@@ -81,6 +104,31 @@ public sealed class SessionTracker
         return Snapshot(closed);
     }
     public void SetNextCaptureMode(CaptureMode nextMode)=>mode=nextMode;
+    // Apply appends to the segment and event lists. Keep their cursors, plus
+    // the few mutable fields of this player, until its sealed write commits.
+    public Action PrepareRollback(Guid instance)
+    {
+        bool known=sequences.TryGetValue(instance,out var sequence);
+        active.TryGetValue(instance,out var prior);
+        int segments=prior?.Segments.Finished.Count??0, events=prior?.Timeline.Count??0;
+        var last=prior?.Last;
+        var record=prior?.Record;
+        var current=prior?.Segments.Current;
+        var days=prior?.Days.ToDictionary();
+        return () =>
+        {
+            if (known) sequences[instance]=sequence;
+            else sequences.Remove(instance);
+            if (prior==null) { active.Remove(instance); return; }
+            prior.Segments.Finished.RemoveRange(segments,prior.Segments.Finished.Count-segments);
+            prior.Timeline.RemoveRange(events,prior.Timeline.Count-events);
+            prior.Last=last!;
+            prior.Record=record!;
+            prior.Segments.Current=current;
+            prior.Days=days!;
+            active[instance]=prior;
+        };
+    }
     public string ExportCheckpoint()=>JsonSerializer.Serialize(new TrackerCheckpoint(enabled,mode,active,sequences));
     public void ImportCheckpoint(string json)
     {
@@ -93,6 +141,25 @@ public sealed class SessionTracker
     {
         if(!active.Remove(instanceId,out var state))return EngineUpdate.Empty;
         Close(state,state.Last,"Disconnected");return Snapshot([state]);
+    }
+    public void RememberProcess(Guid instanceId,PlayerProcess owner)
+    {
+        if(active.TryGetValue(instanceId,out var state))state.Owner??=owner;
+    }
+
+    public IEnumerable<Guid> IdentifiedInstances=>active.Where(pair=>pair.Value.Owner.HasValue).Select(pair=>pair.Key);
+    public EngineUpdate RecoverExited(IReadOnlySet<Guid> restored,Func<PlayerProcess,bool> confirmedExit)
+    {
+        var ended=new List<ActiveSession>();
+        foreach(var (id,state) in active.ToArray())
+        {
+            if(!restored.Contains(id) || state.Owner is not { Id:>0, StartedFileTime:>0 } owner || !confirmedExit(owner))continue;
+            state.Record=state.Record.Interrupted("Interrupted",state.Last.ObservedAtUtc);
+            Close(state,state.Last,"Interrupted");
+            active.Remove(id);
+            ended.Add(state);
+        }
+        return Snapshot(ended);
     }
     public IReadOnlyList<Guid> ActiveInstances=>active.Keys.ToArray();
     public IReadOnlyList<SessionRecord> CurrentSessions=>active.Values.Select(x=>x.Record).ToArray();
@@ -148,6 +215,8 @@ public sealed class SessionTracker
     public sealed record TrackerCheckpoint(bool Enabled,CaptureMode Mode,Dictionary<Guid,ActiveSession> Active,Dictionary<Guid,long> Sequences);
     public sealed class ActiveSession
     {
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public PlayerProcess? Owner {get;set;}
         public required SessionRecord Record {get;set;}
         public required PlaybackEvent Last {get;set;}
         public Dictionary<DateOnly,SessionDayRecord> Days {get;set;}=[];

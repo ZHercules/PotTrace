@@ -39,9 +39,9 @@ namespace PotTrace.Compatibility
         // Only report a live renderer if the same bound surface actually presents a new frame.
         public static int Observe(int pid, long created)
         {
-            const long tag = 15800 + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32 - 4;
+            const long tag = 16456 + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32 - 4;
             var name = string.Format(System.Globalization.CultureInfo.InvariantCulture,
-                @"Local\PotTrace.Face5.{0}.{1}", pid, created);
+                @"Local\PotTrace.Face7.{0}.{1}", pid, created);
             using (var memory = MemoryMappedFile.OpenExisting(name, MemoryMappedFileRights.Read))
             using (var status = memory.CreateViewAccessor(0, 52, MemoryMappedFileAccess.Read))
             using (var api = memory.CreateViewAccessor(tag, 4, MemoryMappedFileAccess.Read))

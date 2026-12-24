@@ -1,9 +1,73 @@
 using Microsoft.Data.Sqlite;
+using System.Security.Cryptography;
+using System.Text.Json;
 namespace PotTrace.Storage;
+
+public sealed record MovieFavoriteGroup(string Name,bool Favorite);
+public sealed record MovieFavoritePreview(MovieFavoriteGroup[] Groups,bool Returning,string? PreviousName,
+    bool Suggested,string Stamp);
 
 /// <summary>Edits display metadata. Playback identities and their facts stay unchanged.</summary>
 public sealed class MovieLibrary(Database database)
 {
+    public MovieFavoritePreview PreviewFavorites(Guid[] sources)
+    {
+        using var c=database.Open();
+        using var tx=c.BeginTransaction(deferred:true);
+        return PreviewFavorites(c,tx,sources.ToHashSet());
+    }
+
+    private static MovieFavoritePreview PreviewFavorites(SqliteConnection c,SqliteTransaction tx,HashSet<Guid> ids)
+    {
+        using var cmd=Database.Command(c,tx,"""
+            SELECT sg.SourceId,sg.GroupId,m.DisplayName,f.GroupId IS NOT NULL,h.PreviousGroup,
+                coalesce(g.DisplayName,p.OriginalName,sg.OriginalName),prior.GroupId IS NOT NULL
+            FROM json_each($ids) j CROSS JOIN SourceGroup sg ON sg.SourceId=j.value
+            JOIN LibraryMovie m ON m.GroupId=sg.GroupId
+            LEFT JOIN RecordFavorite f ON f.GroupId=m.GroupId
+            LEFT JOIN SourceHistory h ON h.Step=(SELECT max(Step) FROM SourceHistory WHERE SourceId=sg.SourceId)
+            LEFT JOIN LibraryGroup g ON g.GroupId=h.PreviousGroup
+            LEFT JOIN SourceGroup p ON p.SourceId=g.PrimaryId
+            LEFT JOIN RecordFavorite prior ON prior.GroupId=h.PreviousGroup
+            WHERE EXISTS(SELECT 1 FROM Session s WHERE s.SourceId=sg.SourceId AND s.Valid=1)
+            ORDER BY sg.SourceId
+            """,("$ids",JsonSerializer.Serialize(ids)));
+        var groups=new Dictionary<string,MovieFavoriteGroup>();
+        var membership=new List<(Guid Source,string Group)>();
+        string? previous=null,previousName=null;
+        bool suggested=false;
+        using var rows=cmd.ExecuteReader();
+        while(rows.Read())
+        {
+            membership.Add((rows.GetGuid(0),rows.GetString(1)));
+            groups.TryAdd(rows.GetString(1),new(rows.GetString(2),rows.GetBoolean(3)));
+            if(ids.Count==1 && !rows.IsDBNull(4))
+            {
+                previous=rows.GetString(4);
+                previousName=rows.GetString(5);
+                suggested=rows.GetBoolean(6);
+            }
+        }
+        if(ids.Count==0 || ids.Count!=membership.Count) throw new InvalidOperationException("Selection changed");
+        if(ids.Count>1) suggested=groups.Values.Any(g=>g.Favorite);
+        var bytes=JsonSerializer.SerializeToUtf8Bytes(new {
+            groups,members=membership.Select(m=>new {m.Source,m.Group}),previous,previousName,suggested
+        });
+        return new(groups.Values.ToArray(),previous!=null,previousName,suggested,Convert.ToHexString(SHA256.HashData(bytes)));
+    }
+
+    private static string ApplyFavorite(SqliteConnection c,SqliteTransaction tx,string key,bool? favorite)
+    {
+        if(favorite.HasValue)
+        {
+            using var cmd=Database.Command(c,tx,favorite.Value ?
+                "INSERT OR IGNORE INTO RecordFavorite VALUES($key)" :
+                "DELETE FROM RecordFavorite WHERE GroupId=$key",("$key",key));
+            cmd.ExecuteNonQuery();
+        }
+        return key;
+    }
+
     public async Task<string?> GetDisplayNameAsync(Guid source,CancellationToken ct)
     {
         using var c=database.Open();
@@ -35,12 +99,14 @@ public sealed class MovieLibrary(Database database)
         },ct);
 
     public Task<string> MergeAsync(IReadOnlyList<Guid> sources,Guid primary,string name,
-        IReadOnlyDictionary<Guid,string> fingerprints,CancellationToken ct) =>
+        IReadOnlyDictionary<Guid,string> fingerprints,CancellationToken ct,bool? favorite=null,string? expected=null) =>
         WriteAsync((c,tx)=>{
             string title=Name(name);
             var ids=sources.Distinct().ToHashSet();
             if(ids.Count<2 || !ids.Contains(primary) || fingerprints.Keys.Any(id=>!ids.Contains(id)))
                 throw new ArgumentException("Choose at least two sources and a primary source from that selection");
+            var preview=PreviewFavorites(c,tx,ids);
+            if(expected!=null && expected!=preview.Stamp) throw new InvalidOperationException("Selection changed");
             var previous=ids.ToDictionary(id=>id,id=>Membership(c,tx,id));
             string key=previous[primary];
             using var check=Database.Command(c,tx,"SELECT Kind=1 AND (SELECT count(*) FROM SourceGroup WHERE GroupId=$key)=$size FROM LibraryGroup WHERE GroupId=$key",
@@ -65,7 +131,7 @@ public sealed class MovieLibrary(Database database)
                 ct.ThrowIfCancellationRequested();
                 SetFingerprint(c,tx,id,fingerprints.GetValueOrDefault(id));
             }
-            return key;
+            return ApplyFavorite(c,tx,key,favorite??preview.Suggested);
         },ct);
 
     public Task UpdateFingerprintsAsync(IReadOnlyDictionary<Guid,string?> fingerprints,CancellationToken ct) =>
@@ -78,8 +144,10 @@ public sealed class MovieLibrary(Database database)
             return true;
         },ct);
 
-    public Task<string> DetachAsync(Guid source,CancellationToken ct) =>
+    public Task<string> DetachAsync(Guid source,CancellationToken ct,bool? favorite=null,string? expected=null) =>
         WriteAsync((c,tx)=>{
+            if(expected!=null && expected!=PreviewFavorites(c,tx,[source]).Stamp)
+                throw new InvalidOperationException("Selection changed");
             string key=Membership(c,tx,source);
             using var previous=Database.Command(c,tx,"SELECT PreviousGroup FROM SourceHistory WHERE SourceId=$id ORDER BY Step DESC LIMIT 1",
                 ("$id",source.ToString()));
@@ -88,13 +156,13 @@ public sealed class MovieLibrary(Database database)
                 using var remove=Database.Command(c,tx,"DELETE FROM SourceHistory WHERE Step=(SELECT max(Step) FROM SourceHistory WHERE SourceId=$id)",
                     ("$id",source.ToString()));remove.ExecuteNonQuery();
                 Move(c,tx,source,prior);
-                return prior;
+                return ApplyFavorite(c,tx,prior,favorite);
             }
             using var count=Database.Command(c,tx,"SELECT count(*) FROM SourceGroup WHERE GroupId=$key",("$key",key));
             if(Equals(count.ExecuteScalar(),1L))return key;
             // Explicitly separate a same-name source from its automatic group.
             var alone=NewGroup(c,tx,source,2);
-            Move(c,tx,source,alone);return alone;
+            Move(c,tx,source,alone);return ApplyFavorite(c,tx,alone,favorite);
         },ct);
 
     private static void SetFingerprint(SqliteConnection c,SqliteTransaction tx,Guid source,string? value)

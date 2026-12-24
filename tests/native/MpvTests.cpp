@@ -4,6 +4,21 @@
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"failed line %d\n",__LINE__); return 1; } } while(0)
 int main() {
     using namespace pottrace::mpv;
+    SnapshotGate gate;
+    int count=0;
+    auto offer=[&](Sample point){gate.offer(point,[&](Sample){++count;});};
+    offer({0,0,1,"MediaOpened","Playing"});
+    for(int i=1;i<=19;i++)offer({i*100,i*100,1,"Snapshot","Playing"});
+    long long beforeSeek=0;
+    gate.offer({2000,20000,1,"Seeked","Playing"},[&](Sample p){if(p.kind=="Snapshot")beforeSeek=p.position;});
+    CHECK(beforeSeek==1900 && count<=10);
+    offer({2100,20100,1,"Paused","Paused"});
+    count=0;
+    for(int i=1;i<=31;i++)offer({2100+i*100,20100,1,"Snapshot","Paused"});
+    CHECK(count==3);
+    gate=SnapshotGate{};
+    offer({5300,0,1,"MediaOpened","Playing"});
+    CHECK(count==4);
     Sampler s;
     // A queue entry alone must not create any session.
     CHECK(!s.tick(10, 0, 1, false, false));

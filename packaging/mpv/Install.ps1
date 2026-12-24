@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$MpvDirectory, [string]$Destination, [switch]$AcceptMetrics,
-    [string]$AssetDirectory, [switch]$DownloadModels, [string[]]$Components, [switch]$ConfigureEnvironment,[switch]$ColdShortcut
+    [string]$AssetDirectory, [switch]$DownloadModels, [string[]]$Components, [switch]$ConfigureEnvironment,[switch]$StartMenuShortcut
 )
 $ErrorActionPreference='Stop'
 $zh=[Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'zh'
@@ -111,4 +111,4 @@ try {
 Write-Output (Get-Text '已创建独立播放器。请用以下程序打开影片' 'Open your videos with the new portable player')
 Write-Output "$Destination\mpv.exe"
 Write-Output "$Destination\app\PotTrace.exe"
-if($ColdShortcut){Set-MpvShortcut $Destination $true}
+if($StartMenuShortcut){Set-MpvShortcut $Destination $true}

@@ -21,8 +21,8 @@ public partial class MainWindow
             var info = JsonSerializer.Deserialize<Installation>(File.ReadAllText(file));
             if (info is not {Product: "Standard" or "Studio", Components: not null, Package: not null}) return;
             installation = info;
-            ProductBadge.Text = (host.IsMpv ? "mpv  ·  " : "PotTrace  ") + info.Product;
-            ProductBadge.ToolTip = $"v{info.Version} · {info.Edition}";
+            EditionBadge.Text = (host.IsMpv ? "mpv  ·  " : "") + info.Product;
+            EditionBadge.ToolTip = $"v{info.Version} · {info.Edition}";
             ComponentsMenu.Visibility = Visibility.Visible;
             if (info.Components.Contains("Beauty")) StudioPanel.Visibility = Visibility.Visible;
         }

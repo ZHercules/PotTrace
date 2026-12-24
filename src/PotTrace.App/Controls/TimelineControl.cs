@@ -10,16 +10,47 @@ namespace PotTrace.App.Controls;
 public sealed class TimelineControl:FrameworkElement
 {
     private IReadOnlyList<SegmentRecord> segments=[];
+    private IReadOnlyList<ObservationBreak> breaks=[];
     private readonly List<(Rect Bounds,string Text)> tips=[];
-    public void SetSegments(IReadOnlyList<SegmentRecord> value){segments=value;InvalidateVisual();}
+    public void SetSegments(IReadOnlyList<SegmentRecord> value, ObservationSummary? quality=null)
+    {
+        segments=value;
+        breaks=quality?.Breaks??[];
+        tips.Clear();
+        ToolTip=null;
+        InvalidateVisual();
+    }
     public TimelineControl(){MouseMove+=(_,e)=>{var p=e.GetPosition(this);ToolTip=tips.FirstOrDefault(x=>x.Bounds.Contains(p)).Text;};SizeChanged+=(_,_)=>InvalidateVisual();}
     protected override void OnRender(DrawingContext dc)
     {
         base.OnRender(dc);tips.Clear();double w=Math.Max(10,ActualWidth-24),h=ActualHeight;
         Brush foreground=TryFindResource("MutedBrush") as Brush??Brushes.Gray;
         dc.DrawRectangle(TryFindResource("PanelBrush") as Brush??Brushes.DarkGray,null,new Rect(0,0,ActualWidth,h));
-        if(segments.Count==0){Text(dc,L.T("当前会话没有超过 5 秒的播放片段"),12,25,foreground);return;}
-        var origin=segments.Min(x=>x.StartedUtc);double total=Math.Max(1,(segments.Max(x=>x.EndedUtc)-origin).TotalMilliseconds);
+        if(segments.Count==0 && breaks.Count==0){Text(dc,L.T("当前会话没有超过 5 秒的播放片段"),12,25,foreground);return;}
+        var origin=segments.Select(x=>x.StartedUtc).Concat(breaks.Select(x=>x.StartUtc)).Min();
+        var finish=segments.Select(x=>x.EndedUtc).Concat(breaks.Select(x=>x.EndUtc??x.StartUtc)).Max();
+        double total=Math.Max(1,(finish-origin).TotalMilliseconds);
+        var pen=new System.Windows.Media.Pen(foreground,1.5);
+        foreach(var point in breaks)
+        {
+            double start=12+w*Math.Clamp((point.StartUtc-origin).TotalMilliseconds/total,0,1);
+            var label=point.StartUtc.LocalDateTime.ToString("HH:mm:ss.fff");
+            double width=0;
+            if(point.EndUtc is {} end)
+            {
+                width=w*Math.Max(0,(end-point.StartUtc).TotalMilliseconds/total);
+                label+=" — "+end.LocalDateTime.ToString("HH:mm:ss.fff");
+            }
+            if(width<3) dc.DrawLine(pen,new Point(start,12),new Point(start,46));
+            else
+            {
+                dc.PushClip(new RectangleGeometry(new Rect(start,16,width,26)));
+                for(double x=start-26;x<=start+width;x+=6)
+                    dc.DrawLine(pen,new Point(x,42),new Point(x+26,16));
+                dc.Pop();
+            }
+            tips.Add((new Rect(start-1,12,Math.Max(3,width),34),L.T("检测到中断")+" · "+label));
+        }
         foreach(var item in segments)
         {
             double start=Math.Clamp((item.StartedUtc-origin).TotalMilliseconds,0,total),duration=Math.Max(1,(item.EndedUtc-item.StartedUtc).TotalMilliseconds);

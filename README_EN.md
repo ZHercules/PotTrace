@@ -1,14 +1,20 @@
+<p align="center">
+  <img src="docs/assets/pottrace-logo.png" alt="PotTrace logo" width="192" height="192">
+</p>
+
 # PotTrace
 
 [简体中文](README.md) · **English**
 
 PotTrace tracks local video playback in **PotPlayer and mpv on Windows 11 x64**. See how often you open each movie, how long you watch and which scenes you replay. Each player keeps its own local history. Studio adds real-time face and body effects in the video window.
 
-**[Download v0.3.4 and checksums](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.4)** · [Choose a package](#choose-a-package) · [PotPlayer setup](#potplayer-setup) · [mpv setup](#mpv-setup) · [Compatibility](#compatibility) · [Studio](#studio) · [How tracking works](#how-tracking-works) · [Troubleshooting](#troubleshooting) · [❤️ Support PotTrace](#support-pottrace) · [Build and test](#build-and-test)
+**[Download the v0.4.0 pre-release and checksums](https://github.com/ZHercules/PotTrace/releases/tag/v0.4.0)** · [Choose a package](#choose-a-package) · [PotPlayer setup](#potplayer-setup) · [mpv setup](#mpv-setup) · [Compatibility](#compatibility) · [Studio](#studio) · [How tracking works](#how-tracking-works) · [Troubleshooting](#troubleshooting) · [❤️ Support PotTrace](#support-pottrace) · [Build and test](#build-and-test)
 
-> **v0.3.4 is an optional update. If your current installation works well, you can keep using it without reinstalling.**
+> **Update directly from v0.3.3 or v0.3.4. A successful upgrade to v0.4.0 is irreversible.** Back up the database and exit the player, panel and tray app. Choose [Update or a full installer](#updating-an-existing-installation) for the same player, Windows build, components and Lite / Full edition.
 
-This release accepts more player versions and brings both installers the same checks, change preview, repair tools and uninstall confirmation. [Update and Upgrade](#updating-an-existing-installation) reuse matching runtime and model files.
+> The update preserves history and settings. Privacy protection is off by default. You can choose what to record and which entries guests can see. Keep your offline recovery code in a separate safe place. [Maintenance](docs/maintenance.md) · [Upgrade tests](docs/v0.4.0-upgrade-validation.md)
+
+**New in this release**　Search individual sessions and organize them in batches with favorites, tags and lists. Studio adds a [body mesh](docs/studio-body-grid.md) and improves [pre-rendering and frame buffering](docs/studio-installed-prerender.md), [playback speed changes and body contours](docs/potplayer-speed-and-contours.md).
 
 ## Language
 
@@ -21,7 +27,7 @@ All packages include English and Simplified Chinese interfaces.
 | English launcher | Chinese launcher | Purpose |
 | --- | --- | --- |
 | `Install.cmd` | `快速安装.cmd` | Install or upgrade |
-| `Manage.cmd` | `组件管理.cmd` | Change, repair or roll back components |
+| `Manage.cmd` | `组件管理.cmd` | Change or repair components |
 | `Check.cmd` | `兼容性检测.cmd` | Run read-only compatibility checks |
 | `Uninstall.cmd` | `快速卸载.cmd` | Remove PotTrace and keep history |
 
@@ -31,26 +37,26 @@ Choose the column for your player. Standard tracks playback. Studio also offers 
 
 | Edition | PotPlayer download | mpv download | Requirements |
 | --- | --- | --- | --- |
-| Standard Lite | [PotPlayer Standard Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-standard-lite.zip) | [mpv Standard Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-standard-lite.zip) | Tracking. Requires .NET 10 Desktop Runtime x64. |
-| Standard Full | [PotPlayer Standard Full](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-standard-full.zip) | [mpv Standard Full](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-standard-full.zip) | Tracking with the runtime included. |
-| Studio Lite | [PotPlayer Studio Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-studio-lite.zip) | [mpv Studio Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-studio-lite.zip) | Tracking and effects. Supply the runtime, graphics library and required models. |
-| Studio Full | [PotPlayer Studio Full](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-studio-full.zip) | [mpv Studio Full](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-studio-full.zip) | Tracking and effects with the runtime, graphics library and offline models included. |
+| Standard Lite | [PotPlayer Standard Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-standard-lite.zip) | [mpv Standard Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-standard-lite.zip) | Tracking. Requires .NET 10 Desktop Runtime x64. |
+| Standard Full | [PotPlayer Standard Full](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-standard-full.zip) | [mpv Standard Full](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-standard-full.zip) | Tracking with the runtime included. |
+| Studio Lite | [PotPlayer Studio Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-studio-lite.zip) | [mpv Studio Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-studio-lite.zip) | Tracking and effects. Supply the runtime, graphics library and required models. |
+| Studio Full | [PotPlayer Studio Full](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-studio-full.zip) | [mpv Studio Full](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-studio-full.zip) | Tracking and effects with the runtime, graphics library and offline models included. |
 
-You need an existing copy of the matching player. Download the corresponding `.zip.sha256` file from the [release page](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.4). GitHub's **Source code** archives are for developers.
+You need an existing copy of the matching player. Download the corresponding `.zip.sha256` file from the [release page](https://github.com/ZHercules/PotTrace/releases/tag/v0.4.0). GitHub's **Source code** archives are for developers.
 
 ## Updating an existing installation
 
 | Goal | PotPlayer | mpv |
 | --- | --- | --- |
-| Update a regular v0.3.2 or v0.3.3 installation with the same components and Lite / Full edition | [Update](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-update.zip) | [Update](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-update.zip) |
-| Move from v0.3.4 Standard to Studio in the same Lite / Full edition | [Upgrade](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-upgrade.zip) | [Upgrade](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-upgrade.zip) |
-| Windows cannot start the regular build because CET support is incomplete | [Win10 Studio Full installer](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win10-x64-potplayer-dev-studio-full.zip) · [Update from v0.3.3 compatibility build](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win10-x64-potplayer-dev-update.zip) | No separate package |
+| Update a regular v0.3.3 or v0.3.4 installation with the same components and Lite / Full edition | [Update](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-update.zip) | [Update](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-update.zip) |
+| Move from v0.4.0 Standard to Studio in the same Lite / Full edition | [Upgrade](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-upgrade.zip) | [Upgrade](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-upgrade.zip) |
+| Windows cannot start the regular build because CET support is incomplete | [Win10 Studio Full installer](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win10-x64-potplayer-dev-studio-full.zip) · [Update from the v0.3.3 or v0.3.4 compatibility build](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win10-x64-potplayer-dev-update.zip) | No separate package |
 
 **Windows 10 compatibility build** only for the CET startup issue. The history and effects windows run without CET hardware stack protection. System and player protection settings stay unchanged. Keep the regular build if it works on your system.
 
 1. Back up your database. Exit the player, tray app and effects panel. For an older installation, download the matching ZIP above and verify its checksum. Use a complete installer for first use, switching Lite / Full or repairing an unrecognized installation.
 2. Extract and run **Update.cmd** or **Upgrade.cmd**. Select the installed player. For mpv, select the portable copy containing `Data`. To update and add Studio, run Update first and then Upgrade.
-3. Review the changes before applying. Setup reuses files with matching hashes and asks before downloading missing resources. For offline use, place the resource ZIPs listed in the preview alongside the extracted maintenance folder. Rollback restores the previous program and keeps current history.
+3. Review the changes before applying. Setup reuses files with matching hashes and asks before downloading missing resources. For offline use, place the resource ZIPs listed in the preview alongside the extracted maintenance folder. Updates to v0.4.0 are permanent.
 
 ## Compatibility
 
@@ -78,12 +84,12 @@ Both players include **Check.cmd** for read-only checks and **Manage.cmd** for t
 
 **PotPlayer** — Check the file version of `PotPlayer64.dll` in the player folder. Studio supports local SDR video. Its D3D11 path accepts 8-bit BGRA or RGBA frames from the confirmed video window.
 
-| PotPlayer x64 | Studio renderer | Settings and installation in v0.3.4 |
+| PotPlayer x64 | Studio renderer | Settings and installation in v0.4.0 |
 | --- | --- | --- |
 | 1.7.23172.0 | Built-in Direct3D 11 | Keeps the current user's registry settings and renderer. Setup checks the registered player path and hashes of the launcher and core DLL. First installation requires an empty private external filter list. |
 | 1.7.22859.0 | Default EVR | Requires an existing `PotPlayerMini64.ini` in UTF-16LE with a BOM. Setup registers the capture filter in the profile. Uninstall removes that registration. |
 
-PotTrace v0.3.4 also accepts an existing UTF-16LE INI on 1.7.23172.0. Studio effects require `VideoRen2=15` under `[Settings]`. Live playback validation for that configuration is pending.
+PotTrace v0.4.0 also accepts an existing UTF-16LE INI on 1.7.23172.0. Studio effects require `VideoRen2=15` under `[Settings]`. Live playback validation for that configuration is pending.
 
 Run **Check.cmd** to inspect a player without changing it. **Manage.cmd** shows the reason for each failure and can export a redacted local report. Renderer repair is optional and creates a separate backup. Review the target first. Other players using the same registry profile may be affected. Use **Undo repair** to reverse the change. Uninstalling does not undo renderer repair. [Installation details in Chinese](docs/installation.md)
 
@@ -92,7 +98,7 @@ Run **Check.cmd** to inspect a player without changing it. **Manage.cmd** shows 
 Verify the ZIP before extracting it. Keep the matching checksum in the same directory. In PowerShell, substitute your downloaded filename. A result of `True` means the hash matches.
 
 ```powershell
-$zip = '.\v0.3.4-win11-x64-potplayer-dev-standard-lite.zip'
+$zip = '.\v0.4.0-win11-x64-potplayer-dev-standard-lite.zip'
 $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -eq $expected
 ```
@@ -100,10 +106,22 @@ $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 ### mpv setup
 
 1. Extract the mpv package, run **Install.cmd** and choose the original `mpv.exe`. Select components and click **Create portable copy**. The new `PotTrace-mpv-Standard` or `PotTrace-mpv-Studio` folder leaves the original player and file associations intact. Studio Lite accepts the `studio/offline` directory from PotPlayer Studio Full.
-2. Open a local video with **mpv.exe in the new folder**. Use **Ctrl+Alt+P** for history. Detailed tracking is enabled by default. An optional Start menu shortcut, **Ctrl+Alt+Shift+P**, can launch statistics when the background app is closed.
+2. Open a local video with **mpv.exe in the new folder**. Use **Ctrl+Alt+P** for history. Detailed tracking is enabled by default. You can also add a Start menu shortcut.
 3. With Studio in the foreground, press **Ctrl+Alt+M** for the panel, **Ctrl+Alt+B** to toggle effects and hold **Ctrl+Alt+O** to compare. Pausing tracking keeps the preview available.
 
 mpv samples local video at roughly 100 ms intervals. It excludes URLs, UNC paths, images and audio-only files.
+
+### Customize shortcuts
+
+In current source builds, type a new combination and save it. To undo your changes, restore defaults and save again.
+
+| Action | Default | Where to change it |
+| --- | --- | --- |
+| Open playback statistics | `Ctrl+Alt+H` for PotPlayer or `Ctrl+Alt+P` for mpv | Statistics settings |
+| Show the panel, toggle effects, hold to compare | `Ctrl+Alt+M`, `Ctrl+Alt+B`, `Ctrl+Alt+O` | Studio shortcuts in the panel |
+| Undo, redo | `Ctrl+Z`, `Ctrl+Y` | Studio shortcuts, active in the panel only |
+
+Combine Ctrl, Alt, Shift or Win with a letter, digit or F1–F11. Start menu shortcuts have no global hotkey. If another app or Windows has claimed the combination, choose a different one.
 
 ### Upgrading an existing mpv copy
 
@@ -111,10 +129,10 @@ Back up the database from the File menu. Exit the player, tray app and panel bef
 
 | Existing copy | Steps |
 | --- | --- |
-| Has `app/mpv-managed.json`, including copies created by the refreshed v0.3.2 installer | Run **Manage.cmd** in the target package, select the portable copy’s `mpv.exe`, review the version and components, then apply. This preserves Data and the private channel ID. |
+| Managed v0.3.3 or v0.3.4 copy with `app/mpv-managed.json` | Run **Manage.cmd** in the target package, select the portable copy’s `mpv.exe`, review the version and components, then apply. This preserves Data and the private channel ID. |
 | Older copy without the marker | Install from the original mpv into a new directory and restore the backup. Keep the old copy until you verify the new one. Never create a marker manually or copy `mpv.id`. |
 
-Check for updates manually from the history window or manager. Rollback restores the previous program and components while preserving the current database. **Uninstall.cmd** keeps history by default and requires extra confirmation to delete data. [Maintenance guide](docs/mpv.md#components-and-maintenance) · [Playback validation in Chinese](docs/mpv-parity-validation.md)
+Check for updates manually from the history window or manager. Update to v0.4.0 before adding Studio. **Uninstall.cmd** keeps history by default and requires extra confirmation to delete data. [Maintenance guide](docs/mpv.md#components-and-maintenance) · [Playback validation in Chinese](docs/mpv-parity-validation.md)
 
 ## Studio
 
@@ -128,10 +146,12 @@ Open a local SDR movie with tracking enabled. Choose **Beauty & body** in the hi
 | --- | --- |
 | Basic beauty | GPU smoothing, brightness and skin warmth without AI models |
 | Precision face | Smoothing, face slimming and resizing, eye enlargement, face mesh, manual edits, undo and redo |
-| Body | Head size, waist, leg width and length, smoothing and lightening. Unreliable pose estimates skip affected adjustments. |
+| Body | Head size, waist, leg width and length, smoothing and lightening. An optional mesh shows joints and contours. Uncertain poses reduce or skip local adjustments. |
 | Person sync | Temporary letters such as A, B and C identify people within the current movie. Manual edits can return after a cut. Sliders apply globally. Changing movies clears person data. |
 
-Use one player instance and keep the filename in its title. Studio needs a confirmed session and video window. Pausing immediately after opening a file can delay the connection. Playback and paused previews depend on the supported renderer. HDR is unsupported. Occlusion, profile views and fast motion can affect tracking.
+Studio uses player signals to identify the current movie and video window. Statistics locks, recording preferences, directory rules and hiding history leave Studio unchanged. Turn effects off in Studio or use the effect toggle shortcut. Playback and paused previews depend on the supported renderer. HDR is unsupported.
+
+Fast turns, occlusion and uncertain tracking can temporarily reduce or disable individual adjustments. At high frame rates, automatic shaping can locate subjects in the background and verify contours in the current picture. Regular playback aligns the previous confirmed displacement field using local motion to reduce jitter. Each frame keeps its own image and masks. On PotPlayer’s built-in D3D11 renderer, automatic adjustments briefly delay the current picture to even out frame timing. The target delay is at most 25 ms and the audio clock stays unchanged. Playback takes priority when an effect misses its deadline. Studio never opens a second copy of the movie. Supported Studio installations offer an optional pre-rendering checkbox, off by default. PotPlayer can request more buffers the next time you open a video. mpv Studio includes a private runtime. Unsupported formats or clocks fall back to live processing. See [setup, buffer depth and timing tests](docs/studio-installed-prerender.md). See the [dynamic reserve, playlist and occlusion tests](docs/studio-dynamic-reserve-validation.md), [frame consistency tests](docs/studio-continuity-validation.md) and [measurements and limits](docs/studio-motion-validation.md).
 
 **Privacy.** PotTrace keeps video frames, face features and manual strokes out of the history database. Person features stay in memory for the current movie. The bundled MediaPipe notice says it may send performance and usage metrics to Google. Review this before opting into AI components. Standard and Basic beauty work without MediaPipe.
 
@@ -166,7 +186,7 @@ Both charts start in **Compact** mode. When empty space reaches 30%, the chart t
 
 Merging combines opens and time played. Heat is combined automatically only for verified sources with identical SHA-256 hashes. Use **Verify selected → Save verification**. If an offline source has the same timeline, select **All sources → Combine all sources by movie position**. This updates the chart and most-watched ranges for the current view. Different edits may show different scenes at the same position.
 
-### Data, upgrades and rollback
+### Data and upgrades
 
 PotPlayer uses `%LocalAppData%\PotTrace` by default. Each portable mpv copy uses its own `Data` folder. History lives in `pottrace.db` and preferences in `settings.json`. Filter by title and opening date or exclude folders under Settings.
 
@@ -174,9 +194,9 @@ PotPlayer uses `%LocalAppData%\PotTrace` by default. Each portable mpv copy uses
 - **File → Back up database** makes a backup. Restoring pauses tracking and retains a `pottrace.db.before-restore-<id>` copy.
 - Date filters select whole sessions. The detailed source filter also affects export and deletion for a selected movie. Check the source and session counts before deleting. A deleted active session stays deleted for the rest of that open.
 
-**PotPlayer upgrades** — Back up the database before upgrading. Exit both programs and install the new package over the same player. The installer compares versions offline. The UI asks before a downgrade. The command line warns and continues. **Components** opens the original package folder. Run **Manage.cmd** and reapply the selection to repair files. Uncheck Basic beauty to return to Standard.
+**PotPlayer upgrades** — Back up the database before upgrading. Exit both programs and install the new package over the same player. The installer compares versions offline. For releases older than v0.3.3, follow the previous instructions to reach v0.3.4 first. Both the UI and the command line block downgrades. **Components** opens the original package folder. Run **Manage.cmd** and reapply the selection to repair files. Uncheck Basic beauty to return to Standard.
 
-**Roll back** restores the previous application, graphics components and shortcuts while preserving current data. Previous versions and models use disk space until uninstall. Use a current uninstaller for Studio. Versions 0.2.0 and 0.2.1 share a database format. Opening a v0.1.0 database creates `pottrace.db.before-v2-<id>` before migration. To go back across a schema change, save the full current data folder and pair the old program with its pre-upgrade database.
+**After updating** use the current package to repair files or install a newer release. Keep your backups. Restoring a database or undoing a repair does not switch program versions.
 
 Use **Check for updates** in the history window to check GitHub manually, confirm a download and verify the matching maintenance package. You can also import a ZIP offline with its matching `.zip.sha256` file. Startup and playback never trigger update checks. The check sends no history or local settings.
 
@@ -212,7 +232,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Con
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 python -m unittest discover -s tests/probes
 .\scripts\dotnet.ps1 test tests/PotTrace.BeautyPreview.Tests -c Release
-.\scripts\publish.ps1 -Product Standard -Version 0.3.4-local
+.\scripts\publish.ps1 -Product Standard -Version 0.4.0-local
 ```
 
 For Studio, prepare the [image processing dependencies](probes/BeautyProbe/README.md) and the [pinned ReShade SDK](https://github.com/crosire/reshade/tree/18deaa52de0c425a78b329e9cb3c497281cd00ec). Set `$include` to its include directory and `$setup` to the pinned ReShade Addon installer. Use a clean output directory.
@@ -220,13 +240,13 @@ For Studio, prepare the [image processing dependencies](probes/BeautyProbe/READM
 ```powershell
 python probes/BeautyProbe/models.py fetch --person
 python probes/BeautyProbe/models.py verify --person
-.\scripts\publish.ps1 -Product All -Edition Both -Version 0.3.4 -ReShadeInclude $include -OfflineSetup $setup
-./scripts/publish-mpv.ps1 -Product All -Edition Both -Version 0.3.4 -ReShadeInclude $include -OfflineSetup $setup
-python tests/packaging/verify_mpv_editions.py 0.3.4
+.\scripts\publish.ps1 -Product All -Edition Both -Version 0.4.0 -ReShadeInclude $include -OfflineSetup $setup
+./scripts/publish-mpv.ps1 -Product All -Edition Both -Version 0.4.0 -ReShadeInclude $include -OfflineSetup $setup
+python tests/packaging/verify_mpv_editions.py 0.4.0
 python scripts/check-package-paths.py --index
 ```
 
-Packaging writes ZIP files and SHA-256 sidecars to `artifacts`. It checks manifests, paths, runtimes and collector consistency. Keep third-party binaries, models and personal test media out of Git.
+Packaging writes ZIP files such as `v0.4.0-win11-x64-potplayer-dev-studio-lite.zip` and their SHA-256 sidecars to `artifacts`. It checks manifests, paths, runtimes and collector consistency. Keep third-party binaries, models and personal test media out of Git.
 
 For the dedicated PotPlayer Windows 10 build, pass `-Product Studio -Edition Full -Win10Compat` with the same version and asset arguments. See the [maintenance package build instructions](docs/maintenance.md) for Update, Upgrade and resource indexes.
 

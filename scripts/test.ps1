@@ -10,6 +10,6 @@ try{
  & python tests/packaging/test_maintenance.py
  if($LASTEXITCODE -ne 0){throw 'Maintenance package tests failed'}
  Import-Module Pester -RequiredVersion 3.4.0
- $result=Invoke-Pester -Script tests/packaging/Install.Tests.ps1,tests/packaging/Maintenance.Tests.ps1 -PassThru
+ $result=Invoke-Pester -Script tests/packaging/Install.Tests.ps1,tests/packaging/Maintenance.Tests.ps1,tests/packaging/MpvForward.Tests.ps1 -PassThru
  if($result.FailedCount -gt 0){throw 'Packaging tests failed'}
 }finally{Pop-Location}

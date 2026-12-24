@@ -43,6 +43,18 @@ $history="$dest\Data\pottrace.db"
 [IO.File]::WriteAllText($history,'secret fixture')
 $ok=Inspect $dest
 Assert-Check ($ok.CoreReady -and $ok.VersionAction -eq 'Same' -and !$ok.CanFix -and !$ok.CanUndo) 'postflight'
+if($info.Product -eq 'Studio'){
+ $scriptFile="$dest\app\prerender\StudioFrames.py"
+ $originalScript=(Get-FileHash -LiteralPath $scriptFile).Hash
+ [IO.File]::Delete($scriptFile)
+ $missingScript=Inspect $dest
+ Assert-Check ($missingScript.CoreReady -and !$missingScript.StudioReady -and $missingScript.CanFix) 'private runtime damage not isolated'
+ & $manage -Action Repair -MpvDirectory $dest | Out-Null
+ Assert-Check ((Get-FileHash -LiteralPath $scriptFile).Hash -eq $originalScript) 'private runtime did not repair from package'
+ Repair Undo
+ Assert-Check (!(Test-Path -LiteralPath $scriptFile)) 'private runtime undo did not restore missing state'
+ [IO.File]::Copy("$Package\payload\app\prerender\StudioFrames.py",$scriptFile)
+}
 $plugin="$dest\portable_config\scripts\PotTrace.dll"
 $config="$dest\portable_config\mpv.conf"
 $other="$dest\portable_config\input.conf"

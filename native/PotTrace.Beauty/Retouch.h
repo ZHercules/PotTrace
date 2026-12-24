@@ -28,15 +28,30 @@ class FaceTracker {
         JawOffsets jaw{};
         Face fit{}; // before contour refinement and manual strokes
         std::optional<std::array<unsigned char,33>> detail{};
+        Point rawNose{},rawLeft{},rawRight{};
+        MotionStrength skin{},jawGain{},eyeGain{};
     };
     std::vector<Track> prior;
-    std::array<unsigned char,192> scene{};
+    static constexpr unsigned sceneEdge=32;
+    std::array<unsigned char,sceneEdge*sceneEdge*3> scene{};
+    // A panel can hold strokes across transitions between background
+    // detection and a full paused fit. Never reuse the other tracker's ID.
     int serial=0;
+    int limit=INT_MAX/2;
     FrameKey last{};
     unsigned width=0,height=0;
+    std::optional<MotionSample> previous;
+    bool gap=false;
 public:
+    FaceTracker()=default;
+    explicit FaceTracker(bool continuous) {
+        if (continuous) {serial=INT_MAX/2;limit=INT_MAX-1;}
+    }
     void reset();
     void match(FrameKey key,unsigned w,unsigned h,const std::vector<unsigned char>& rgb,std::vector<Face>& faces);
+    Segmentation analyze(FrameKey key,unsigned w,unsigned h,const std::vector<unsigned char>& rgb,
+                         std::vector<Face>& faces,MotionSample sample);
+    void missed(FrameKey key);
     void keep(const std::vector<int>& accepted);
 };
 void correctLandmarks(Face& f,const Edits& edits);

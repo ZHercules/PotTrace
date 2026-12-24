@@ -89,12 +89,14 @@ $stats=(Get-FileHash "$Studio\plugin\PlaybackStatistics - PotTrace.as").Hash
 Assert-Result ((Get-FileHash "$plugin\PlaybackStatistics - PotTrace.as").Hash -eq
  (Get-FileHash "$Standard\plugin\PlaybackStatistics - PotTrace.as").Hash) 'Original statistics extension mismatch'
 function Install-PendingStudio {
- $wrongText=if(!$Registry){Remove-CollectorOverride (Read-PlayerIni $ini) "$plugin\PotTrace.Collector.ax" ([bool](Read-State).HadTerminator)}
- $priorRenderer=if($Registry){$settings.GetValue('VideoRen2')}else{(Get-FileHash $ini).Hash}
+ $wrongText=if(!$Registry){Remove-CollectorOverride (Read-PlayerIni $ini) "$plugin\PotTrace.Collector.ax" ([bool](Read-State).HadTerminator) ([bool](Read-State).StudioFeed)}
+ $priorRenderer=if($Registry){$settings.GetValue('VideoRen2')}else{$wrongText}
  Install-Components 'Beauty'
  $d=Get-PlayerCompatibility $player $manifest
  Assert-Result ($d.CoreReady -and $d.StudioInstallable -and !$d.StudioReady -and (Read-State).Components -contains 'Beauty') 'Pending Studio was not installed'
- $currentRenderer=if($Registry){$settings.GetValue('VideoRen2')}else{(Get-FileHash $ini).Hash}
+ $currentRenderer=if($Registry){$settings.GetValue('VideoRen2')}else{
+  Remove-CollectorOverride (Read-PlayerIni $ini) "$plugin\PotTrace.Collector.ax" ([bool](Read-State).HadTerminator) ([bool](Read-State).StudioFeed)
+ }
  Assert-Result ($priorRenderer -eq $currentRenderer) 'Renderer silently changed'
  Install-Components 'Core'
  $savedPrefs=[IO.File]::ReadAllBytes("$data\settings.json")
@@ -141,6 +143,7 @@ Assert-Result ((Get-Content "$player\ReShade.ini") -eq 'user-owned') 'Changed fo
 [IO.File]::Delete("$player\ReShade.ini")
 Install-Components 'Beauty'
 $basic=Read-State
+Assert-Result ([bool]$basic.StudioFeed -eq [bool]($Registry -or $D3D11Ini)) 'Wrong Studio sample filter selection'
 if($D3D11Ini){
  Assert-Result ((Get-Content "$plugin\pottrace-collector.ini") -contains 'ConfirmPlaybackPath=1') 'INI lost D3D11 confirmation'
  Assert-Result (!$basic.RegistryBackend -and $basic.StudioRenderer -eq 'D3D11') 'Wrong renderer or profile'
@@ -179,12 +182,11 @@ Add-Content "$player\PotTraceFace.addon64" 'modified'
 Assert-Rejected {& "$Studio\Uninstall.ps1" -PotPlayerPath $player} 'PotTraceFace'
 Assert-Result (Test-Path "$plugin\PotTrace.Collector.ax") 'Partial uninstall'
 Copy-Item -LiteralPath "$Studio\studio\PotTraceFace.addon64" -Destination $player -Force
-& "$Studio\Rollback.ps1" -PotPlayerPath $player
-Assert-Result ((Read-State).ActiveDirectory -eq $basic.ActiveDirectory) 'Rollback missed previous version'
+Assert-Result (!(Read-State).Rollback -and !(Test-Path -LiteralPath "$($basic.ActiveDirectory)\PotTrace.exe")) 'Obsolete program retained'
 Install-Components 'Body'
 Assert-Result (!(Test-Path "$((Read-State).ActiveDirectory)\models\face_recognition_sface_2021dec.onnx")) 'Unexpected person model'
 Install-Components 'Core'
-Assert-Result ((Read-State).Product -eq 'Standard') 'Downgrade failed'
+Assert-Result ((Read-State).Product -eq 'Standard') 'Component removal failed'
 Assert-Result ((Get-FileHash "$plugin\PlaybackStatistics - PotTrace.as").Hash -eq $stats) 'Extension not restored'
 foreach($path in "$player\PotTraceFace.addon64","$plugin\ReShade64.dll","$player\ReShade.ini","$plugin\PotTrace.StudioStart.dll"){
  Assert-Result (!(Test-Path $path)) "Left active $path"
@@ -197,7 +199,7 @@ if($Registry){
 }else{Assert-Result ((Get-FileHash $ini).Hash -eq $before) 'INI changed'}
 Assert-Result ((Get-FileHash -LiteralPath "$data\pottrace.db").Hash -eq $historyHash -and (Get-Content "$data\settings.json") -eq 'original') 'User data changed'
 Assert-Result (@(Get-ChildItem $root -Recurse -File).Count -eq 0) 'Left program files'
-"PASS Standard -> Studio -> rollback -> Core -> Studio -> uninstall ($case)"
+"PASS Standard -> Studio -> Core -> Studio -> uninstall ($case)"
 
 }finally{
  if($Registry){

@@ -7,6 +7,8 @@ public enum ObservationQuality { Observed, Estimated, Gap }
 public sealed record PlaybackEvent
 {
     public int ProtocolVersion { get; init; } = 1;
+    public long CaptureRevision { get; init; }
+    public bool PrivacyLock { get; init; }
     public Guid InstanceId { get; init; }
     public Guid? MediaEpoch { get; init; }
     public long Sequence { get; init; }

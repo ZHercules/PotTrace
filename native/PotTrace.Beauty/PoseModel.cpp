@@ -12,20 +12,24 @@ struct PoseModel::Impl {
     mp::Api::Infer<mp::PoseResult> infer=api.module.get<decltype(infer)>("MpPoseLandmarkerDetectImage");
     mp::Api::Close close=api.module.get<decltype(close)>("MpPoseLandmarkerClose");
     void (*release)(mp::PoseResult*)=api.module.get<decltype(release)>("MpPoseLandmarkerCloseResult");
-    explicit Impl(const std::filesystem::path& dir):
+    Impl(const std::filesystem::path& dir,int threads):
         bytes(verifiedAsset(dir/"pose_landmarker_lite.task",
             "59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a")),
         api(verifiedMediaPipe(dir).c_str()) {
         mp::PoseOptions options;
+        // Detect a second subject so the single-owner check below can
+        // reject ambiguous scenes instead of silently picking the first.
+        options.poses=2;
         options.base.buffer=bytes.data();
         options.base.size=static_cast<unsigned>(bytes.size());
-        options.base.threads=4;
+        options.base.threads=std::clamp(threads,1,4);
         auto create=api.module.get<mp::Api::Create<mp::PoseOptions>>("MpPoseLandmarkerCreate");
         if (create(&options,&model,nullptr) || !model) throw std::runtime_error("Pose model unavailable");
     }
     ~Impl() {if (model) close(model,nullptr);}
 };
-PoseModel::PoseModel(const std::filesystem::path& folder):impl(std::make_unique<Impl>(folder)) {}
+PoseModel::PoseModel(const std::filesystem::path& folder):PoseModel(folder,4) {}
+PoseModel::PoseModel(const std::filesystem::path& folder,int threads):impl(std::make_unique<Impl>(folder,threads)) {}
 PoseModel::~PoseModel()=default;
 Pose PoseModel::detect(unsigned w,unsigned h,const unsigned char* rgb) {
     if (!w || !h || w>384 || h>384 || !rgb) return {};

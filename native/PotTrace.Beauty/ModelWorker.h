@@ -18,9 +18,11 @@ struct AnalysisInput {
     Edits edits{};
     bool paused=false;
     bool observe=false;
+    std::optional<MotionSample> motion{};
+    bool locateOnly=false;
 };
 FaceRegions composePaused(FrameKey key,unsigned w,unsigned h,const std::vector<unsigned char>& rgb,
-                          std::vector<Face> faces,const Edits& edits);
+                          std::vector<Face> faces,const Edits& edits,bool adjusted=false);
 // Dedicated worker, one job in flight and at most one pending thumbnail.
 // Submit from a single presentation owner. Reset on discontinuities.
 class ModelWorker {
@@ -32,6 +34,9 @@ public:
     // For the isolated inference process only. Rendering never waits here.
     std::optional<FaceRegions> waitForResult(FrameKey current, std::chrono::milliseconds budget);
     bool failed() const;
+    // A timed-out analysis carries no evidence, even if inference finished.
+    // Call before submitting another key, including for an in-flight job.
+    void discard(FrameKey key);
     void reset();
 private:
     struct Impl;

@@ -32,6 +32,10 @@ int main(){try{
  gate.update(p,true);check(gate.revision()==revision,"RepeatedActivationIsIdempotent");
  gate.update(p,false);check(!gate.allowed(),"UncheckedPluginDisablesCapture");
  gate.update(p,true);gate.suppress();gate.update(p,true);check(!gate.allowed(),"UserExitPreventsAxRestart");
+ CaptureGate changed;changed.update(p,true);auto before=changed.revision();
+ ++p.revision;changed.update(p,true);
+ check(changed.revision()!=before,"New rules must invalidate in-flight queries even when both policies permit capture");
+ check(!ParseCapturePolicy(R"({"Enabled":true,"RecordingPaused":false,"Revision":01})").valid,"Malformed revision accepted");
  GetTempFileNameW(temporary,L"ptc",0,profile);auto replacement=std::wstring(profile)+L".tmp";
  const std::string json=R"({"Enabled":true,"RecordingPaused":false,"Revision":1})";
  {std::ofstream f{std::filesystem::path(profile)};f<<json;}

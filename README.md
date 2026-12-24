@@ -1,14 +1,20 @@
+<p align="center">
+  <img src="docs/assets/pottrace-logo.png" alt="PotTrace logo" width="192" height="192">
+</p>
+
 # PotTrace
 
 **简体中文** · [English](README_EN.md)
 
 PotTrace 为 **Windows 11 x64 上的 PotPlayer 和 mpv** 提供本地播放统计。你可以查看每部影片的打开次数、实际观看时长和反复播放的片段。Studio 还支持在播放器主画面实时预览美颜和美体效果。两个播放器的观看记录独立保存在本机。
 
-**[下载 v0.3.4 开发版及校验文件](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.4)** · [PotPlayer 安装](#potplayer-安装) · [mpv 安装](#mpv-安装) · [mpv 完整说明](docs/mpv.md) · [❤️ 赞助项目](#赞助项目)
+**[下载 v0.4.0 开发版及校验文件](https://github.com/ZHercules/PotTrace/releases/tag/v0.4.0)** · [PotPlayer 安装](#potplayer-安装) · [mpv 安装](#mpv-安装) · [mpv 完整说明](docs/mpv.md) · [❤️ 赞助项目](#赞助项目)
 
-> **v0.3.4 为可选更新。已完成安装且使用正常的用户可以继续使用当前版本，无需重新安装。**
+> **v0.3.3 和 v0.3.4 均可直接升级到 v0.4.0。升级成功后无法回退。** 请先备份数据库，退出播放器、面板和托盘，再选择同播放器、同系统构建、同组件及同 Lite / Full 规格的 [Update 或完整安装包](#已安装用户如何选包)。
 
-本版放宽了播放器版本限制，统一安装检测、变更预览、故障修复和卸载确认。新增 [Update 和 Upgrade](#已安装用户如何选包)，可复用已有运行时和模型。
+> 升级保留原有历史和设置。隐私保护默认关闭，开启后可分别选择是否记录、哪些历史对访客可见。请将离线恢复码另行妥善保存。[维护说明](docs/maintenance.md) · [升级实测](docs/v0.4.0-upgrade-validation.md)
+
+**本版新增**　按次查找和批量整理观看记录，支持收藏、标签和清单。Studio 增加[人体网格](docs/studio-body-grid.md)，优化[预渲染与成片储备](docs/studio-installed-prerender.md)，改善[倍速播放和运动中的身体轮廓](docs/potplayer-speed-and-contours.md)。
 
 [语言切换](#语言切换) · [版本选择](#版本选择) · [美颜与美体](#美颜与美体) · [兼容性](#兼容性) · [快速开始](#快速开始) · [统计规则](#统计规则) · [观看汇总](#观看汇总) · [影片管理](#影片管理) · [数据管理](#数据管理) · [常见问题](#常见问题) · [开发与验证](#开发与验证)
 
@@ -26,26 +32,26 @@ PotTrace 为 **Windows 11 x64 上的 PotPlayer 和 mpv** 提供本地播放统�
 
 | 版本 | PotPlayer 下载 | mpv 下载 | 安装条件 |
 | --- | --- | --- | --- |
-| Standard Lite | [PotPlayer Standard Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-standard-lite.zip) | [mpv Standard Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-standard-lite.zip) | 统计功能，需要 .NET 10 桌面运行时 x64 |
-| Standard Full | [PotPlayer Standard Full](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-standard-full.zip) | [mpv Standard Full](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-standard-full.zip) | 统计功能，自带运行时 |
-| Studio Lite | [PotPlayer Studio Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-studio-lite.zip) | [mpv Studio Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-studio-lite.zip) | 统计和图像效果，需要桌面运行时、外部图形库和所选模型 |
-| Studio Full | [PotPlayer Studio Full](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-studio-full.zip) | [mpv Studio Full](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-studio-full.zip) | 统计和图像效果，自带运行时、图形库和离线模型 |
+| Standard Lite | [PotPlayer Standard Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-standard-lite.zip) | [mpv Standard Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-standard-lite.zip) | 统计功能，需要 .NET 10 桌面运行时 x64 |
+| Standard Full | [PotPlayer Standard Full](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-standard-full.zip) | [mpv Standard Full](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-standard-full.zip) | 统计功能，自带运行时 |
+| Studio Lite | [PotPlayer Studio Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-studio-lite.zip) | [mpv Studio Lite](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-studio-lite.zip) | 统计和图像效果，需要桌面运行时、外部图形库和所选模型 |
+| Studio Full | [PotPlayer Studio Full](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-studio-full.zip) | [mpv Studio Full](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-studio-full.zip) | 统计和图像效果，自带运行时、图形库和离线模型 |
 
-所有安装包都需要本机已有对应播放器。GitHub 的 **Source code** 压缩包用于源码构建。每个 ZIP 的同名 `.zip.sha256` 文件可在[发布页](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.4)下载。
+所有安装包都需要本机已有对应播放器。GitHub 的 **Source code** 压缩包用于源码构建。每个 ZIP 的同名 `.zip.sha256` 文件可在[发布页](https://github.com/ZHercules/PotTrace/releases/tag/v0.4.0)下载。
 
 ## 已安装用户如何选包
 
 | 目标 | PotPlayer | mpv |
 | --- | --- | --- |
-| 从 v0.3.2 或 v0.3.3 常规版更新，保持现有组件及 Lite / Full 规格 | [Update](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-update.zip) | [Update](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-update.zip) |
-| 将 v0.3.4 Standard 升为同版本 Studio，保持 Lite / Full 规格 | [Upgrade](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-potplayer-dev-upgrade.zip) | [Upgrade](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win11-x64-mpv-dev-upgrade.zip) |
-| 旧系统因 CET 支持不完整而无法启动常规版 | [Win10 Studio Full 安装包](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win10-x64-potplayer-dev-studio-full.zip) · [从 v0.3.3 兼容版更新](https://github.com/ZHercules/PotTrace/releases/download/v0.3.4/v0.3.4-win10-x64-potplayer-dev-update.zip) | 暂无专用包 |
+| 从 v0.3.3 或 v0.3.4 常规版更新，保持现有组件及 Lite / Full 规格 | [Update](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-update.zip) | [Update](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-update.zip) |
+| 将 v0.4.0 Standard 升为同版本 Studio，保持 Lite / Full 规格 | [Upgrade](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-potplayer-dev-upgrade.zip) | [Upgrade](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win11-x64-mpv-dev-upgrade.zip) |
+| 旧系统因 CET 支持不完整而无法启动常规版 | [Win10 Studio Full 安装包](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win10-x64-potplayer-dev-studio-full.zip) · [从 v0.3.3 或 v0.3.4 兼容版更新](https://github.com/ZHercules/PotTrace/releases/download/v0.4.0/v0.4.0-win10-x64-potplayer-dev-update.zip) | 暂无专用包 |
 
 **Windows 10 兼容包**仅供上述故障使用。统计窗口和美颜面板不启用 CET 硬件堆栈保护。安装器保留系统与播放器的保护设置。常规版正常运行时请沿用常规版。
 
 1. 先备份数据库，再退出播放器、统计托盘和美颜面板。旧版用户从上表手动下载并[校验 ZIP](#快速开始)。首次安装、切换 Lite / Full 或无法核对旧安装时，用上方完整安装包。
 2. 解压后运行 **快速更新.cmd** 或 **同版本升级.cmd**。选择已安装的播放器，mpv 请选择含 `Data` 的便携副本。需要同时升版本和增加 Studio 时，先 Update，再 Upgrade。
-3. 核对变更预览再应用。安装器复用校验一致的文件，只在确认后下载缺少的资源组。离线时按预览提示准备对应 ZIP。[离线更新、回退与卸载](docs/maintenance.md)
+3. 核对变更预览再应用。安装器复用校验一致的文件，只在确认后下载缺少的资源组。离线时按预览提示准备对应 ZIP。[离线更新与卸载](docs/maintenance.md)
 
 ## 兼容性
 
@@ -87,10 +93,10 @@ PotPlayer 1.7.23172.0 可以沿用现有 UTF-16LE INI，Studio 图像功能要�
 <details>
 <summary>校验安装包的 SHA-256</summary>
 
-在[发布页](https://github.com/ZHercules/PotTrace/releases/tag/v0.3.4)下载 ZIP 和同名的 `.zip.sha256` 文件。将两者保存在同一目录，打开 PowerShell 执行以下命令。将文件名替换为下载的实际包名。输出 `True` 表示校验通过。
+在[发布页](https://github.com/ZHercules/PotTrace/releases/tag/v0.4.0)下载 ZIP 和同名的 `.zip.sha256` 文件。将两者保存在同一目录，打开 PowerShell 执行以下命令。将文件名替换为下载的实际包名。输出 `True` 表示校验通过。
 
 ```powershell
-$zip = '.\v0.3.4-win11-x64-potplayer-dev-standard-lite.zip'
+$zip = '.\v0.4.0-win11-x64-potplayer-dev-standard-lite.zip'
 $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -eq $expected
 ```
@@ -100,10 +106,22 @@ $expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw) -split '\s+')[0]
 ### mpv 安装
 
 1. 解压 mpv 包，运行 **Install.cmd**，选择原版 `mpv.exe`。选择组件后点击「创建便携副本」。安装器新建 `PotTrace-mpv-Standard` 或 `PotTrace-mpv-Studio`，保留原版程序和文件关联。Studio Lite 可使用 PotPlayer Studio Full 中的 `studio/offline` 作为资源目录。
-2. 用**新目录中的 mpv.exe** 打开本地视频。按 **Ctrl+Alt+P** 查看统计，默认详细模式。可选的开始菜单快捷方式 **Ctrl+Alt+Shift+P** 能在后台未运行时启动统计窗口。默认不创建。
+2. 用**新目录中的 mpv.exe** 打开本地视频。按 **Ctrl+Alt+P** 查看统计，默认详细模式。可选择在开始菜单添加普通快捷方式，默认不创建。
 3. Studio 播放窗口在前台时，按 **Ctrl+Alt+M** 打开面板，**Ctrl+Alt+B** 开关效果，按住 **Ctrl+Alt+O** 对比原画。暂停统计不会关闭美颜预览。
 
 mpv 仅统计已载入的本地视频，不含 URL、UNC 路径、图片和纯音频。计时采样间隔约 100 毫秒。
+
+### 自定义快捷键
+
+以下是当前源码测试版的默认组合。设置中可输入新组合并保存，也可先恢复默认值再保存。
+
+| 操作 | 默认快捷键 | 修改位置 |
+| --- | --- | --- |
+| 打开播放统计 | PotPlayer 用 `Ctrl+Alt+H`，mpv 用 `Ctrl+Alt+P` | 统计设置 → 外观与快捷键 |
+| 显示面板、开关美颜、按住看原画 | `Ctrl+Alt+M`、`Ctrl+Alt+B`、`Ctrl+Alt+O` | Studio 面板 → Studio 快捷键 |
+| 撤销、重做 | `Ctrl+Z`、`Ctrl+Y` | Studio 面板 → Studio 快捷键，仅在面板内生效 |
+
+应用内支持 Ctrl、Alt、Shift、Win 中的修饰键与字母、数字或 F1–F11 组合。开始菜单入口不绑定全局热键。若系统或其他应用占用了组合，请换一组未使用的按键。
 
 ### 已有 mpv 副本怎样升级
 
@@ -111,10 +129,10 @@ mpv 仅统计已载入的本地视频，不含 URL、UNC 路径、图片和纯�
 
 | 现有副本 | 操作 |
 | --- | --- |
-| 有 `app/mpv-managed.json`，包括 v0.3.2 更新包创建的副本 | 在目标包中运行 **组件管理.cmd**，选择副本里的 `mpv.exe`，核对版本和组件并应用。保留独立的 `Data` 和通道标识。 |
+| v0.3.3 或 v0.3.4 受管副本，含 `app/mpv-managed.json` | 在目标包中运行 **组件管理.cmd**，选择副本里的 `mpv.exe`，核对版本和组件并应用。保留独立的 `Data` 和通道标识。 |
 | 早期副本缺少该文件 | 用原版 mpv 安装到新目录，再恢复备份。保留旧副本直到核对完成。请勿手工补写标记或复制 `mpv.id`。 |
 
-统计窗口和组件管理器都可手动检查更新。**回退上一版** 恢复程序和组件，保留当前数据库。**快速卸载.cmd** 默认保留历史，删除数据需再次确认。[查看维护说明](docs/mpv.md#组件管理与版本维护) · [查看实播验收](docs/mpv-parity-validation.md)
+统计窗口和组件管理器都可手动检查更新。v0.4.0 完成更新后只能同版修复或继续升级。**快速卸载.cmd** 默认保留历史，删除数据需再次确认。[查看维护说明](docs/mpv.md#组件管理与版本维护) · [查看实播验收](docs/mpv-parity-validation.md)
 
 ## 美颜与美体
 
@@ -128,28 +146,30 @@ mpv 用户请按上面的 [mpv 安装](#mpv-安装)步骤使用 Studio。以下�
 | --- | --- |
 | 基础美颜 | 磨皮、提亮、肤色。使用显卡着色器，无需 AI 模型。 |
 | 精准面部 | 磨皮、瘦脸、小脸、大眼，可显示网格、拖动精修、撤销和重做。 |
-| 美体 | 小头、瘦身、瘦腿、长腿、磨皮、美白。定位不可靠时跳过受影响的效果。 |
+| 美体 | 小头、瘦身、瘦腿、长腿、磨皮、美白。可打开人体网格检查关节与轮廓，默认隐藏。定位不可靠时减弱或跳过对应部位。 |
 | 人物同步 | 用 A、B、C 等临时代号区分人物。仅同步手动精修，滑块对全局生效。切镜后可恢复，换片清除。 |
 
-**使用边界**　美颜需要可确认的统计会话和视频窗口。请使用单个播放器实例并在标题中保留文件名。首次打开后过早暂停，可能需要等待统计连接才能启用效果。暂不支持 HDR，未验证的渲染器不会被自动切换。人脸和身体定位仍受遮挡、侧脸和快速运动影响。
+**使用边界**　Studio 通过播放器信号确认当前影片和视频窗口。统计上锁、停记、目录规则和快捷遮蔽都不影响美颜。需要停止时在 Studio 关闭效果，或使用效果开关快捷键。暂不支持 HDR，未验证的渲染器不会被自动切换。
+
+**运动稳定**　人物快速转向、被挡住或定位不可靠时，受影响的部位会减弱或暂时恢复原画。高帧率播放时，常用的自动塑形会在后台定位，在当前画面核对轮廓。常规播放会按局部运动对齐上一帧已确认的形变，减轻细微抖动。每帧只使用自身的画面和遮罩。PotPlayer 内置 D3D11 自动调节会按片源帧率短暂延迟当前画面的显示，目标最多 25 毫秒，音频时钟不变。效果赶不上时优先播放视频。Studio 不额外打开影片。支持的常规 Studio 安装可在面板勾选「提前渲染，稳定画面」，默认关闭。PotPlayer 在下次打开影片时可争取更多缓冲，mpv 随 Studio 提供专用运行库。片源、渲染器或时钟不满足条件时使用当前帧。见[启用方法、成片储备与音画同步实测](docs/studio-installed-prerender.md)。详见[动态储备、换片与遮挡实测](docs/studio-dynamic-reserve-validation.md)、[跨帧实测](docs/studio-continuity-validation.md)、[运动稳定实测](docs/studio-motion-validation.md)及[成片储备和限制](docs/studio-reserve-validation.md)。
 
 **隐私**　PotTrace 不将视频帧、人脸特征或精修笔画写入历史库。人物特征仅在本次影片的处理进程内使用。MediaPipe 随附的 NOTICE 说明其可能向 Google 发送性能和使用指标。安装 AI 组件前请确认接受，基础美颜与 Standard 不需要 MediaPipe。
 
-## 升级与回退
+## 升级与维护
 
 以下说明适用于 PotPlayer。mpv 用户请参阅[便携副本升级步骤](#已有-mpv-副本怎样升级)。
 
 在统计窗口选择 **检查更新**，可以手动联网查询、确认下载并校验匹配的维护包，或导入离线 ZIP 和同名 `.zip.sha256`。启动和播放时不会自动检查。查询不上传本机配置或观看记录。
 
-安装器会离线比较目标播放器的 PotTrace 安装登记与安装包版本，区分首次安装、升级、同版维护和降级。图形界面降级前需要确认，命令行安装遇到降级会输出警告并按命令继续执行。使用「回退上一版」仍可单独恢复上次安装。
+v0.4.0 安装器会离线比较版本。早于 v0.3.3 的安装请先按旧版说明更新到 v0.3.4。升级时保持原规格和组件，成功后再调整。图形界面和命令行均拒绝降级。
 
-统计窗口的「组件管理」显示当前产品、运行环境和已安装组件，并可打开原解压目录。退出播放器和托盘后，运行 **组件管理.cmd** 重新应用选择以修复缺失文件。取消基础美颜可退回 Standard。已有兼容版本时，「回退上一版」恢复上次程序、图形组件和快捷方式，保留当前数据。卸载默认保留历史与设置。只有在高级选项中再次确认，才会清理能确认归属的本次安装数据。Studio 请使用新版卸载器。
+统计窗口的「组件管理」显示当前产品、运行环境和已安装组件，并可打开原解压目录。退出播放器和托盘后，运行 **组件管理.cmd** 重新应用选择以修复缺失文件。取消基础美颜可退回 Standard。卸载默认保留历史与设置。只有在高级选项中再次确认，才会清理能确认归属的本次安装数据。Studio 请使用新版卸载器。
 
 PotPlayer 旧版数据库升级时请按以下步骤操作。
 
 1. **升级前**，先用 **文件 → 备份数据库** 保存一份历史备份，再退出播放器和托盘中的 PotTrace。
 2. **升级时**，运行新包的 **快速安装.cmd**，选择原播放器。安装程序保留历史和设置。v0.2.0 和 v0.2.1 使用相同的数据库格式。从 v0.1.0 升级时，首次打开旧库会先保存 `pottrace.db.before-v2-<唯一编号>`，再升级数据库。
-3. **需要回退时**，退出两个程序，先另存当前完整数据目录，再将旧版程序与升级前的数据库副本配套使用。旧副本只包含升级前的历史，请保留新库以便找回后续记录。
+3. **升级完成后**，打开统计窗口核对历史、合并关系和采集状态。个人备份请另行保存。
 
 ## 统计规则
 
@@ -190,9 +210,28 @@ PotPlayer 旧版数据库升级时请按以下步骤操作。
 
 如果文件已离线，且确认各来源的影片时间码一致，可在 **文件来源** 选择 **全部来源**，勾选 **手动按影片位置合计全部来源**。折线和高频区间会一起更新。手动合计只影响当前视图，不会改变文件的校验状态。
 
+## 按次观看与整理
+
+当前分支的统计窗口默认按影片汇总。点 **按次观看** 可跨影片查找，双击一部影片或右键选 **查看这些观看** 可限定影片。日期按打开当天计算。比如查找上周误开的片段，可以点 **更多筛选 → 上周**，设置实播时长，再按来源路径缩小范围。
+
+| 想做什么 | 如何操作 |
+| --- | --- |
+| 留下喜欢的影片 | 点击影片旁的 ☆。合并或拆分时可以核对结果是否收藏。 |
+| 给某次观看分类 | 勾选记录后选 **加标签** 或 **加入清单**。以后再看同一部影片，新记录不会自动加入清单。 |
+| 查找异常 | 在 **整理 → 待核对** 查看短时观看、仅停留、中断和疑似重复。选择保留只消除对应提醒，之后可从 **已核对** 恢复。 |
+| 处理多页结果 | **勾选本页** 只选当前页。**选择全部** 固定当前匹配的已结束记录。点 **仅看已选** 核对后再导出或删除。 |
+
+收藏、标签和清单成员修改后可在当前窗口内撤销，入口保留 15 秒。永久删除需单独确认，已有备份、导出文件和影片文件仍保留。正在播放的记录只能单独停记并删除，本次播放之后的进度不会补记。
+
+启用保护后，整理数据随观看历史保存在私密库中。本人可以勾选已结束的观看，在 **调整可见范围** 中核对访客预览后再保存。自动授权若需要更换公开别名或增加字段，须先转为手动授权。快捷遮蔽期间保存不会恢复展示。
+
+**历史升级**　首次打开旧库时，PotTrace 会从有效观看记录生成各文件来源的汇总。之后统计随记录一起更新。已有观看记录和可见范围保持不变。
+
+上锁期间，每次确认的更新都会单独加密保存。新版会先对可压缩的更新做无损压缩，也能读取旧版留下的待处理记录。暂停影片后仍会记录停留时间。请保留待处理文件，手动删除会破坏记录的完整性。
+
 ## 数据管理
 
-PotPlayer 默认数据目录为 `%LocalAppData%\PotTrace`，mpv 使用便携副本内的 `Data`。观看历史保存在 `pottrace.db`，用户设置保存在 `settings.json`。统计窗口支持按文件名和打开日期筛选，也可在设置中排除目录。
+PotPlayer 默认数据目录为 `%LocalAppData%\PotTrace`，mpv 使用便携副本内的 `Data`。普通安装的观看历史保存在 `pottrace.db`，用户设置保存在 `settings.json`。统计窗口支持按文件名和打开日期筛选，也可在设置中排除目录。
 
 - **导出**　使用 **文件 → 导出当前筛选** 导出全部筛选结果，或选中一部影片后选择 **导出所选影片**。CSV 适合查看会话汇总，JSON 包含已保存的片段与时间轴事件。分享前请检查文件名和私人媒体路径。
 - **备份与恢复**　使用 **文件 → 备份数据库** 或 **恢复备份**。恢复时会暂停采集，并把恢复前的数据库另存为 `pottrace.db.before-restore-<唯一编号>`。
@@ -240,7 +279,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test.ps1
 python -m unittest discover -s tests/probes
 
 # 仅构建 Standard Lite 和 Standard Full
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -Product Standard
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -Product Standard -Version 0.4.0-local
 ```
 
 ### 构建 Studio
@@ -250,23 +289,23 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\publish.ps1 -P
 ```powershell
 python probes/BeautyProbe/models.py fetch --person
 python probes/BeautyProbe/models.py verify --person
-.\scripts\publish.ps1 -Version 0.3.4 -ReShadeInclude $include
-python tests/packaging/verify_editions.py 0.3.4
+.\scripts\publish.ps1 -Version 0.4.0 -ReShadeInclude $include
+python tests/packaging/verify_editions.py 0.4.0
 python scripts/check-package-paths.py --index
 ```
 
-此命令生成 Standard Lite、Standard Full 和 Studio Lite，文件名形如 `v0.3.4-win11-x64-potplayer-dev-studio-lite.zip`。用 `-Product` 和 `-Edition` 限定组合。若要同时构建 Studio Full，另传 `-OfflineSetup $setup`，其中 `$setup` 指向固定版本的 ReShade Addon 安装文件。第三方运行库、模型与本地测试素材不提交 Git。打包脚本只写入本地 artifacts，检查文件清单、隐私路径、运行时、采集器一致性和 SHA-256，并为每个 ZIP 生成校验文件。
+此命令生成 Standard Lite、Standard Full 和 Studio Lite，文件名形如 `v0.4.0-win11-x64-potplayer-dev-studio-lite.zip`。用 `-Product` 和 `-Edition` 限定组合。若要同时构建 Studio Full，另传 `-OfflineSetup $setup`，其中 `$setup` 指向固定版本的 ReShade Addon 安装文件。第三方运行库、模型与本地测试素材不提交 Git。打包脚本只写入本地 artifacts，检查文件清单、隐私路径、运行时、采集器一致性和 SHA-256，并为每个 ZIP 生成校验文件。
 
 另建 Windows 10 兼容包时，使用同一版本号和资源参数，并指定 `-Product Studio -Edition Full -Win10Compat`。维护包和资源索引的构建见[维护包说明](docs/maintenance.md#生成与验收)。
 
-[统计包复验](tests/packaging/Verify-Release.ps1)覆盖注册表与 INI、Lite／Full 切换和卸载。[组件管理窗口复验](tests/packaging/Verify-Manager.ps1)检查选项联动。[Studio 复验](tests/packaging/Verify-Studio.ps1)使用临时播放器目录，覆盖第三方冲突、损坏资源、回退和历史保留。使用解压后的包目录。默认测试 1.7.22859.0 的 INI 模式，指定 1.7.23172.0 文件目录时可追加 `-Registry`（仅在测试进程内重定向当前用户注册表）或 `-D3D11Ini`（独立 INI）。[诊断和修复复验](tests/packaging/Verify-Compatibility.ps1) 检查报告脱敏、重复键、冲突及撤销保护。
+[统计包复验](tests/packaging/Verify-Release.ps1)覆盖注册表与 INI、Lite／Full 切换和卸载。[组件管理窗口复验](tests/packaging/Verify-Manager.ps1)检查选项联动。[Studio 复验](tests/packaging/Verify-Studio.ps1)使用临时播放器目录，覆盖第三方冲突、损坏资源、失败恢复和历史保留。使用解压后的包目录。默认测试 1.7.22859.0 的 INI 模式，指定 1.7.23172.0 文件目录时可追加 `-Registry`（仅在测试进程内重定向当前用户注册表）或 `-D3D11Ini`（独立 INI）。[诊断和修复复验](tests/packaging/Verify-Compatibility.ps1) 检查报告脱敏、重复键、冲突及撤销保护。
 
 ```powershell
 .\tests\packaging\Verify-Manager.ps1 -Package $studio -PlayerDirectory $player
 .\tests\packaging\Verify-Studio.ps1 -Standard $standard -Studio $studio -PlayerDirectory $player -Assets $assets
 ```
 
-### v0.3.4 发布检查
+### v0.4.0 发布检查
 
 - PotPlayer 打包脚本逐包检查版本、运行时、组件清单、采集器一致性、隐私路径和 SHA-256。使用 [兼容性测试](tests/packaging/Verify-Compatibility.ps1)复验诊断及修复流程。
 - mpv 的[四包校验](tests/packaging/verify_mpv_editions.py)检查 ZIP、程序版本和组件哈希。[Lite 安装测试](tests/packaging/Verify-MpvLite.ps1)检查运行时、资源校验和独立数据目录。

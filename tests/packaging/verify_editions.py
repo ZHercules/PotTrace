@@ -3,8 +3,12 @@ import argparse
 import hashlib
 import json
 import struct
+import sys
 from pathlib import Path
 import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from history_contract import require_history_reader
 
 
 def require(condition, message):
@@ -50,7 +54,7 @@ def verify(path, version, edition, product):
             require(cet_enabled(archive.read(prefix + host)) != compat, "Unexpected CET setting in " + host)
         require({"Install.cmd", "Manage.cmd", "Check.cmd", "Uninstall.cmd", "Language.ps1", "Setup.en-US.json",
                  "README.md", "README_EN.md", "兼容性检测.cmd", "Compatibility.ps1", "ReleaseVersion.cs", "StudioProfile.cs", "GraphicsProbe.cs", "RendererRepair.ps1",
-                 "Manager.ps1", "Manager.xaml", "Components.ps1", "CommonDiagnostics.ps1", "Environment.ps1", "PackageResources.ps1", "Rollback.ps1", "组件管理.cmd"} <= files, "Missing setup")
+                 "Manager.ps1", "Manager.xaml", "Components.ps1", "CommonDiagnostics.ps1", "Environment.ps1", "PackageResources.ps1", "组件管理.cmd"} <= files and "Rollback.ps1" not in files, "Missing setup")
         extras = {n for n in files if n.startswith("studio/")}
         if product == "Studio":
             require({"studio/PotTraceFace.addon64", "studio/PotTrace.StudioStart.dll", "studio/PotTrace.FaceHost.exe",
@@ -67,8 +71,9 @@ def verify(path, version, edition, product):
         else:
             require(not extras, "Studio content in Standard")
         payload = {f["Path"]: f["Sha256"].lower() for f in manifest["Files"]}
+        require_history_reader(manifest, lambda name: archive.read(prefix + name))
         require(set(payload) == {n for n in files if n.startswith(("app/", "plugin/", "studio/"))}, "Incomplete manifest")
-        require({"app/PotTrace.exe", "app/PotTrace.dll", "app/e_sqlite3.dll", "plugin/PotTrace.Collector.ax",
+        require({"app/PotTrace.exe", "app/PotTrace.dll", "app/e_sqlcipher.dll", "app/libsodium.dll", "plugin/PotTrace.Collector.ax",
                  "plugin/PotTrace.Bridge.dll", "plugin/PlaybackStatistics - PotTrace.as",
                  "快速安装.cmd", "快速卸载.cmd", "Install.ps1", "Uninstall.ps1", "QuickSetup.ps1",
                  "CollectorConfig.ps1"} <= files, "Missing package files")
