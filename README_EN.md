@@ -14,7 +14,7 @@ PotTrace tracks local video playback in **PotPlayer and mpv on Windows 11 x64**.
 
 > The update preserves history and settings. Privacy protection is off by default. You can choose what to record and which entries guests can see. Keep your offline recovery code in a separate safe place. [Maintenance](docs/maintenance.md) · [Upgrade tests](docs/v0.4.0-upgrade-validation.md)
 
-**Revised v0.4.0**　Privacy passwords still require 15 to 128 characters. The wizard now distinguishes invalid length, empty fields and mismatched passwords. Use **Copy recovery code** to copy the complete code. During first-time setup the code remains visible when switching apps. During a reset, switching away after copying hides the wizard. Return and re-enter the new password within 60 seconds. [Privacy guide (Chinese)](docs/privacy-playback-development.md#首次设置与重设密码)
+**Privacy password and recovery code**　Privacy passwords require 15 to 128 characters. The wizard distinguishes invalid length, empty fields and mismatched passwords. Use **Copy recovery code** to copy the complete code. During first-time setup the code remains visible when switching apps. During a reset, switching away after copying hides the wizard. Return and re-enter the new password within 60 seconds. [Privacy guide (Chinese)](docs/privacy-playback-development.md#首次设置与重设密码)
 
 **New in this release**　Search individual sessions and organize them in batches with favorites, tags and lists. Studio adds a [body mesh](docs/studio-body-grid.md) and improves [pre-rendering and frame buffering](docs/studio-installed-prerender.md), [playback speed changes and body contours](docs/potplayer-speed-and-contours.md).
 
@@ -47,8 +47,6 @@ Choose the column for your player. Standard tracks playback. Studio also offers 
 You need an existing copy of the matching player. Download the corresponding `.zip.sha256` file from the [release page](https://github.com/ZHercules/PotTrace/releases/tag/v0.4.0). GitHub's **Source code** archives are for developers.
 
 ## Updating an existing installation
-
-**Already on v0.4.0?** The version number is unchanged, so the update checker will not prompt you. Back up the database and close the player, tray app and panel. Download the latest matching installer ZIP and its new checksum from the table above. Extract to a new directory, run **Manage.cmd**, select your current PotPlayer or managed mpv copy and apply or repair with the same components. The Update package requires an earlier version.
 
 | Goal | PotPlayer | mpv |
 | --- | --- | --- |

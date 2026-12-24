@@ -14,7 +14,7 @@ PotTrace 为 **Windows 11 x64 上的 PotPlayer 和 mpv** 提供本地播放统�
 
 > 升级保留原有历史和设置。隐私保护默认关闭，开启后可分别选择是否记录、哪些历史对访客可见。请将离线恢复码另行妥善保存。[维护说明](docs/maintenance.md) · [升级实测](docs/v0.4.0-upgrade-validation.md)
 
-**v0.4.0 同版本修订**　隐私密码仍需 15 至 128 个字符。向导会分别提示长度问题、漏填和两次输入不一致。保存离线恢复码时可点「一键复制」。首次设置时切换应用仍会显示恢复码，请注意屏幕隐私。重设时，复制后切出会隐藏向导，需在 60 秒内返回并重新输入新密码。[查看设置、重设和剪贴板说明](docs/privacy-playback-development.md#首次设置与重设密码)
+**隐私密码与恢复码**　隐私密码需 15 至 128 个字符。向导会分别提示长度问题、漏填和两次输入不一致。保存离线恢复码时可点「一键复制」。首次设置时切换应用仍会显示恢复码，请注意屏幕隐私。重设时，复制后切出会隐藏向导，需在 60 秒内返回并重新输入新密码。[查看设置、重设和剪贴板说明](docs/privacy-playback-development.md#首次设置与重设密码)
 
 **本版新增**　按次查找和批量整理观看记录，支持收藏、标签和清单。Studio 增加[人体网格](docs/studio-body-grid.md)，优化[预渲染与成片储备](docs/studio-installed-prerender.md)，改善[倍速播放和运动中的身体轮廓](docs/potplayer-speed-and-contours.md)。
 
@@ -42,8 +42,6 @@ PotTrace 为 **Windows 11 x64 上的 PotPlayer 和 mpv** 提供本地播放统�
 所有安装包都需要本机已有对应播放器。GitHub 的 **Source code** 压缩包用于源码构建。每个 ZIP 的同名 `.zip.sha256` 文件可在[发布页](https://github.com/ZHercules/PotTrace/releases/tag/v0.4.0)下载。
 
 ## 已安装用户如何选包
-
-**已经安装 v0.4.0**　同版本修订不会触发新版本提示。请先备份数据库，退出播放器、托盘和面板，再从上表下载与原安装匹配的最新完整 ZIP 和新校验文件。解压到新目录，运行 **组件管理.cmd**，选中原 PotPlayer 或受管 mpv 副本，保留原组件并应用更改或修复。跨版本 Update 包无法用于同版本重装。
 
 | 目标 | PotPlayer | mpv |
 | --- | --- | --- |
