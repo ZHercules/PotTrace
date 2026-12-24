@@ -30,7 +30,7 @@ public sealed class PrivacyUiWindowTests
     }
 
     // Skip Application startup, which would open the user's installation.
-    private static App TestHost(PrivacyService service)
+    private static App TestHost(PrivacyService? service)
     {
         var host = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
         typeof(App).GetProperty(nameof(App.Settings))!.SetValue(host, new CaptureSettings());
@@ -38,6 +38,162 @@ public sealed class PrivacyUiWindowTests
         typeof(App).GetProperty(nameof(App.Privacy))!.SetValue(host, service);
         return host;
     }
+
+    private static void OnWizardThread(string language, Action run)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var previous = UiLanguage.Current.Code;
+            try
+            {
+                UiLanguage.SetLanguage(language);
+                run();
+            }
+            catch (Exception ex) { failure = ex; }
+            finally
+            {
+                UiLanguage.SetLanguage(previous);
+                Dispatcher.CurrentDispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(15)));
+        if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    [Fact]
+    public void FirstSetupKeepsTheRecoveryPageWhenSwitchingApps() => OnWizardThread("zh-CN", () =>
+    {
+        var owner = new Window { Content = new Grid() };
+        PrivacyWindow.Setup(owner, TestHost(null));
+        var page = (UIElement)owner.Content;
+        var fields = Descendants(page).OfType<PasswordBox>().ToArray();
+        fields[0].Password = fields[1].Password = new string('a', 15);
+        Assert.Single(Descendants(page).OfType<Button>(), b => b.IsDefault)
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var code = Assert.Single(Descendants(page).OfType<TextBlock>(), t => t.FontFamily.Source == "Consolas");
+        Assert.NotEmpty(code.Text);
+        typeof(Window).GetMethod("OnDeactivated", Private)!.Invoke(owner, [EventArgs.Empty]);
+        Assert.Same(page, owner.Content);
+        Assert.NotEmpty(code.Text);
+        Assert.Contains(Descendants(page).OfType<Button>(), b => b.Content as string == UiLanguage.T("一键复制"));
+        owner.Close();
+        Assert.Empty(code.Text);
+    });
+
+    [Theory]
+    [InlineData("zh-CN", "新密码太短，至少需要 15 个字符。")]
+    [InlineData("en-US", "The new password is too short. Use at least 15 characters.")]
+    public void PasswordWizardExplainsTheFailingFieldAndAllowsCorrection(string language, string tooShort)
+        => OnWizardThread(language, () =>
+    {
+        Func<string, Action?> noCopy = _ => throw new InvalidOperationException("Unexpected automatic copy");
+        var type = typeof(PrivacyWindow).GetNestedType("CredentialForm", BindingFlags.NonPublic)!;
+        UIElement page = null!;
+        PasswordBox[] Start(bool reset = false, bool recovery = false)
+        {
+            var form = Activator.CreateInstance(type, new PrivacyShortcuts(), noCopy);
+            Action<UIElement, IInputElement?> show = (contents, _) => page = contents;
+            Action cancel = () => throw new InvalidOperationException();
+            Func<string, string, string, Task> save = (_, _, _) => throw new InvalidOperationException();
+            type.GetMethod("Start")!.Invoke(form, [reset, recovery, show, cancel, save]);
+            return Descendants(page).OfType<PasswordBox>().ToArray();
+        }
+        void Next() => Assert.Single(Descendants(page).OfType<Button>(), b => b.IsDefault)
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        bool Shows(string message) => Descendants(page).OfType<TextBlock>().Any(b => b.Text == message);
+        var fields = Start();
+        var first = fields[0];
+        var confirm = fields[1];
+        first.Password = confirm.Password = new string('a', 14);
+        Next();
+        Assert.True(Shows(tooShort));
+        first.Password = new string('a', 129);
+        Assert.False(Shows(tooShort));
+        confirm.Password = first.Password;
+        Next();
+        Assert.True(Shows(UiLanguage.T("新密码太长，最多可用 128 个字符。")));
+        first.Password = new string('a', 14) + "é";
+        confirm.Clear();
+        Next();
+        Assert.True(Shows(UiLanguage.T("请再次输入新密码。")));
+        confirm.Password = first.Password + " ";
+        Next();
+        Assert.True(Shows(UiLanguage.T("两次输入的密码不一致，请重新确认。")));
+        confirm.Password = new string('a', 14) + "e\u0301";
+        Next();
+        Assert.True(Shows(UiLanguage.T("请在电脑以外保存恢复码")));
+        Assert.Contains(Descendants(page).OfType<Button>(), b => b.Content as string == UiLanguage.T("一键复制"));
+        Assert.Empty(first.Password);
+        Assert.Empty(confirm.Password);
+        foreach (var recovery in new[] { false, true })
+        {
+            fields = Start(true, recovery);
+            fields[1].Password = fields[2].Password = new string('密', 15);
+            Next();
+            Assert.True(Shows(UiLanguage.T(recovery ? "请输入当前离线恢复码。" : "请输入当前密码。")));
+        }
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ResetRequiresSuccessfulCopyAndPasswordBeforeResuming(bool expired) => OnWizardThread("zh-CN", () =>
+    {
+        var type = typeof(PrivacyWindow).GetNestedType("CredentialForm", BindingFlags.NonPublic)!;
+        string? copied = null;
+        bool busy = true, canceled = false;
+        Func<string, Action?> copy = text =>
+        {
+            if (busy) return null;
+            copied = text;
+            return () => copied = null;
+        };
+        var form = Activator.CreateInstance(type, new PrivacyShortcuts(), copy)!;
+        UIElement page = null!;
+        Action<UIElement, IInputElement?> show = (contents, _) => page = contents;
+        Action cancel = () => { canceled = true; type.GetMethod("Clear")!.Invoke(form, null); };
+        Func<string, string, string, Task> save = (_, _, _) => throw new InvalidOperationException();
+        type.GetMethod("Start")!.Invoke(form, [true, false, show, cancel, save]);
+        bool Pause() => (bool)type.GetMethod("PauseAfterCopy")!.Invoke(form, null)!;
+        void Click(string title) => Assert.Single(Descendants(page).OfType<Button>(), b => b.Content as string == title)
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        TextBlock Code() => Assert.Single(Descendants(page).OfType<TextBlock>(), t => t.FontFamily.Source == "Consolas");
+        var fields = Descendants(page).OfType<PasswordBox>().ToArray();
+        fields[0].Password = "old test password";
+        fields[1].Password = fields[2].Password = "new test password";
+        Click("下一步");
+        Assert.Null(copied);
+        Assert.False(Pause());
+        Click("一键复制");
+        Assert.False(Pause());
+        busy = false;
+        Click("一键复制");
+        var original = Code();
+        var saved = original.Text;
+        Assert.True(copied == saved.Replace("    ", "-") && copied.Split('-').Length == 9);
+        Assert.True(Pause());
+        Assert.Empty(original.Text);
+        if (expired) type.GetField("deadline", Private)!.SetValue(form, 0L);
+        type.GetMethod("OnActivated")!.Invoke(form, null);
+        if (expired) Assert.True(canceled);
+        else
+        {
+            var verify = Assert.Single(Descendants(page).OfType<PasswordBox>());
+            verify.Password = "wrong test password";
+            Click("继续");
+            Assert.Empty(verify.Password);
+            Assert.DoesNotContain(Descendants(page).OfType<TextBlock>(), b => b.Text == saved);
+            verify.Password = "new test password";
+            Click("继续");
+            Assert.True(saved == Code().Text);
+            Assert.False(Pause());
+            Assert.False(canceled);
+        }
+        Assert.Null(copied);
+    });
 
     [Theory]
     [InlineData(false)]

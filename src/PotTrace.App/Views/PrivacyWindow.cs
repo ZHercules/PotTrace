@@ -72,8 +72,8 @@ public sealed partial class PrivacyWindow : Window
         PreviewKeyDown += KeyDownInWindow;
         PreviewMouseDown += (_, _) => Activity();
         PreviewMouseWheel += (_, _) => Activity();
-        Activated += (_, _) => UpdateShortcut();
-        Deactivated += (_, _) => { LeaveShortcut(); if (authenticating || editor) Lock(); };
+        Activated += (_, _) => { UpdateShortcut(); resetWizard?.OnActivated(); };
+        Deactivated += (_, _) => LeaveCredentialWindow();
         StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) Lock(); };
         IsVisibleChanged += (_, _) =>
         {
