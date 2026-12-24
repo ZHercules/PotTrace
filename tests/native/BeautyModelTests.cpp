@@ -164,6 +164,31 @@ void checkPausedFit(ModelWorker& worker,const std::vector<unsigned char>& portra
     worker.reset();
 }
 
+void checkDiscard(ModelWorker& worker,const std::vector<unsigned char>& portrait) {
+    worker.reset();
+    auto submit=[&](unsigned frame,bool blank=false) {
+        FrameKey key{{32,1},frame};
+        AnalysisInput input{key,512,512,portrait,true,{},false,true,MotionSample{20u*frame}};
+        if (blank) std::fill(input.rgb.begin(),input.rgb.end(),static_cast<unsigned char>(110));
+        check(worker.submit(std::move(input)),"continuity submission");
+        return key;
+    };
+    auto first=waitFor(worker,submit(1));
+    const int id=first.tracks.at(0);
+    check(std::none_of(first.pixels.begin(),first.pixels.end(),[](auto p){return p.dx || p.dy;}),
+          "live analysis skipped initial confirmation");
+    auto stale=submit(2,true);
+    check(waitFor(worker,stale).tracks.empty(),"blank analysis was not empty");
+    worker.discard(stale);
+    auto confirmed=waitFor(worker,submit(3));
+    check(confirmed.tracks.at(0)==id && !confirmed.pausedFaces.at(0).motion,
+          "discarded result changed the track or reused previous geometry");
+    worker.discard(submit(4));
+    worker.discard(submit(5));
+    check(waitFor(worker,submit(6)).tracks.at(0)!=id,"track revived after two in-flight losses");
+    worker.reset();
+}
+
 void checkGpu(const wchar_t* shader, bool hardware, std::unique_ptr<ModelWorker> worker,
               const std::vector<unsigned char>& rgb) {
     constexpr unsigned w=1920,h=1080;
@@ -324,6 +349,7 @@ int wmain(int argc,wchar_t** argv) {
             checkDistant(worker,rgb);
             checkSmallMotion(worker,rgb);
             checkPausedFit(worker,rgb);
+            checkDiscard(worker,rgb);
         }
         checkGpu(argv[2],std::wstring_view(argv[3])==L"hardware",std::move(model),rgb);
         return 0;

@@ -1,10 +1,10 @@
 ﻿# Extract a verified Update or Upgrade to its own directory. CLI defaults to preview.
 [CmdletBinding()]
 param([string]$PlayerDirectory,[string[]]$Components,[string]$AssetDirectory,
-      [switch]$Interactive,[switch]$Rollback,[switch]$Uninstall,[switch]$Preview,[switch]$Apply,[switch]$Download,[switch]$AcceptMetrics,
+      [switch]$Interactive,[switch]$Uninstall,[switch]$Preview,[switch]$Apply,[switch]$Download,[switch]$AcceptMetrics,
       [ValidateSet('auto','en-US','zh-CN')][string]$Language='auto')
 $ErrorActionPreference='Stop'
-if(($Preview -and $Apply) -or ($Rollback -and $Uninstall) -or (($Rollback -or $Uninstall) -and ($Download -or $Components))){throw 'Choose one operation'}
+if(($Preview -and $Apply) -or ($Uninstall -and ($Download -or $Components))){throw 'Choose one operation'}
 $previewOnly=$Preview -or (!$Interactive -and !$Apply)
 . "$PSScriptRoot\Language.ps1"
 . "$PSScriptRoot\SetupUI.ps1"
@@ -46,54 +46,28 @@ if($portable){
 }
 Assert-NoRedirect "$app\PotTrace.exe"
 $before=(Get-FileHash -LiteralPath $record).Hash
-if($Rollback -or $Uninstall){
- $action=if($Rollback){'Rollback'}else{'Uninstall'}
- $request=@{Player=$player;State=$state;Data=$data}
- if($Rollback){
-  if($portable){
-   $null=Assert-MpvSnapshot "$player\.pottrace-previous" $owner.Id
-   $prior=Read-MpvState "$player\.pottrace-previous"
-  }else{
-   $saved="$app\rollback\pottrace-install.json"
-   Assert-NoRedirect $saved
-   if(!$state.Rollback.'pottrace-install.json'){throw '[Rollback] No prior installation'}
-   Assert-Digest $saved $state.Rollback.'pottrace-install.json'
-   $prior=[IO.File]::ReadAllText($saved)|ConvertFrom-Json
-  }
-  $request.Title=Get-SetupCaption '回退上一版' 'Restore previous installation'
-  $request.Rollback=$true
-  $request.Note="→ v$($prior.Version)   $($prior.Product) $($prior.Edition)   $($prior.Components -join ' · ')"
- }else{
-  $request.Title=Get-SetupCaption '卸载 PotTrace' 'Uninstall PotTrace'
-  $request.Uninstall=$true
-  $request.Owner=if($portable){$owner.Id}else{$state.DataOwner}
- }
+if($Uninstall){
+ $request=@{Player=$player;State=$state;Data=$data;Uninstall=$true;Registration=$before}
+ $request.Title=Get-SetupCaption '卸载 PotTrace' 'Uninstall PotTrace'
+ $request.Owner=if($portable){Get-MpvCleanupOwner $player $owner}else{Get-PotCleanupOwner $player $state}
  if($previewOnly){
-  return [pscustomobject]@{Player=$backend;Action=$action;Version=$state.Version;Components=$state.Components
-   ToVersion=$prior.Version;ToProduct=$prior.Product;KeepData=$true}
+  $check=Get-SetupCleanupPreview $data $request.Owner
+  return [pscustomobject]@{Player=$backend;Action='Uninstall';Version=$state.Version;Components=$state.Components
+   KeepData=$check.KeepData;CanDelete=$check.CanDelete;Allowed=$check.Allowed}
  }
- $clear=$false
+ $cleanup=$null
  if($Interactive){
   $answer=Show-SetupReview @request
   if(!$answer){return}
-  $clear=[bool]$answer.DeleteData
+  $cleanup=$answer.Cleanup
  }
  if((Get-FileHash -LiteralPath $record).Hash -ne $before){throw '[Record] Installation changed. Preview again.'}
- if($portable){Invoke-MpvMaintenance -Player $player -Action $action -DeleteData:$clear}
- elseif($Rollback){& "$PSScriptRoot\Rollback.ps1" -PotPlayerPath $player}
- else{& "$PSScriptRoot\Uninstall.ps1" -PotPlayerPath $player -RemoveHistory:$clear}
+ if($portable){Invoke-MpvMaintenance -Player $player -Action Uninstall -DeleteData:([bool]$cleanup) -CleanupApproval $cleanup}
+ else{& "$PSScriptRoot\Uninstall.ps1" -PotPlayerPath $player -RemoveHistory:([bool]$cleanup) -CleanupApproval $cleanup}
  return
 }
 if(!$state.Variant){
- # Legacy releases have no Variant field. Identify the actual apphost, not the running OS.
- $hostDigest=(Get-FileHash -LiteralPath "$app\PotTrace.exe").Hash
- $variant=switch($hostDigest){
-  '26D2A26B6796FA274708E851E621B555E7FE0109BDD98BB4668B6AA34664C356' {'win11'}
-  'C5EAAA735989E10DA30A0719144F8F8B2F877E3F369BBA235F46B2384B1F4964' {'win11'}
-  'F23C1573886E96AC7662E0ADA349D6645BD6DD3772EF25AA2664F21F2050F2E6' {'win10'}
-  '8D90D20EC317BB4401C3330F6CE9649FD1CA36F5382641A442BE067C303B3A24' {'win11'}
-  default {throw '[Build] Unknown legacy apphost. Use a verified complete package.'}
- }
+ $variant=Get-LegacyAppVariant $app
  $state|Add-Member NoteProperty Variant $variant -Force
 }
 if($Interactive -and $index.PackageKind -eq 'Upgrade'){
@@ -170,7 +144,7 @@ if($Interactive){
  $summary="v$($target.From) → v$($target.Version)    $($target.Product) $($target.Edition)"
  $size=Get-SetupCaption '补充下载' 'Additional download'
  $note="$size   $([math]::Round($bytes/1MB,2)) MiB`n"+($plan.Missing -join "`n")
- if(!(Show-SetupReview -Player $player -State $state -Selection $selection -Title $summary -Note $note)){return}
+ if(!(Show-SetupReview -Player $player -State $state -TargetVersion $target.Version -Selection $selection -Title $summary -Note $note)){return}
  $Download=$true
 }
 if($missing -and !$Download){throw ('[Offline] '+($plan.Missing -join ', '))}
@@ -179,7 +153,7 @@ foreach($asset in $missing){
  if([IO.File]::Exists($file)){throw "[Digest] Corrupt file. Move it out of the cache before retrying: $file"}
  Receive-SetupResource $index.Version $asset $file
 }
-if($Interactive -and $missing -and !(Show-SetupReview -Player $player -State $state -Selection $selection -Title $summary -Note (Get-SetupCaption '资源已校验。确认切换程序？' 'Resources verified. Activate the changes?'))){return}
+if($Interactive -and $missing -and !(Show-SetupReview -Player $player -State $state -TargetVersion $target.Version -Selection $selection -Title $summary -Note (Get-SetupCaption '资源已校验。确认切换程序？' 'Resources verified. Activate the changes?'))){return}
 $workRoot=Join-Path $env:LOCALAPPDATA 'PotTrace\Maintenance'
 Assert-NoRedirect $workRoot
 $stage=Join-Path $workRoot ([Guid]::NewGuid().ToString('N'))

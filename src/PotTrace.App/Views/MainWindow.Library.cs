@@ -12,6 +12,7 @@ public partial class MainWindow
     private void MovieMenuOpened(object sender, RoutedEventArgs e)
     {
         int count = Movies.SelectedItems.Count;
+        FavoriteItem.Header=L.T(Movies.SelectedItem is MovieRow { Favorite:true }?"取消收藏影片":"收藏影片");
         foreach (var item in Movies.ContextMenu.Items.OfType<MenuItem>())
             item.IsEnabled = Equals(item.Tag, "multiple") ? count > 0 : count == 1;
     }

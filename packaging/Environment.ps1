@@ -2,6 +2,20 @@
  'vo'='gpu-next';'gpu-api'='d3d11';'gpu-context'='d3d11'
  'd3d11-output-mode'='window';'d3d11-output-format'='rgba8';'d3d11-output-csp'='srgb'
 }
+
+# WScript.Hotkey = '' can leave VK_XBUTTON1 in the .lnk. Use the
+# shell's numeric field only after the caller verified shortcut ownership.
+function Save-SetupShortcut($Link){
+ $Link.Save()
+ if($Link.Hotkey){
+  $path=$Link.FullName
+  $folder=(New-Object -ComObject Shell.Application).NameSpace([IO.Path]::GetDirectoryName($path))
+  $item=$folder.ParseName([IO.Path]::GetFileName($path)).GetLink
+  $item.Hotkey=0
+  $item.Save($path)
+ }
+}
+
 # Only fixed playback, extension and renderer keys are eligible. Never persist a
 # full player profile, a file path, an exclusion list or a history database.
 function Get-EnvironmentBackup([string]$Data){

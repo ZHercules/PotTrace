@@ -24,11 +24,15 @@ struct GraphFact {
  double rate=1;
  bool estimatedRate=false,rateKnown=true,rateChange=false;uint64_t rateWindowFrom=0;
  bool positionDiscontinuity=false;
+ uint64_t opening=0;
+ bool privacyLock=false,openingGap=false;
 };
 struct GraphTransition {
  uint64_t epoch=0,at=0;std::string path,kind,state;
  std::optional<int64_t> position,duration;double rate=1;bool gap=false;
  bool estimatedRate=false,rateKnown=true;uint64_t rateWindowFrom=0;
+ uint64_t opening=0;
+ bool privacyLock=false;
 };
 // Single consumer. Facts have already passed connection/lifecycle proof; this
 // reducer never obtains identity from a title, command line or delayed script.
@@ -49,6 +53,13 @@ class GraphTimeline {
   out.push_back(emit("Paused",pendingPause->at));lastFact=pendingPause->at;pendingPause.reset();
  }
 public:
+ // Only playback state expires with the policy. Binding IDs continue to
+ // advance for the life of the process, including the retirement watermark.
+ void forgetMedia(){
+  live.clear();streamOrigins.clear();pendingPause.reset();current={};
+  binding=epoch=lastFact=lastHealth=lastState=generation=publishedAt=0;
+  active=healthKnown=false;
+ }
  std::vector<GraphTransition> interrupt(uint64_t at){
   streamOrigins.clear();
   if(!active)return {};
@@ -118,7 +129,8 @@ public:
    }
    if(!active){
     binding=f.binding;generation=f.generation;active=true;lastFact=lastState=lastHealth=f.at;healthKnown=true;
-    current={++epoch,f.at,f.path,"MediaOpened",name(f.state),streamOrigin,std::nullopt,1,false};
+    current={++epoch,f.at,f.path,"MediaOpened",name(f.state),streamOrigin,std::nullopt,1,f.openingGap};
+    current.opening=f.opening;current.privacyLock=f.privacyLock;
     current.estimatedRate=f.estimatedRate;current.rateKnown=!f.estimatedRate&&f.rateKnown;
     publishedAt=f.at;out.push_back(current);return out;
    }
@@ -161,6 +173,12 @@ public:
   else if(f.positionDiscontinuity)kind="PositionDiscontinuity";
   else if(f.estimatedRate?f.rateChange:current.rate!=f.rate)kind="RateChanged";
   else if(current.state=="Buffering")kind="BufferingEnded";
+  // The renderer can correct the paused position slightly on its first
+  // running sample. Use the collector's 30ms clock tolerance only within
+  // one query window. Re-anchor without crediting the uncertain interval.
+  else if(current.kind=="Resumed"&&f.at-current.at<=50&&f.generation==generation&&
+          current.duration==f.duration&&current.position&&*f.position>=0&&
+          *f.position<*current.position&&*current.position-*f.position<=30)kind="PositionDiscontinuity";
   else if(current.position&&(*f.position<*current.position||std::abs(double(*f.position-*current.position)-(f.at-current.at)*f.rate)>std::max(500.,(f.at-current.at)*f.rate*.2))){kind="Seeked";gap=true;}
   current.position=f.position;current.duration=f.duration;current.rate=f.rate;current.state=desired;
   current.rateKnown=f.rateKnown;current.estimatedRate=f.estimatedRate;current.rateWindowFrom=f.rateWindowFrom;

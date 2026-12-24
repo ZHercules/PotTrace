@@ -16,7 +16,7 @@ function Get-MpvComponent([string]$Key){
         '^app/models/pose_' {return 'Body'}
         '^app/models/.*\.onnx$|^app/models/(SFace|ORT)-LICENSE$' {return 'Person'}
         '^app/(models/|PotTrace\.FaceHost\.)' {return 'Face'}
-        '^(app/(PotTrace\.BeautyPreview\.|ReShade|Assets\.json)|ReShade\.ini|PotTraceFace\.addon64|portable_config/mpv\.conf)' {return 'Beauty'}
+        '^(app/(prerender/|PotTrace\.BeautyPreview\.|ReShade|Assets\.json)|ReShade\.ini|PotTraceFace\.addon64|portable_config/mpv\.conf)' {return 'Beauty'}
         default {return 'Core'}
     }
 }
@@ -41,10 +41,37 @@ function Read-MpvState([string]$Player){
     Assert-NoRedirect $file
     $info=Get-Content -LiteralPath $file -Raw -Encoding UTF8|ConvertFrom-Json
     if($info.Product -cnotin 'Standard','Studio' -or $info.Edition -cnotin 'Lite','Full' -or
-        !(($info.Version -cmatch '^\d+\.\d+\.\d+(-[a-zA-Z0-9.-]+)?\z'))){throw 'Invalid installation record'}
+        $info.Version -isnot [string] -or (Get-InstallVersionPlan $info.Version $null).Action -eq 'Invalid'){throw 'Invalid installation record'}
     $expected=@(Get-MpvSelection @{Studio=($info.Product -eq 'Studio')} $info.Components)
     if(($expected -join ',') -cne ($info.Components -join ',') -or (('Beauty' -in $expected) -ne ($info.Product -eq 'Studio'))){
         throw 'Invalid component record'
     }
     $info
+}
+
+# A version update preserves the existing build and selection. Change components
+# separately, once the matching release has been installed.
+function Get-MpvMaintenanceSelection($Bundle,$State,[string[]]$Components,[switch]$Repair){
+    $target=$Bundle.Manifest
+    $update=$false
+    Assert-ForwardVersion $target.Version $State
+    if($State -and $State.Product){
+        $product=if($State.PackageProduct){$State.PackageProduct}else{$State.Product}
+        $variant=if($State.Variant){$State.Variant}else{'win11'}
+        $channel=if($State.Channel){$State.Channel}else{'dev'}
+        $update=$target.Version -cne $State.Version
+        $targetVariant=if($target.Variant){$target.Variant}else{'win11'}
+        $targetChannel=if($target.Channel){$target.Channel}else{'dev'}
+        if($targetVariant -cne $variant -or $targetChannel -cne $channel -or
+            ($Repair -and $update) -or (($update -or $Repair) -and
+            ($target.Product -cne $product -or $target.Edition -cne $State.Edition))){
+            throw (Get-MpvText '请使用与当前安装匹配的安装包。' 'Use a package matching the current installation.')
+        }
+        if(!$Components -and ($Bundle.Studio -or $State.Product -eq 'Standard')){$Components=$State.Components}
+    }
+    $items=@(Get-MpvSelection $Bundle $Components)
+    if($update -and ($items -join ',') -cne ($State.Components -join ',')){
+        throw (Get-MpvText '请先更新当前组件，再更改选择。' 'Update the installed components before changing the selection.')
+    }
+    $items
 }

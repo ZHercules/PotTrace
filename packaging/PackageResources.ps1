@@ -1,6 +1,35 @@
 ﻿$graphicsDigest='3077d9683d2a567dc86c2d936d817b6e9cb7bdd31f060eb8223f6abd6addc75b'
 $graphicsSetupDigest='838cff900d7a3f43825ec53bdeb48cf16db0583096005b05d144f0336312bddc'
 # Shared by PotPlayer and mpv setup. Language.ps1 supplies Get-SetupText.
+function Test-ManagedHistory([string]$DataDirectory){
+ # Match PrivacyVault.Exists, including a surviving machine binding when a
+ # portable directory has been removed and is being recreated at the same path.
+ $root=[IO.Path]::GetFullPath($DataDirectory)
+ if($root.Length -gt [IO.Path]::GetPathRoot($root).Length){$root=$root.TrimEnd('\')}
+ foreach($name in 'privacy.enabled','privacy.capture','vault','public'){
+  if(Test-Path -LiteralPath (Join-Path $root $name) -ErrorAction Stop){return $true}
+ }
+ $hash=[Security.Cryptography.SHA256]::Create()
+ try{$id=[BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($root.ToUpperInvariant()))).Replace('-','')}
+ finally{$hash.Dispose()}
+ $local=[Environment]::GetFolderPath('LocalApplicationData')
+ if(!$local){throw (Get-SetupText '无法确认数据目录的兼容性。请保留原数据并使用兼容版本。')}
+ return Test-Path -LiteralPath (Join-Path $local "PotTrace\VaultBindings\$id.binding") -ErrorAction Stop
+}
+function Assert-HistoryCompatibility([string]$DataDirectory,[string]$AppDirectory){
+ if(!(Test-ManagedHistory $DataDirectory)){return}
+ # Never launch the candidate against the data directory to discover support.
+ # A version number or explicit downgrade switch cannot authorize a conversion.
+ $message=Get-SetupText '无法确认数据目录的兼容性。请保留原数据并使用兼容版本。'
+ if(!$AppDirectory){throw $message}
+ foreach($file in 'PotTrace.runtimeconfig.json','PotTrace.Storage.dll','libsodium.dll','e_sqlcipher.dll'){
+  $path=Join-Path $AppDirectory $file
+  if(![IO.File]::Exists($path) -or ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)){throw $message}
+ }
+ try{$config=[IO.File]::ReadAllText((Join-Path $AppDirectory 'PotTrace.runtimeconfig.json')) | ConvertFrom-Json -ErrorAction Stop}
+ catch{throw $message}
+ if($config.runtimeOptions.configProperties.'PotTrace.HistoryFormat' -cne 'PTC1'){throw $message}
+}
 $modelFiles=@('libmediapipe.dll','dxcompiler.dll','LICENSE','NOTICE','face_landmarker.task','pose_landmarker_lite.task',
  'face_recognition_sface_2021dec.onnx','SFace-LICENSE','ORT-LICENSE')
 # Only numeric probe data, known reason codes and authored text can reach diagnostics.

@@ -1,6 +1,7 @@
 ﻿. "$PSScriptRoot\Language.ps1"
 # PotPlayer stores private filters in numbered Override sections followed by Type=-2.
 $collectorClsid='{A5092F25-09C8-46EB-9138-638E3C0B4287}'
+$studioFeedClsid='{D2B62792-14F3-408C-82D0-B4F47D400346}'
 function Read-PlayerIni([string]$Path) {
  if(-not [IO.File]::Exists($Path)){throw (Get-SetupText '[Profile] 此配置需要现有的 PotPlayerMini64.ini，请核对版本和配置来源。')}
  $bytes=[IO.File]::ReadAllBytes($Path)
@@ -30,6 +31,9 @@ function Get-OverrideSections([string]$Text){
 function Get-CollectorLines([string]$Ax){
  @('Type=1',"Path=$Ax","CLSID=$collectorClsid",'Name=PotTrace Collector','Disabled=0','FilterType=0','Merit=2097152','MeritHi=0','mod0000={73646976-0000-0010-8000-00AA00389B71}','mod0001={00000000-0000-0000-0000-000000000000}')
 }
+function Get-StudioFeedLines([string]$Ax){
+ (Get-CollectorLines $Ax) -replace [regex]::Escape($collectorClsid),$studioFeedClsid -replace '^Name=PotTrace Collector$','Name=PotTrace Studio Feed'
+}
 
 function Test-CollectorPath([string]$Path,[string]$Ax){
  if(!$Path){return $false}
@@ -56,7 +60,7 @@ function Get-RegistryFilterLayout($Key,[string]$Ax){
      return 'Terminated'
     }
     if($type -notin 0,1){return 'Invalid'}
-    if($item.GetValue('CLSID') -eq $collectorClsid -or (Test-CollectorPath $item.GetValue('Path') $Ax)){return 'Duplicate'}
+    if($item.GetValue('CLSID') -in @($collectorClsid,$studioFeedClsid) -or (Test-CollectorPath $item.GetValue('Path') $Ax)){return 'Duplicate'}
    }finally{$item.Dispose()}
   }
   return 'Existing'
@@ -65,15 +69,17 @@ function Get-RegistryFilterLayout($Key,[string]$Ax){
 
 # The diagnostic registry installation owns only a newly created filter list.
 # Existing lists need insertion/renumbering and are left to the INI installer.
-function New-RegistryCollectorList($playerProfileKey,[string]$Ax) {
+function New-RegistryCollectorList($playerProfileKey,[string]$Ax,[bool]$StudioFeed=$false) {
  if($playerProfileKey.GetSubKeyNames() -contains 'Override'){throw (Get-SetupText '已有外部滤镜配置，无法以空列表方式安装。')}
  $list=$playerProfileKey.CreateSubKey('Override')
  $created=@()
  try {
-  foreach($name in @('0000','0001')){
+  $names=@('0000','0001')
+  if($StudioFeed){$names+='0002'}
+  foreach($name in $names){
    $entry=$list.CreateSubKey($name);$created+=$name
    try{
-    $lines=if($name -eq '0000'){Get-CollectorLines $Ax}else{'Type=-2'}
+    $lines=if($name -eq '0000'){Get-CollectorLines $Ax}elseif($StudioFeed -and $name -eq '0001'){Get-StudioFeedLines $Ax}else{'Type=-2'}
     foreach($line in $lines){
      $field,$value=$line -split '=',2
      if($field -in @('Type','Disabled','FilterType','Merit','MeritHi')){$entry.SetValue($field,[int]$value,[Microsoft.Win32.RegistryValueKind]::DWord)}
@@ -86,17 +92,18 @@ function New-RegistryCollectorList($playerProfileKey,[string]$Ax) {
   $list.Dispose();$playerProfileKey.DeleteSubKey('Override',$false);throw
  }finally{$list.Dispose()}
 }
-function Assert-RegistryCollectorList($playerProfileKey,[string]$Ax){
+function Assert-RegistryCollectorList($playerProfileKey,[string]$Ax,[bool]$StudioFeed=$false){
  $list=$playerProfileKey.OpenSubKey('Override')
  if(-not $list){throw (Get-SetupText '登记的滤镜列表已移除。')}
  try{
   $names=@($list.GetSubKeyNames() | Sort-Object)
   # Registry mode drops the trailing -2 sentinel when PotPlayer saves its preferences.
-  if($list.ValueCount -or ($names -join ',') -notin @('0000','0000,0001')){throw (Get-SetupText '滤镜列表已有其他配置，请保留并检查。')}
+  $expected=if($StudioFeed){'0000,0001','0000,0001,0002'}else{'0000','0000,0001'}
+  if($list.ValueCount -or ($names -join ',') -notin $expected){throw (Get-SetupText '滤镜列表已有其他配置，请保留并检查。')}
   foreach($name in $names){
    $entry=$list.OpenSubKey($name)
    try{
-    $lines=@(if($name -eq '0000'){Get-CollectorLines $Ax}else{'Type=-2'})
+    $lines=@(if($name -eq '0000'){Get-CollectorLines $Ax}elseif($StudioFeed -and $name -eq '0001'){Get-StudioFeedLines $Ax}else{'Type=-2'})
     if($entry.SubKeyCount -or $entry.ValueCount -ne $lines.Count){throw (Get-SetupText '滤镜登记字段已修改。')}
     foreach($line in $lines){
      $field,$value=$line -split '=',2
@@ -107,26 +114,31 @@ function Assert-RegistryCollectorList($playerProfileKey,[string]$Ax){
   }
  }finally{$list.Dispose()}
 }
-function Remove-RegistryCollectorList($playerProfileKey,[string]$Ax){
- Assert-RegistryCollectorList $playerProfileKey $Ax
+function Remove-RegistryCollectorList($playerProfileKey,[string]$Ax,[bool]$StudioFeed=$false){
+ Assert-RegistryCollectorList $playerProfileKey $Ax $StudioFeed
  $list=$playerProfileKey.OpenSubKey('Override',$true)
- try{foreach($name in @('0000','0001')){$list.DeleteSubKey($name,$false)}}finally{$list.Dispose()}
+ try{if($StudioFeed){$list.DeleteSubKey('0002',$false)};foreach($name in @('0000','0001')){$list.DeleteSubKey($name,$false)}}finally{$list.Dispose()}
  $playerProfileKey.DeleteSubKey('Override')
 }
-function Add-CollectorOverride([string]$Text,[string]$Ax){
+function Add-CollectorOverride([string]$Text,[string]$Ax,[bool]$StudioFeed=$false){
  $blocks=@(Get-OverrideSections $Text)
  foreach($block in $blocks){
   foreach($field in [regex]::Matches($block.Groups['body'].Value,'(?im)^\s*Path\s*=(.*)$')){
    if(Test-CollectorPath $field.Groups[1].Value $Ax){throw (Get-SetupText '已有相同路径的未登记滤镜。')}
   }
  }
- if($Text.IndexOf($collectorClsid,[StringComparison]::OrdinalIgnoreCase) -ge 0){throw (Get-SetupText '已有同 CLSID 的未登记滤镜。')}
+ if($Text.IndexOf($collectorClsid,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+    $Text.IndexOf($studioFeedClsid,[StringComparison]::OrdinalIgnoreCase) -ge 0){throw (Get-SetupText '已有同 CLSID 的未登记滤镜。')}
  $nl=if($Text.Contains("`r`n")){"`r`n"}else{"`n"}
  $index=[Math]::Max(0,$blocks.Count-1)
- if($index -ge 9999){throw (Get-SetupText '滤镜列表已满。')}
+ if($index+[int]$StudioFeed -ge 9999){throw (Get-SetupText '滤镜列表已满。')}
  $header='[Override\{0:D4}]' -f $index
  $next='[Override\{0:D4}]' -f ($index+1)
  $entry=$header+$nl+((Get-CollectorLines $Ax) -join $nl)+$nl
+ if($StudioFeed){
+  $entry+=$next+$nl+((Get-StudioFeedLines $Ax) -join $nl)+$nl
+  $next='[Override\{0:D4}]' -f ($index+2)
+ }
  if($blocks.Count){
   $offset=$blocks[-1].Index
   return $Text.Remove($offset,$header.Length).Insert($offset,$entry+$next)
@@ -134,16 +146,18 @@ function Add-CollectorOverride([string]$Text,[string]$Ax){
  $sep=if($Text.EndsWith("`n")){''}else{$nl}
  return $Text+$sep+$entry+$next+$nl+'Type=-2'+$nl
 }
-function Remove-CollectorOverride([string]$Text,[string]$Ax,[bool]$HadTerminator){
+function Remove-CollectorOverride([string]$Text,[string]$Ax,[bool]$HadTerminator,[bool]$StudioFeed=$false){
  $blocks=@(Get-OverrideSections $Text)
  if($blocks.Count -lt 2){throw (Get-SetupText '登记的滤镜配置已变动，保留当前配置。')}
  $ours=$blocks[-2]
  $lines=@($ours.Groups['body'].Value.Trim() -split '\r?\n' | Where-Object {$_.Trim()} | Sort-Object)
- $expected=@(Get-CollectorLines $Ax | Sort-Object)
+ $expected=if($StudioFeed){Get-StudioFeedLines $Ax | Sort-Object}else{Get-CollectorLines $Ax | Sort-Object}
  if(($lines -join "`n") -ne ($expected -join "`n")){throw (Get-SetupText '登记的滤镜内容或顺序已修改，请检查后再卸载。')}
  $last=$blocks[-1]
- $result=if($HadTerminator){
+ $result=if($HadTerminator -or $StudioFeed){
   $Text.Remove($last.Index,("[Override\0000]").Length).Insert($last.Index,('[Override\{0:D4}]' -f ($blocks.Count-2)))
  }else{$Text.Remove($last.Index,$last.Length)}
- return $result.Remove($ours.Index,$ours.Length)
+ $result=$result.Remove($ours.Index,$ours.Length)
+ if($StudioFeed){return Remove-CollectorOverride $result $Ax $HadTerminator}
+ return $result
 }

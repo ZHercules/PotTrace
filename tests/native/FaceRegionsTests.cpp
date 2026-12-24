@@ -293,7 +293,7 @@ void checkMotion() {
     };
     auto first=observe(1,0,0);
     auto moved=observe(2,8,1.4f);
-    check(first.track==moved.track && std::abs(moved.nose.x-73)<.7f,
+    check(first.track==moved.track && std::abs(moved.nose.x-73)<.25f,
           "detector jitter followed a confirmed pan");
     auto changed=observe(3,10,-1,true);
     check(changed.landmarks[17].y>104.5f,"expression was held by old landmarks");
@@ -303,8 +303,8 @@ void checkMotion() {
     tracker.reset();
     auto profile=observe(6,0,0,false,true);
     auto pan=observe(7,3,8,false,true);
-    check(profile.track==pan.track && std::abs(pan.nose.x-94)<.5f &&
-          std::abs(pan.oval[4].y-132)<.5f,"profile changed shape during rigid translation");
+    check(profile.track==pan.track && pan.nose.x==102 && pan.oval[4].y==140,
+          "rigid translation overrode raw profile landmarks despite excessive residual");
     auto smile=observe(8,5,0,true,true);
     check(smile.track==profile.track && smile.landmarks[17].y>104.5f,
           "rigid profile fit suppressed a new expression");
@@ -321,6 +321,193 @@ void checkMotion() {
         check(slow.motion && std::abs(slow.motion->x-.5f)<.2f && std::abs(slow.motion->y)<.2f,
               "half-pixel profile motion snapped to an integer");
     }
+}
+
+void checkUnverifiedTranslation() {
+    RegionBuilder builder;
+    builder.build({scene,1},skin(),{face()});
+    auto shifted=builder.build({scene,2},skin(),{face(3)});
+    auto fresh=RegionBuilder{}.build({scene,2},skin(),{face(3)});
+    check(shifted.at(51,52).dx==fresh.at(51,52).dx && shifted.at(31,87).dx==fresh.at(31,87).dx,
+          "unverified positions blended a second time in the region builder");
+}
+
+void checkSceneEdge() {
+    FaceTracker tracker;
+    std::vector<unsigned char> pixels(w*h*3,68);
+    auto detect=[&](unsigned n) {
+        std::vector<Face> faces{face()};
+        tracker.match({scene,n},w,h,pixels,faces);
+        return faces.front().track;
+    };
+    auto id=detect(1);
+    // Two bright slivers on the far side move through the old sampling
+    // columns. The actual face and almost all of the image stay fixed.
+    for(int x:{146,178})for(int y=0;y<int(h);++y)
+        std::fill_n(pixels.begin()+3*(y*w+x),6,uint8_t(240));
+    check(detect(2)==id,"thin moving background edges caused a scene reset");
+    for(int y=0;y<int(h);++y)
+        std::fill_n(pixels.begin()+3*(y*w+130),3*(w-130),uint8_t(220));
+    check(detect(3)!=id,"genuine shot change retained the old face track");
+}
+
+void checkClosingFaces() {
+    FaceTracker tracker;
+    RegionBuilder builder;
+    unsigned frame=0;
+    std::vector<unsigned char> pixels(w*h*3);
+    for(unsigned i=0;i<w*h;++i){
+        pixels[3*i]=164; pixels[3*i+1]=115; pixels[3*i+2]=90;
+    }
+    auto pair=[&](int distance,bool reverse=false){
+        std::vector<Face> faces{face(),face(float(distance))};
+        if(reverse)std::reverse(faces.begin(),faces.end());
+        FrameKey key{scene,++frame};
+        auto mask=tracker.analyze(key,w,h,pixels,faces,{frame*33u});
+        auto built=builder.build(key,mask,faces);
+        tracker.keep(built.tracks);
+        return faces;
+    };
+    for(int n=0;n<8;++n)pair(130);
+    auto steady=pair(130);
+    check(steady[0].gain.jaw>.95f && steady[1].gain.jaw>.95f,"separate faces lost strength");
+    pair(125);
+    pair(120);
+    auto approaching=pair(115,true);
+    check(approaching[1].track==steady[0].track && approaching[1].gain.jaw>.1f && approaching[1].gain.jaw<.85f,
+          "adjacent contours remain at full strength until they overlap");
+    pair(110);
+    auto closer=pair(105);
+    check(closer[0].gain.jaw<approaching[1].gain.jaw && closer[1].gain.eyes<approaching[0].gain.eyes,
+          "crossing motion should attenuate both affected contours");
+    auto overlap=pair(99);
+    check(overlap[0].gain.jaw==0 && overlap[1].gain.eyes==0,"ambiguous shape still active");
+    auto separate=pair(125);
+    check(separate[0].gain.jaw==0 && separate[1].gain.jaw==0,"overlap inherited pre-crossing gains");
+}
+
+void checkRegionalMotion() {
+    FaceTracker tracker;
+    RegionBuilder builder;
+    uint64_t frame=0;
+    std::vector<unsigned char> rgb(w*h*3);
+    auto sample=[&](MotionSample time,int pan=0,int jaw=0,bool covered=false,bool gray=false) {
+        for (int y=0;y<int(h);++y) for (int x=0;x<int(w);++x) {
+            int value=114+int(15*std::sin(.44*(x-pan)+.2*y)+13*std::sin(.51*y-.17*(x-pan)));
+            auto c=&rgb[3*(y*w+x)];
+            c[0]=static_cast<unsigned char>(value+48);
+            c[1]=static_cast<unsigned char>(value);
+            c[2]=static_cast<unsigned char>(value-16);
+            if (gray) c[0]=c[2]=c[1];
+            if (covered && x>25 && x<60 && y>34 && y<68) std::fill_n(c,3,static_cast<unsigned char>(0));
+        }
+        auto original=face(float(pan));
+        original.leftJaw.x+=jaw;
+        original.landmarks.assign(meshPoints,original.leftJaw);
+        std::vector<Face> faces{original};
+        FrameKey key{scene,++frame};
+        auto masks=tracker.analyze(key,w,h,rgb,faces,time);
+        auto map=builder.build(key,masks,faces);
+        map.pausedFaces=faces;
+        tracker.keep(map.tracks);
+        return map;
+    };
+    auto cold=sample({0});
+    check(!cold.at(28,87).dx && !cold.at(48,52).dx && cold.at(55,70).skin>0,
+          "initial geometry was not confirmed, or skin unnecessarily disabled");
+    check(!sample({40}).at(28,87).dx && !sample({40}).at(28,87).dx,
+          "duplicate submissions advanced confirmation");
+    auto fading=sample({80});
+    check(fading.at(28,87).dx<0 && fading.at(28,87).dx>-.009f,"no gradual recovery");
+    for (unsigned i:{110,140,170}) sample({i});
+    auto steady=sample({200});
+    check(-steady.at(28,87).dx*w>3.7f && steady.at(55,70).skin>.95f,"steady face remained attenuated");
+    for (int x:{12,0}) {
+        auto moved=sample({x?225u:250u},x);
+        check(std::abs(moved.at(28+x,87).dx-steady.at(28,87).dx)<.00001f,
+              "rapid verified pan or reversal suppressed an accurate jaw");
+    }
+    auto turn=sample({275},0,5);
+    check(-turn.at(33,87).dx<-.5f*steady.at(28,87).dx &&
+          turn.at(48,52).dx==steady.at(48,52).dx && turn.at(55,70).skin==steady.at(55,70).skin,
+          "jaw residual withdrew independent eye or skin effects");
+    auto f=turn.pausedFaces[0];
+    check(f.leftJaw.x==33,"raw jaw displaced by unverified history");
+    {
+        auto held=tracker;
+        auto one=turn.pausedFaces;
+        held.analyze({scene,frame+1},w,h,rgb,one,{310,true});
+        auto identity=one.at(0).track;
+        auto two=turn.pausedFaces;
+        held.analyze({scene,frame+2},w,h,rgb,two,{3500});
+        check(identity>0 && identity==two.at(0).track,"same paused subject lost the edit on resume");
+    }
+    auto paused=sample({310,true},0,5);
+    check(paused.at(33,87).dx==turn.at(33,87).dx,"pause advanced recovery");
+    auto edited=sample({320,true,true},0,5);
+    check(-edited.at(33,87).dx*w>3.f,"paused user adjustment did not use current limits");
+    auto hint=sample({350,false,false,.8f},0,5);
+    check(-hint.at(33,87).dx<-.5f*edited.at(33,87).dx && hint.at(55,70).skin>.9f,
+          "future risk failed to cap only geometry");
+    auto released=sample({365},0,5);
+    check(-released.at(33,87).dx> -hint.at(33,87).dx &&
+          -released.at(33,87).dx<-.8f*edited.at(33,87).dx,"abrupt release of future limit");
+    auto hidden=sample({390},0,5,true);
+    check(!hidden.at(48,52).dx && !hidden.at(85,52).dx,"occluded eye allowed geometry");
+    auto reacquired=sample({405},0,5);
+    check(!reacquired.at(48,52).dx,"eye reacquired at full strength");
+    auto gap=sample({506},0,5);
+    check(gap.tracks.at(0)!=reacquired.tracks.at(0) && !gap.at(33,87).dx,
+          "long gap retained confirmed target and strength");
+    Edits edit{};
+    edit.target=gap.tracks[0];
+    edit.count=1;
+    edit.ops[0]={Tool::Move,1,.16f,0,.55f,1};
+    auto paint=[&]{return RegionBuilder{}.build(gap.key,skin(),gap.pausedFaces,edit);};
+    check(!paint().at(33,87).dx,"manual geometry bypassed reacquisition");
+    edit.ops[0].tool=Tool::Protect;
+    check(paint().at(33,87).skin<.01f,"safety limits disabled protection");
+    auto correcting=gap.pausedFaces[0];
+    correcting.gain.eyes=1;
+    correcting.landmarks[1]=correcting.leftEye;
+    auto eye=correcting.leftEye,cheek=correcting.leftJaw;
+    edit.ops[0]={Tool::Correct,1,.15f,0,1,1};
+    correctLandmarks(correcting,edit);
+    check(correcting.leftEye.x>eye.x && correcting.leftJaw.x==cheek.x,
+          "wide correction moved a different region beyond its local limit");
+    MotionSample risk{535};
+    for (unsigned t:{535,575,615,655,695}) sample({t});
+    risk.ms=715;
+    risk.eyeRisk=1;
+    auto blinking=sample(risk);
+    check(-blinking.at(48,52).dx<-.3f*steady.at(48,52).dx &&
+          blinking.at(28,87).dx==steady.at(28,87).dx,"eye trend changed the jaw");
+    MotionSample skipped{735};
+    skipped.skipped=true;
+    auto validated=sample(skipped);
+    check(validated.tracks==blinking.tracks && !validated.pausedFaces[0].motion,
+          "a presentation gap reused earlier coordinates");
+    std::vector<Face> other{face()};
+    std::fill(rgb.begin(),rgb.end(),static_cast<unsigned char>(125));
+    skipped.ms=760;
+    tracker.analyze({scene,++frame},w,h,rgb,other,skipped);
+    check(other[0].track!=validated.tracks[0],"same-position replacement inherited edits across a gap");
+    auto flat=other[0].track;
+    skipped.ms=780;
+    tracker.analyze({scene,++frame},w,h,rgb,other,skipped);
+    check(other[0].track!=flat,"flat ambiguous texture was enough to resume a lost edit");
+    tracker.reset();
+    sample({810});
+    sample({840});
+    skipped.ms=890;
+    auto returned=sample(skipped);
+    check(!returned.at(28,87).dx && !returned.at(48,52).dx,
+          "recovery time included an unconfirmed gap");
+    check(sample({930}).at(28,87).dx<0,"successful recheck failed to resume confirmation");
+    sample({970});
+    check(!sample({990},0,0,false,true).at(55,70).skin,"untinted skin accepted");
+    float recovered=sample({1010}).at(55,70).skin;
+    check(recovered>0 && recovered<.5f,"skin jumped back without independent recovery");
 }
 
 void checkHairAndShade() {
@@ -362,12 +549,28 @@ void checkHairAndShade() {
 }
 int main() {
     try {
+        checkUnverifiedTranslation();
+        checkSceneEdge();
+        checkClosingFaces();
         checkMotion();
+        checkRegionalMotion();
         for (float angle:{0.f,.45f,1.57f,-1.57f})
             for (float sign:{-1.f,1.f}) checkProfile(angle,sign);
         checkHairAndShade();
         for (float angle:{0.f,.65f,1.57f,-1.57f,2.55f}) checkJaw(angle);
         auto m=skin();
+        {
+            // Sensor noise around the cheek threshold must not count an
+            // entire new vote, even with valid eyes, nose and landmarks.
+            auto jawAt=[&](float confidence) {
+                auto fields=skin();
+                fields.skin.assign(w*h,confidence);
+                fields.skin[87*w+28]=fields.skin[87*w+102]=1.f;
+                return currentLimits(face(),fields).jaw;
+            };
+            check(std::abs(jawAt(.6499f)-jawAt(.6501f))<.01f,"jaw strength jumped at a mask threshold");
+            check(jawAt(.9f)>.99f && jawAt(.4f)<.3f,"jaw confidence bounds lost");
+        }
         RegionBuilder builder;
         auto r = builder.build({scene,1},m,{face()});
         auto hint=builder.searchCenter({scene,2},w,h);
@@ -384,6 +587,19 @@ int main() {
         // Measured on a face with 42 pixels between the eye centres.
         check(-r.at(48,52).dx*w > 1.2f && -r.at(48,52).dx*w < 1.5f, "eye adjustment range");
         check(-r.at(28,87).dx*w > 3.7f && r.at(102,87).dx*w > 3.7f, "jaw adjustment range");
+        {
+            auto edge=skin();
+            edge.skin.assign(w*h,.99f);
+            edge.skin[91*w+29]=0; // a one-cell interruption near the jaw
+            auto shaped=RegionBuilder{}.build({scene,1},edge,{face()});
+            check(!shaped.at(29,91).dx && shaped.at(29,82).dx<0,"jaw protection changed");
+            for (unsigned y=66;y<110;++y) for (unsigned x=10;x<120;++x) {
+                const auto& p=shaped.at(x,y);
+                for (auto& q:{shaped.at(x+1,y),shaped.at(x,y+1)})
+                    check(std::abs(p.dx-q.dx)*w<=.781f && std::abs(p.dy-q.dy)*h<=.781f,
+                          "jaw displacement spike across a protection edge");
+            }
+        }
         check(!r.at(65,90).kind, "mouth warped");
         for (auto t : r.pixels)
             check(std::abs(t.dx)<=.035f && std::abs(t.dy)<=.035f, "deformation exceeded limit");
@@ -408,6 +624,10 @@ int main() {
         tracking.match({scene,1},w,h,sampleRgb,tracked);
         const int id=tracked[0].track;
         check(id>0 && tracked[1].track!=id,"non-unique face tracks");
+        FaceTracker fast{true};
+        std::vector<Face> intervalFaces{withMesh(0)};
+        fast.match({scene,1},w,h,sampleRgb,intervalFaces);
+        check(intervalFaces[0].track>0 && intervalFaces[0].track!=id,"paused and background IDs collided");
         tracked={withMesh(122),withMesh(3)};
         tracking.match({scene,2},w,h,sampleRgb,tracked);
         check(tracked[1].track==id && tracked[0].track!=id,"tracking depended on detector order");

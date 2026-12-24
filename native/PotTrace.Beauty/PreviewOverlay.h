@@ -43,10 +43,86 @@ bool drawLetter(Sink& sink,const RECT& r,Vertex (&vertices)[meshPoints],char let
 
 template<class Sink>
 bool overlayGeometry(Sink sink,const RECT& r,Channel& c,Settings s,unsigned tw,unsigned th) {
-    const LONG count=c.meshCount;
-    if (count<=0 || count>LONG(maxFaces)) return false;
+    const LONG count=(c.job.flags&1)?c.meshCount:0;
+    if (count<0 || count>LONG(maxFaces) || !validSize(tw,th)) return false;
     Vertex vertices[meshPoints];
     const float sx=float(r.right-r.left)/tw,sy=float(r.bottom-r.top)/th;
+    if ((c.job.flags&bodyMeshFlag) && !c.job.compare && c.poseStatus>0 &&
+        c.poseStatus!=LONG(ShapeStatus::NoPose)) {
+        unsigned n=0;
+        auto vertex=[&](Point input) {
+            auto p=displayPoint(input,c,tw,th,s);
+            return Vertex{r.left+p.x*sx-.5f,r.top+p.y*sy-.5f,0,1,0xb32ce0f9};
+        };
+        auto triangleEdge=[&](Point a,Point b) {
+            vertices[n++]=vertex(a);vertices[n++]=vertex(b);
+            if (n<meshPoints) return true;
+            if (!sink(vertices,n,true,false)) return false;
+            n=0;
+            return true;
+        };
+        if (!c.bodyGrid.anatomy(tw,th,triangleEdge) || (n && !sink(vertices,n,true,false))) return false;
+        n=0;
+        // Solid amber outline follows the same inverse transform as the
+        // fine mesh. Overlap the ends slightly so turns leave no pinholes.
+        const float radius=std::clamp((r.bottom-r.top)/900.f,.85f,1.8f);
+        auto outline=[&](Point a,Point b) {
+            a=displayPoint(c.bodyGrid.smoothEdge(a,tw,th),c,tw,th,s);
+            b=displayPoint(c.bodyGrid.smoothEdge(b,tw,th),c,tw,th,s);
+            const float dx=(b.x-a.x)*sx,dy=(b.y-a.y)*sy;
+            const float length=std::hypot(dx,dy);
+            if (!(length>.001f)) return true;
+            const float u=radius*dx/length,v=radius*dy/length;
+            auto corner=[&](Point p,float along,float side) {
+                return Vertex{r.left+p.x*sx-.5f+along*u-side*v,
+                              r.top+p.y*sy-.5f+along*v+side*u,0,1,0xfaffca63};
+            };
+            auto p=corner(a,-.55f,1),q=corner(a,-.55f,-1),t=corner(b,.55f,1),z=corner(b,.55f,-1);
+            for (auto value:{p,q,t,t,q,z}) vertices[n++]=value;
+            if (n+6<=meshPoints) return true;
+            if (!sink(vertices,n,false)) return false;
+            n=0;
+            return true;
+        };
+        if (!c.bodyGrid.trace(tw,th,outline) || (n && !sink(vertices,n,false))) return false;
+        n=0;
+        auto mark=[&](Point p,DWORD color) {
+            if (!c.bodyGrid.inside(p,p,tw,th)) return;
+            auto center=vertex(p);
+            auto disc=[&](float size,DWORD fill) {
+                center.color=fill;
+                auto at=[&](int k) {
+                    float angle=k*.523598776f;
+                    return Vertex{center.x+size*std::cos(angle),center.y+size*std::sin(angle),0,1,fill};
+                };
+                for (int k=0;k<12;++k) {
+                    vertices[n++]=center; vertices[n++]=at(k); vertices[n++]=at(k+1);
+                }
+            };
+            disc(radius*4.1f,0xff142126);
+            disc(radius*2.8f,color);
+        };
+        for (unsigned id:{11u,12u,13u,14u,15u,16u,23u,24u,25u,26u,27u,28u}) {
+            if (!c.bodyGrid.has(id)) continue;
+            mark(c.bodyGrid.joints[id],0xff73ffb5);
+            if (n+72>meshPoints) {
+                if (!sink(vertices,n,false)) return false;
+                n=0;
+            }
+        }
+        if (n && !sink(vertices,n,false)) return false;
+        n=0;
+        if (c.bodyGrid.has(11) && c.bodyGrid.has(12) && c.bodyGrid.has(23) && c.bodyGrid.has(24)) {
+            auto middle=[&](int i) {
+                auto l=c.bodyGrid.joints[i],other=c.bodyGrid.joints[i+1];
+                return Point{(l.x+other.x)*.5f,(l.y+other.y)*.5f};
+            };
+            auto neck=middle(11),pelvis=middle(23);
+            for (float f:{0.f,.32f,.70f,1.f})
+                mark({neck.x+(pelvis.x-neck.x)*f,neck.y+(pelvis.y-neck.y)*f},0xffffca63);
+        }
+        if (n && !sink(vertices,n,false)) return false;
+    }
     for (LONG face=0;face<count;++face) {
         auto& mesh=c.meshes[face];
         for (unsigned i=0;i<meshPoints;++i) {

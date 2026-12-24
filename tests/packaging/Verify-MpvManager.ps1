@@ -12,9 +12,12 @@ $timer.Add_Tick({
     if((!$dialog -or !$dialog.FindName('Export').IsEnabled -or !$dialog.FindName('DetailsText').Text) -and [DateTime]::UtcNow -lt $deadline){return}
     $timer.Stop()
     try{
+        if($dialog.FindName('ShortcutHotkey') -or $dialog.FindName('SaveHotkey')){throw 'Unexpected Windows hotkey editor'}
+        if($dialog.FindName('MpvShortcut').Content -ne '开始菜单快捷方式'){throw 'Unexpected Start menu label'}
         $details=$dialog.FindName('DetailsText')
         if(!$details.Text.Contains('[Connection]') -or !$dialog.FindName('Export').IsEnabled){throw 'Missing connection check'}
-        foreach($name in 'Repair','Restore','Remove','Undo'){
+        if($dialog.FindName('Undo')){throw 'Unexpected previous release action'}
+        foreach($name in 'Repair','Restore','Remove'){
             if($dialog.FindName($name).IsEnabled){throw 'Unsafe action enabled for source'}
         }
         if($dialog.FindName('TitleText').Text -match 'Lite' -and !$dialog.FindName('SwitchFull').IsVisible){throw 'Missing Full package option'}

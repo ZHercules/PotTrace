@@ -18,7 +18,7 @@ root = Path(root).resolve()
 assert root.is_relative_to(repo / 'out')
 assert Path(psutil.Process(int(pid)).exe()) == root / "mpv.exe"
 assert Path(psutil.Process(int(panel)).exe()) == root / "app/PotTrace.BeautyPreview.exe"
-mem = mmap.mmap(-1, 15800, tagname=f"Local\\PotTrace.Face5.{pid}.{created}", access=mmap.ACCESS_READ)
+mem = mmap.mmap(-1, 15800, tagname=f"Local\\PotTrace.Face7.{pid}.{created}", access=mmap.ACCESS_READ)
 
 
 def word(offset):

@@ -14,7 +14,7 @@ Describe 'Windows PowerShell entry points' {
         {& $verifier -SourceDirectory $source -ManifestPath $manifest} | Should Throw
     }
     It 'parses installer and publishing scripts without encoding errors' {
-        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','packaging\Components.ps1','packaging\Environment.ps1','packaging\Compatibility.ps1','packaging\RendererRepair.ps1','packaging\Manager.ps1','packaging\QuickSetup.ps1','packaging\Rollback.ps1','scripts\publish.ps1','packaging\PackageResources.ps1','packaging\mpv\Install.ps1','scripts\publish-mpv.ps1')) {
+        foreach($relative in @('packaging\Install.ps1','packaging\Uninstall.ps1','packaging\Components.ps1','packaging\Environment.ps1','packaging\Compatibility.ps1','packaging\RendererRepair.ps1','packaging\Manager.ps1','packaging\QuickSetup.ps1','scripts\publish.ps1','packaging\PackageResources.ps1','packaging\mpv\Install.ps1','packaging\mpv\Manage.ps1','packaging\mpv\MpvMaintenance.ps1','scripts\publish-mpv.ps1')) {
             $tokens=$null;$parseErrors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $repo $relative),[ref]$tokens,[ref]$parseErrors)
             @($parseErrors).Count | Should Be 0
@@ -46,6 +46,39 @@ Describe 'PotTrace package version check' {
         (Get-InstallVersionPlan '0.3.2-compat.2' @{Version='0.3.2-compat.10'}).Action | Should Be 'Downgrade'
         (Get-InstallVersionPlan '0.3.2-rc.1' @{Version='0.3.2'}).Action | Should Be 'Downgrade'
     }
+    It 'keeps channel and variant for repairs but allows same-version changes to components and edition' {
+        $state=@{Collector=$true;Version='0.4.0';Product='Standard';Edition='Lite';Components=@('Core');Variant='win11';Channel='dev'}
+        $manifest=@{CaptureBackend='DirectShow';Version='0.4.0';Product='Studio';Edition='Full';Variant='win11';Channel='dev'}
+        Assert-PotUpdate $manifest $state @('Core','Beauty')
+        $manifest.Channel='stable'
+        {Assert-PotUpdate $manifest $state @('Core','Beauty')} | Should Throw
+        $manifest.Channel='dev'
+        $manifest.Variant='win10'
+        {Assert-PotUpdate $manifest $state @('Core')} | Should Throw
+        $manifest.Variant='win11'
+        $state.Version='0.3.4'
+        {Assert-PotUpdate $manifest $state @('Core','Beauty')} | Should Throw
+    }
+    It 'recognizes the registered 0.3.3 apphost before allowing a legacy update' {
+        $root="$TestDrive\legacy"
+        $app="$root\versions\old"
+        $state=@{Collector=$true;Version='0.3.3';Product='Studio';Edition='Full';Components=@('Core','Beauty')
+                 InstallRoot=$root;ActiveDirectory=$app;AppFiles=@("$app\PotTrace.exe")}
+        $manifest=@{CaptureBackend='DirectShow';Version='0.4.0';Product='Studio';Edition='Full';Variant='win10';Channel='dev'}
+        [void][IO.Directory]::CreateDirectory($app)
+        [IO.File]::WriteAllText("$app\PotTrace.exe",'unknown')
+        {Assert-PotUpdate $manifest $state $state.Components} | Should Throw
+        Mock Get-LegacyAppVariant { 'win10' }
+        Assert-PotUpdate $manifest $state $state.Components
+        $manifest.Variant='win11'
+        {Assert-PotUpdate $manifest $state $state.Components} | Should Throw
+        $manifest.Variant='win10'
+        $manifest.Channel='stable'
+        {Assert-PotUpdate $manifest $state $state.Components} | Should Throw
+        $manifest.Channel='dev'
+        $state.AppFiles=@()
+        {Assert-PotUpdate $manifest $state $state.Components} | Should Throw
+    }
     It 'keeps malformed registration data out of diagnostics' {
         $plan=Get-InstallVersionPlan '0.3.1' @{Version='C:\private\secret'}
         $plan.Action | Should Be 'Unknown'
@@ -53,6 +86,33 @@ Describe 'PotTrace package version check' {
         (Get-InstallVersionPlan '0.3.1-' $null).Action | Should Be 'Invalid'
     }
 }
+Describe 'Plain Start menu links' {
+    . "$repo\packaging\Components.ps1"
+    . "$repo\packaging\mpv\MpvMaintenance.ps1"
+    It 'round trips an owned mpv link and protects other copies' {
+        function Get-MpvOwner { @{Id='test-copy'} }
+        function Get-MpvText($Chinese,$English){$English}
+        $folder=Join-Path $TestDrive 'links'
+        [void][IO.Directory]::CreateDirectory($folder)
+        $path=Get-MpvLink $folder
+        $shell=New-Object -ComObject WScript.Shell
+        Set-MpvShortcut $TestDrive $true $folder
+        $link=$shell.CreateShortcut($path)
+        $link.Hotkey | Should Be ''
+        $link.Hotkey='Ctrl+Shift+F9'
+        $link.Save()
+        Clear-MpvLegacyHotkey "$TestDrive\other" $folder
+        $shell.CreateShortcut($path).Hotkey | Should Not Be ''
+        {Set-MpvShortcut "$TestDrive\other" $true $folder} | Should Throw
+        Clear-MpvLegacyHotkey $TestDrive $folder
+        $shell.CreateShortcut($path).Hotkey | Should Be ''
+        [BitConverter]::ToUInt16([IO.File]::ReadAllBytes($path),64) | Should Be 0
+        $shell.CreateShortcut($path).TargetPath | Should Be "$TestDrive\app\PotTrace.exe"
+        Set-MpvShortcut $TestDrive $false $folder
+        Test-Path -LiteralPath $path | Should Be $false
+    }
+}
+
 Describe 'PotTrace owned installation' {
     BeforeEach {
         $caseRoot = Join-Path $TestDrive ([Guid]::NewGuid().ToString('N'))
@@ -76,6 +136,50 @@ Describe 'PotTrace owned installation' {
         $state.Product | Should Be 'Standard'
         ($state.Components -join ',') | Should Be 'Core'
     }
+    It 'creates a plain Start menu link and clears only its own legacy binding on upgrade and repair' {
+        # Stage the actual scripts with a private Programs directory. Never redirect HKCU.
+        $menu="$package\menu"
+        [void][IO.Directory]::CreateDirectory($menu)
+        Copy-Item -Path "$repo\packaging\*.ps1","$repo\packaging\*.cs","$repo\packaging\Setup.en-US.json" -Destination $package
+        $source=[IO.File]::ReadAllText("$package\Components.ps1")
+        $redirected=$source.Replace("[Environment]::GetFolderPath('Programs')",'"$PSScriptRoot\menu"')
+        if($source -ceq $redirected){throw 'Test Start menu isolation failed'}
+        [IO.File]::WriteAllText("$package\Components.ps1",$redirected,[Text.Encoding]::UTF8)
+        . "$package\Components.ps1"
+        if((Get-PotMenuPath) -ne "$menu\PotTrace 播放统计.lnk"){throw 'Test menu not private'}
+        $oldLocal=$env:LOCALAPPDATA
+        try {
+            $env:LOCALAPPDATA=$caseRoot
+            $argsForSetup=@{Action='Install';PotPlayerPath=$player;Language='en-US'}
+            $record="$player\Extension\Playback\Statistics\pottrace-install.json"
+            $shell=New-Object -ComObject WScript.Shell
+            $path="$menu\PotTrace 播放统计.lnk"
+            & "$package\QuickSetup.ps1" @argsForSetup
+            $link=$shell.CreateShortcut($path)
+            $link.Hotkey | Should Be ''
+            $target=$link.TargetPath
+            $link.TargetPath="$player\other.exe"
+            $link.Hotkey='Ctrl+Shift+F7'
+            $link.Save()
+            {& "$package\Install.ps1" -PotPlayerPath $player} | Should Throw
+            $shell.CreateShortcut($path).Hotkey | Should Not Be ''
+            $link.TargetPath=$target
+            $link.Save()
+            $manifest=Get-Content "$package\manifest.json" -Raw | ConvertFrom-Json
+            $manifest.Version='0.2.0'
+            $manifest | ConvertTo-Json -Depth 4 | Set-Content "$package\manifest.json"
+            & "$package\QuickSetup.ps1" @argsForSetup
+            $shell.CreateShortcut($path).Hotkey | Should Be ''
+            $saved=Get-Content $record -Raw -Encoding UTF8 | ConvertFrom-Json
+            $saved.PSObject.Properties.Name -contains 'ShortcutHotkey' | Should Be $false
+            [BitConverter]::ToUInt16([IO.File]::ReadAllBytes($path),64) | Should Be 0
+            [IO.File]::Delete($path)
+            & "$package\Install.ps1" -PotPlayerPath $player
+            $shell.CreateShortcut($path).Hotkey | Should Be ''
+            & "$package\Uninstall.ps1" -PotPlayerPath $player
+            Test-Path -LiteralPath $path | Should Be $false
+        }finally{$env:LOCALAPPDATA=$oldLocal}
+    }
     It 'detects an older package before overwriting a newer version' {
         $installer=Join-Path $repo 'packaging\Install.ps1'
         $options=@{PotPlayerPath=$player;PackagePath=$package;InstallRoot=$install;DataRoot=$data}
@@ -86,8 +190,9 @@ Describe 'PotTrace owned installation' {
         & $installer @options
         $manifest.Version='0.3.9'
         $manifest | ConvertTo-Json -Depth 4 | Set-Content $path
-        $result=& $installer @options 3>&1
-        ($result -join ' ') | Should Match '降级.*0\.3\.10.*0\.3\.9'
+        {& $installer @options} | Should Throw
+        $state=Get-Content "$player\Extension\Playback\Statistics\pottrace-install.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+        $state.Version | Should Be '0.3.10'
     }
     It 'rejects an unknown product instead of silently installing it' {
         $path=Join-Path $package 'manifest.json'
@@ -186,6 +291,22 @@ Describe 'PotTrace owned installation' {
         $failure | Should Match '校验失败'
         Test-Path (Join-Path $player 'Extension\Playback\Statistics\PotTrace.Bridge.dll') | Should Be $false
     }
+    It 'checks the reviewed registration and data again in the PotPlayer uninstall worker' {
+        . "$repo\packaging\Components.ps1"
+        $data=Join-Path $caseRoot 'Reviewed'
+        & "$repo\packaging\Install.ps1" -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data
+        $record="$player\Extension\Playback\Statistics\pottrace-install.json"
+        $state=[IO.File]::ReadAllText($record)|ConvertFrom-Json
+        $approval=(Get-SetupCleanupPreview $data (Get-PotCleanupOwner $player $state) -Registration (Get-FileHash -LiteralPath $record).Hash).Cleanup
+        $approval | Should Not BeNullOrEmpty
+        [IO.File]::WriteAllText("$data\pottrace.db",'added later')
+        {& "$repo\packaging\Uninstall.ps1" -PotPlayerPath $player -RemoveHistory -CleanupApproval $approval}|Should Throw 'Review again'
+        [IO.File]::ReadAllText("$data\pottrace.db") | Should Be 'added later'
+        [IO.File]::Delete("$data\pottrace.db")
+        [IO.File]::AppendAllText($record,' ')
+        {& "$repo\packaging\Uninstall.ps1" -PotPlayerPath $player -RemoveHistory -CleanupApproval $approval}|Should Throw 'Review again'
+        Test-Path -LiteralPath $record | Should Be $true
+    }
     It 'refuses cleanup when data predates this installation' {
         & "$repo\packaging\Install.ps1" -PotPlayerPath $player -PackagePath $package -InstallRoot $install -DataRoot $data
         { & "$repo\packaging\Uninstall.ps1" -PotPlayerPath $player -RemoveHistory } | Should Throw
@@ -244,6 +365,13 @@ Describe 'DirectShow private filter configuration' {
             try{$tempList.DeleteSubKey('0001')}finally{$tempList.Dispose()}
             Remove-RegistryCollectorList $tempKey $ax
             $tempKey.SubKeyCount | Should Be 0
+            New-RegistryCollectorList $tempKey $ax $true
+            Assert-RegistryCollectorList $tempKey $ax $true
+            {Remove-RegistryCollectorList $tempKey $ax} | Should Throw
+            $tempList=$tempKey.OpenSubKey('Override',$true)
+            try{$tempList.DeleteSubKey('0002')}finally{$tempList.Dispose()}
+            Remove-RegistryCollectorList $tempKey $ax $true
+            $tempKey.SubKeyCount | Should Be 0
         }finally{$tempKey.Dispose();$owner.DeleteSubKeyTree($testKey)}
     }
     It 'classifies third party lists without editing them, including duplicate paths and absent terminators' {
@@ -275,6 +403,12 @@ Describe 'DirectShow private filter configuration' {
         $before="[Settings]`r`nVolume=30`r`n[Override\0000]`r`nType=1`r`nName=Existing`r`n[Override\0001]`r`nType=-2`r`n[Other]`r`nKey=value`r`n"
         $installed=Add-CollectorOverride $before $ax
         (Remove-CollectorOverride ($installed.Replace('Volume=30','Volume=40')) $ax $true) | Should Be ($before.Replace('Volume=30','Volume=40'))
+        $studio=Add-CollectorOverride $before $ax $true
+        $studio | Should Match 'PotTrace Studio Feed'
+        (Remove-CollectorOverride $studio $ax $true $true) | Should Be $before
+        {Remove-CollectorOverride $studio $ax $true} | Should Throw
+        {Remove-CollectorOverride ($studio.Replace('Studio Feed','Changed')) $ax $true $true} | Should Throw
+        {Remove-CollectorOverride ($studio.Replace('PotTrace Collector','Changed')) $ax $true $true} | Should Throw
     }
     It 'does not remove an externally modified collector or accept duplicate registration' {
         $installed=Add-CollectorOverride "[Settings]`n" $ax

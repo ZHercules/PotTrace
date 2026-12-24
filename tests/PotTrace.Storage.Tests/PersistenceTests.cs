@@ -4,6 +4,104 @@ namespace PotTrace.Storage.Tests;
 
 public class PersistenceTests
 {
+    [Fact] public async Task LivePlayerCanReconnectWithoutFillingTheUnobservedInterval()
+    {
+        using var f=await Fixture.Create();
+        var owner=new PlayerProcess(47,100);
+        await f.Writer.ApplyAsync(f.Event(0,PlaybackEventKind.MediaOpened),default,owner);
+        await f.Writer.ApplyAsync(f.Event(12000),default,owner);
+        var restarted=new IngestionWriter(f.Db,new());
+        Assert.True(restarted.AwaitingPlayers);
+        await restarted.RecoverExitedAsync(_=>false,default);
+        await restarted.ApplyAsync(f.Event(14500,PlaybackEventKind.InstanceStarted) with
+            { MediaEpoch=null,SourcePath=null,State=PlaybackState.Unknown },default,owner);
+        Assert.True(restarted.AwaitingPlayers);
+        await restarted.ApplyAsync(f.Event(15000),default,owner);
+        Assert.False(restarted.AwaitingPlayers);
+        await restarted.RecoverExitedAsync(_=>true,default);
+        var active=Assert.Single(restarted.Activity);
+        Assert.Null(active.EndedUtc);
+        Assert.Equal(12000,active.PlayedMs);
+        Assert.Equal(12000,active.StayMs);
+        // Two fresh, reliable samples after reconnect form a valid interval.
+        await restarted.ApplyAsync(f.Event(15500),default,owner);
+        var continued=Assert.Single(restarted.Activity);
+        Assert.Equal(active.SessionId,continued.SessionId);
+        Assert.Equal(12500,continued.PlayedMs);
+        Assert.Equal(12500,continued.StayMs);
+        Assert.Equal(1,continued.Interruptions);
+        Assert.Equal("Gap",continued.LastInterruption);
+
+        // An explicit gap supplied by the player still requires a new anchor.
+        var interrupted=new IngestionWriter(f.Db,new());
+        await interrupted.ApplyAsync(f.Event(17000) with {Quality=ObservationQuality.Gap},default,owner);
+        await interrupted.ApplyAsync(f.Event(17500),default,owner);
+        Assert.Equal(12500,Assert.Single(interrupted.Activity).PlayedMs);
+    }
+
+    [Fact] public async Task RestartClosesOnlyConfirmedExitedPlayersAtTheirLastObservation()
+    {
+        using var f=await Fixture.Create();
+        var exited=new PlayerProcess(51,100);
+        var live=new PlayerProcess(52,200);
+        var other=Guid.NewGuid();
+        var unknown=Guid.NewGuid();
+        var start=f.Event(0,PlaybackEventKind.MediaOpened);
+        var last=f.Event(12000,PlaybackEventKind.Paused) with {State=PlaybackState.Paused};
+        foreach(var e in new[]{start,last})
+        {
+            await f.Writer.ApplyAsync(e,default,exited);
+            await f.Writer.ApplyAsync(e with {InstanceId=other},default,live);
+            await f.Writer.ApplyAsync(e with {InstanceId=unknown},default);
+        }
+        var restarted=new IngestionWriter(f.Db,new());
+        await restarted.RecoverExitedAsync(p=>p==exited,default);
+        var rows=await f.Repo.GetSessionsAsync(new(),default);
+        var closed=Assert.Single(rows,s=>s.EndedUtc!=null);
+        Assert.Equal(last.ObservedAtUtc,closed.EndedUtc);
+        Assert.Equal(12000,closed.PlayedMs);
+        Assert.Equal("Interrupted",closed.EndReason);
+        Assert.Equal(2,restarted.ActiveInstances.Count);
+        var reloaded=new IngestionWriter(f.Db,new());
+        Assert.Contains(other,reloaded.ActiveInstances);
+        Assert.Contains(unknown,reloaded.ActiveInstances);
+        Assert.DoesNotContain(f.Instance,reloaded.ActiveInstances);
+        await reloaded.ApplyAsync(last,default,exited);
+        Assert.Equal(3,(await f.Repo.GetSessionsAsync(new(),default)).Count);
+    }
+
+    [Fact] public async Task DiskPressureSkipsProgressAndProtectsThePreviousBackup()
+    {
+        using var f=await Fixture.Create();
+        await f.Send(0,PlaybackEventKind.MediaOpened);
+        await f.Send(12000);
+        var target=f.Db.Path+".backup";
+        File.WriteAllText(target,"original");
+        try
+        {
+            long free=20L<<20;
+            DiskSpace.Probe.Value=_=>free;
+            var skipped=f.Event(15000);
+            Assert.Equal(0,(await f.Writer.ApplyAsync(skipped,default)).CommittedSequence);
+            Assert.True(f.Writer.SpacePaused);
+            Assert.Empty(f.Writer.Activity);
+            await Assert.ThrowsAsync<InsufficientSpaceException>(()=>f.Repo.SaveExportAsync(target,"new",false,default));
+            Assert.Equal("original",File.ReadAllText(target));
+            var backup=new BackupService(f.Db,f.Writer);
+            await Assert.ThrowsAsync<InsufficientSpaceException>(()=>backup.CreateAsync(target,default));
+            Assert.Equal("original",File.ReadAllText(target));
+            free=256L<<20;
+            Assert.Equal(0,(await f.Writer.ApplyAsync(skipped,default)).CommittedSequence);
+            await f.Send(19000);
+            await f.Send(31000,PlaybackEventKind.MediaClosed);
+            Assert.False(f.Writer.SpacePaused);
+            var rows=await f.Repo.GetAllSessionsAsync(new(),default);
+            Assert.Equal(2,rows.Count);
+            Assert.All(rows,s=>Assert.Equal(12000,s.PlayedMs));
+        }
+        finally { File.Delete(target); }
+    }
+
     [Fact] public async Task ExportQueryIncludesAllSessionsBeyondTheDisplayPage()
     {
         using var f=await Fixture.Create();await f.Send(0,PlaybackEventKind.MediaOpened);await f.Send(12000,PlaybackEventKind.MediaClosed);

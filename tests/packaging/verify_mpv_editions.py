@@ -4,7 +4,26 @@ import hashlib
 import json
 from pathlib import Path
 from zipfile import ZipFile
-from verify_editions import cet_enabled
+from verify_editions import cet_enabled, require_history_reader
+
+
+def verify_prerender(payload, studio, read):
+    prefix = 'app/prerender/'
+    private = {k.removeprefix(prefix) for k in payload if k.startswith(prefix)}
+    expected = {'PotTrace.Render.dll', 'StudioFrames.py', 'VSScript.dll', 'vapoursynth.dll',
+                'vapoursynth.cp312-win_amd64.pyd', 'portable.vs', 'vs-coreplugins/README.md',
+                'python312.dll', 'python312._pth', 'python312.zip', 'libffi-8.dll', '_ctypes.pyd',
+                'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
+                'Python-LICENSE.txt', 'VapourSynth-LICENSE.txt'} if studio else set()
+    assert private == expected, private ^ expected
+    for key in payload:
+        if not key.startswith(prefix):
+            assert Path(key).name not in {'StudioFrames.py', 'PotTrace.Render.dll', 'VSScript.dll',
+                                           'python312.dll', 'vapoursynth.dll', 'python.exe'}, key
+    if studio:
+        path = read(prefix + 'python312._pth').decode('ascii')
+        assert [s.strip() for s in path.splitlines() if s.strip() and not s.startswith('#')] == ['python312.zip', '.']
+        assert read(prefix + 'portable.vs') == b''
 
 
 def verify(folder, version, product, edition):
@@ -21,6 +40,7 @@ def verify(folder, version, product, edition):
         assert not any(k.endswith(('.pdb', '.db', '.log', '/mpv.exe', '/mpv.id')) for k in files)
         manifest = json.loads(archive.read(prefix + 'manifest.json'))
         assert manifest['Player'] == 'mpv'
+        require_history_reader(manifest, lambda name: archive.read(prefix + 'payload/' + name))
         payload = {f['Path']: f['Sha256'] for f in manifest['Files']}
         assert set(payload) == {k[8:] for k in files if k.startswith('payload/')}
         for key, digest in payload.items():
@@ -31,6 +51,7 @@ def verify(folder, version, product, edition):
             assert (record['Product'], record['Edition'], record['Version']) == (product, edition, version)
         lite = edition == 'Lite'
         studio = product == 'Studio'
+        verify_prerender(payload, studio, lambda name: archive.read(prefix + 'payload/' + name))
         for host in ['PotTrace.exe'] + (['PotTrace.BeautyPreview.exe'] if studio else []):
             assert cet_enabled(archive.read(prefix + 'payload/app/' + host)), host
         assert info['Components'] == (['Core', 'Beauty', 'Face', 'Body', 'Person'] if studio else ['Core'])

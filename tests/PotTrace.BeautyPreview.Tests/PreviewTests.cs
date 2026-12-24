@@ -4,6 +4,136 @@ using PotTrace.BeautyPreview;
 
 public class PreviewTests
 {
+    [Fact]
+    public void InitialPlaybackOnlyAcceptsFirstConfirmedMovieOnTheSameWindow()
+    {
+        var opening = new InitialPlayback(42);
+        Assert.True(opening.Matches(0, 0, -1, 42));
+        Assert.True(opening.Matches(1, 0, -1, 42));
+        Assert.True(opening.Matches(-1, 0, -1, 42));
+        Assert.False(opening.Matches(0, 0, 0, 42)); // old bridge or close
+        Assert.False(opening.Matches(1, 0, 0, 42));
+        Assert.False(opening.Matches(2, 0, -1, 42));
+        Assert.False(opening.Matches(int.MinValue, 0, -1, 42));
+        Assert.False(opening.Matches(1, 0, -1, 43));
+        Assert.False(opening.Matches(1, 1, -1, 42));
+        Assert.False(default(InitialPlayback).Matches(1, 0, -1, 0));
+    }
+
+    [Fact]
+    public void InitialWaitCanBeginBeforeTheFirstSurfaceButNeverAfterReplacement()
+    {
+        Assert.True(InitialPlayback.CanWait(0, 0, -1));
+        Assert.True(InitialPlayback.CanWait(-1, 0, -1));
+        Assert.False(InitialPlayback.CanWait(0, 0, 0));
+        Assert.False(InitialPlayback.CanWait(1, 1, -1));
+        Assert.False(InitialPlayback.CanWait(2, 0, -1));
+        Assert.False(InitialPlayback.CanWait(int.MinValue, 0, -1));
+        Assert.False(default(InitialPlayback).Matches(1, 0, -1, 42));
+    }
+
+    [Fact]
+    public void OnlyVerifiedPlayingSurfaceCanWaitLongerForFirstCallback()
+    {
+        var recovery = new PreviewRecovery();
+        recovery.Wait(100, initial: true);
+        recovery.Wait(1100, initial: true, waitingForCallback: true);
+        recovery.Wait(7700, initial: true, waitingForCallback: true);
+        Assert.False(recovery.Expired(7700));
+        Assert.True(recovery.Expired(12100));
+        recovery.Wait(7800, initial: true);
+        Assert.False(recovery.Expired(7800));
+        recovery.Wait(9100, initial: true);
+        Assert.True(recovery.Expired(9200));
+        recovery.Clear();
+        recovery.Wait(8000, waitingForCallback: true);
+        Assert.True(recovery.Expired(9500));
+    }
+
+    [Fact]
+    public void FirstCallbackGraceCannotOutliveTheOriginalDeadlineOrLeakIntoAnotherAttempt()
+    {
+        var recovery = new PreviewRecovery();
+        recovery.Wait(100, initial: true, waitingForCallback: true);
+        recovery.Wait(11600, initial: true, waitingForCallback: true);
+        recovery.Wait(11700, initial: true);
+        Assert.False(recovery.Expired(11800));
+        Assert.True(recovery.Expired(12100));
+        recovery.Clear();
+        recovery.Wait(13000, initial: true);
+        Assert.True(recovery.Expired(19000));
+    }
+
+    [Fact]
+    public void DelayedFirstPlaybackIsBoundedAndDoesNotExtendOrdinaryRecovery()
+    {
+        var recovery = new PreviewRecovery();
+        recovery.Wait(100, initial:true);
+        recovery.Wait(3200, initial:true);
+        Assert.False(recovery.Expired(3200));
+        Assert.True(recovery.Expired(6100));
+        recovery.Clear();
+        recovery.Wait(6200, initial:true);
+        recovery.Wait(7400);
+        Assert.True(recovery.Expired(8900));
+        recovery.Clear();
+        Assert.False(recovery.Active);
+    }
+
+    [Fact]
+    public void RecoveryDoesNotExtendItsDeadlineOrKeepRetryingAfterCancel()
+    {
+        var retry = new PreviewRecovery();
+        retry.Wait(100);
+        Assert.False(retry.Due(125));
+        Assert.True(retry.Due(150));
+        retry.Wait(550);
+        Assert.False(retry.ShowProgress(599));
+        Assert.True(retry.ShowProgress(600));
+        Assert.False(retry.Due(620));
+        Assert.True(retry.Due(650));
+        retry.Wait(1599);
+        Assert.False(retry.Expired(1599));
+        Assert.True(retry.Expired(1600));
+        retry.Clear();
+        Assert.False(retry.Active);
+        Assert.False(retry.ShowProgress(2600));
+        retry.Wait(2700);
+        Assert.False(retry.Expired(2700));
+    }
+
+    [Theory]
+    [InlineData(7, 7, 11, true)]
+    [InlineData(-7, 7, 11, true)]
+    [InlineData(7, 0, 11, false)]
+    [InlineData(0, 7, 11, false)]
+    [InlineData(int.MinValue, 7, 11, false)]
+    [InlineData(8, 7, 11, false)]
+    [InlineData(7, 7, 12, false)]
+    public void ResumeRequiresTheSameMovieAndBoundWindow(int active, int bound, int handle, bool valid)
+    {
+        Assert.Equal(valid, new PreviewTarget(7,11).Matches(active,bound,handle));
+    }
+
+    [Fact]
+    public void RetryReplaysLatestLookButManualOffCancelsIt()
+    {
+        var queue = new PreviewQueue();
+        var look = new Look(20,8,0,true);
+        queue.Set(look);
+        Assert.True(queue.Take(0,out _));
+        Assert.True(queue.Take(50,out var same,retry:true));
+        Assert.Equal(look,same);
+        queue.Set(look with { Smooth=45 });
+        queue.Set(look with { Smooth=60 });
+        Assert.True(queue.Take(100,out var latest,retry:true));
+        Assert.Equal(60,latest!.Value.Smooth);
+        queue.Set(null);
+        Assert.True(queue.Take(150,out var off,force:true));
+        Assert.Null(off);
+        Assert.False(queue.Take(200,out _,retry:true));
+    }
+
     [Theory]
     [InlineData(false, true, "F5", "Direct3D 11")]
     [InlineData(false, false, "F5", "EVR")]
@@ -50,10 +180,10 @@ public class PreviewTests
     {
         using var player = System.Diagnostics.Process.GetCurrentProcess();
         var created = player.StartTime.ToFileTimeUtc();
-        var name = FormattableString.Invariant($@"Local\PotTrace.Face5.{player.Id}.{created}");
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{created}");
         using var preview = new FacePreview(player, 1, "", basic: true);
         using var memory = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
-        const long size = 15800 + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32;
+        const long size = 16456 + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32;
         using var view = memory.CreateViewAccessor(0, size);
         view.Write(size - 4, api);
         int Observe() => PotTrace.Compatibility.GraphicsProbe.Observe(player.Id, created);
@@ -76,10 +206,70 @@ public class PreviewTests
     }
 
     [Fact]
+    public void MissedPresentationSuspendsHitTestingWithoutReportingTargetLoss()
+    {
+        using var player = System.Diagnostics.Process.GetCurrentProcess();
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        using var preview = new FacePreview(player, 1, "", basic: true);
+        using var memory = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
+        using var view = memory.CreateViewAccessor(0, 16456);
+        preview.Set(new Look(20, 40, 0));
+        view.Write(84, 1); // acknowledged revision
+        view.Write(40, 1); // Rendered
+        view.Write(748, 1);
+        view.Write(752, 7);
+        Assert.Equal(7, Assert.Single(preview.ReadFrame(out bool expired)!.Tracks));
+        Assert.False(expired);
+
+        // The native timeout clears the hit map. No face was measured.
+        view.Write(748, 0);
+        view.Write(56, 1);
+        view.Write(40, 3); // Late
+        Assert.Null(preview.ReadFrame(out expired));
+        Assert.True(expired);
+        view.Write(40, 1);
+        view.Write(748, 1);
+        Assert.Equal(7, Assert.Single(preview.ReadFrame(out expired)!.Tracks));
+        Assert.False(expired);
+
+        // A full timeout and recovery can both happen between two UI ticks.
+        view.Write(56, 2);
+        Assert.Null(preview.ReadFrame(out expired));
+        Assert.True(expired);
+        Assert.Equal(7, Assert.Single(preview.ReadFrame(out expired)!.Tracks));
+        Assert.False(expired);
+
+        preview.Set(new Look(21, 40, 0));
+        view.Write(56, 3); // a superseded version was dropped during this drag
+        Assert.Null(preview.ReadFrame(out expired));
+        Assert.False(expired); // pending slider change, keep the active drag
+        view.Write(84, 2);
+        Assert.Equal(7, Assert.Single(preview.ReadFrame(out expired)!.Tracks));
+        Assert.False(expired);
+        view.Write(40, 2); // NoFace is a real observation
+        view.Write(748, 0);
+        Assert.Empty(preview.ReadFrame(out expired)!.Tracks);
+        Assert.False(expired);
+    }
+
+    [Fact]
+    public void BusyFaceChannelIsNeverReusedOrReportedAsAFileOnDisk()
+    {
+        using var player = System.Diagnostics.Process.GetCurrentProcess();
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        using var old = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(name, 256);
+        using var state = old.CreateViewAccessor();
+        state.Write(0, 12345);
+        var error = Assert.Throws<IOException>(() => new FacePreview(player, 1, "", basic: true));
+        Assert.Equal(PotTrace.Localization.UiLanguage.T("另一个面部预览仍在退出"), error.Message);
+        Assert.Equal(12345, state.ReadInt32(0));
+    }
+
+    [Fact]
     public void QuickRestartWaitsForOldMappingAndNeverReusesItsContents()
     {
         using var player = System.Diagnostics.Process.GetCurrentProcess();
-        var name = FormattableString.Invariant($@"Local\PotTrace.Face5.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
         using var old = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(name, 256);
         var release = new Thread(() => { Thread.Sleep(70); old.Dispose(); });
         release.Start();
@@ -91,6 +281,54 @@ public class PreviewTests
             Assert.False(preview.Acknowledged);
         }
         finally { release.Join(); }
+    }
+
+    [Fact]
+    public void ClearingEditsLeavesTheNativeRenderWriterLockAlone()
+    {
+        using var player = System.Diagnostics.Process.GetCurrentProcess();
+        using var preview = new FacePreview(player, 1, "", basic: true);
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        using var memory = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
+        using var view = memory.CreateViewAccessor(0, 16456);
+        using var request = EventWaitHandle.OpenExisting(name + ".in");
+        preview.Set(Natural);
+        view.Write(16448, 80); // Last previous shape setting
+        view.Write(16452, 1);  // Native presenter owns the write lock
+        var worker = new Thread(() => { if (request.WaitOne(1000)) view.Write(104, 0); });
+        worker.Start();
+        try { preview.Clear(); }
+        finally { worker.Join(); }
+        Assert.Equal(0, view.ReadInt64(32));
+        Assert.Equal(0, view.ReadInt32(16448));
+        Assert.Equal(1, view.ReadInt32(16452));
+    }
+
+    [Fact]
+    public void TurningEffectsOffImmediatelyClearsTheLiveCommandAndRejectsLateUpdates()
+    {
+        using var player = System.Diagnostics.Process.GetCurrentProcess();
+        using var preview = new FacePreview(player, 1, "", basic: true);
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        using var memory = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
+        using var view = memory.CreateViewAccessor(0, 16456);
+        var queue = new PreviewQueue();
+        queue.Set(Natural);
+        Assert.True(queue.Take(0, out _));
+        var command = queue.Command!;
+        Assert.True(command.Publish(preview));
+        Assert.NotEqual(0, view.ReadInt64(32));
+        Assert.Equal(0, view.ReadInt64(15800));
+        view.Write(84, 1);
+        view.Write(40, 1);
+        view.Write(748, 1);
+        view.Write(752, 21);
+        Assert.Equal(21, Assert.Single(preview.ReadFrame(out _)!.Tracks));
+        queue.Set(null);
+        Assert.Equal(0, view.ReadInt64(32));
+        Assert.Null(preview.ReadFrame(out _));
+        Assert.False(command.Publish(preview));
+        Assert.Equal(0, view.ReadInt64(32));
     }
 
     [Fact]
@@ -215,6 +453,22 @@ public class PreviewTests
         history.Clear();
         Assert.False(history.CanRedo);
         Assert.Equal(0, history.Target);
+    }
+
+    [Fact]
+    public void BodyMeshHasIndependentLiveOnlyControls()
+    {
+        var neutral = new Look(0, 0, 0, true);
+        var body = (neutral with { BodyMesh = true }).WithPrerender(true);
+        Assert.False(body.Original);
+        Assert.False(body.Prerender);
+        Assert.False(body.Mesh);
+        Assert.Equal((3L << 36) | (1L << 35) | (50L << 14), FacePreview.Pack(body, 3));
+        Assert.Equal(16, FacePreview.OverlayFlags(body));
+        Assert.Equal(17, FacePreview.OverlayFlags(body with { Mesh = true }));
+        Assert.True((body with { Shape = new(Waist: 50, SmallFace: 0, SmallHead: 0, ThinLeg: 0,
+            LegLength: 0, BodySmooth: 0, BodyWhite: 0), BodyMesh = false }).Prerender);
+        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(body with { Precise = false }, 1, basic: true));
     }
 
     [Fact]

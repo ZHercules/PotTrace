@@ -1,1 +1,21 @@
-<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework><UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms><AssemblyName>PotTrace</AssemblyName><ApplicationManifest>app.manifest</ApplicationManifest><DefineConstants Condition="'$(PotTraceMpv)' == 'true'">$(DefineConstants);POTTRACE_MPV</DefineConstants></PropertyGroup><ItemGroup><EmbeddedResource Include="Localization/English.json" LogicalName="PotTrace.English.json" /><Compile Include="../../packaging/ReleaseVersion.cs" Link="Versioning/ReleaseVersion.cs" /><ProjectReference Include="../PotTrace.Storage/PotTrace.Storage.csproj" /></ItemGroup></Project>
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>PotTrace</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WPF owns startup. WinForms is used for the tray and does not run
+         ApplicationConfiguration.Initialize, so DPI is set in the manifest. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <DefineConstants Condition="'$(PotTraceMpv)' == 'true'">$(DefineConstants);POTTRACE_MPV</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="PotTrace.HistoryFormat" Value="PTC1" />
+    <EmbeddedResource Include="Localization/English.json" LogicalName="PotTrace.English.json" />
+    <Compile Include="../../packaging/ReleaseVersion.cs" Link="Versioning/ReleaseVersion.cs" />
+    <Compile Include="../../probes/BeautyProbe/Preview/StudioShortcuts.cs" Link="Services/StudioShortcuts.cs" />
+    <ProjectReference Include="../PotTrace.Storage/PotTrace.Storage.csproj" />
+  </ItemGroup>
+</Project>

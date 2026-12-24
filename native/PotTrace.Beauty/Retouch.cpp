@@ -120,7 +120,7 @@ std::optional<Motion> translation(Point mid,Point across,const std::array<unsign
     }
     // A slow pan often has two equally good adjacent integer matches.
     // Refine that peak only. Never resolve two distant peaks by guessing.
-    if (profile && best>.5f && best<=14 && (second-best>=.35f || square(shift-runner)<=2)) {
+    if (best>.5f && best<=14 && (second-best>=.35f || square(shift-runner)<=2)) {
         const auto coarse=shift;
         for (int y=-1;y<=1;++y) for (int x=-1;x<=1;++x) {
             if (!x && !y) continue;
@@ -146,9 +146,10 @@ void stabilize(Face& f,const Face& last,Point shift,float span,bool rigid) {
     // Move the previous estimate with the image before filtering residuals.
     auto blend=[=](Point& p,Point prior) {
         auto error=prior+shift-p;
-        if (rigid) {p=prior+shift;return;}
-        float t=std::clamp((square(error)/(span*span)-.0016f)/.016f,0.f,1.f);
-        p=p+error*(.78f*(1-t)*(1-t));
+        float residual=std::sqrt(square(error))/span;
+        if (residual>=.10f) return;
+        float t=std::clamp((residual-.03f)/.07f,0.f,1.f);
+        p=p+error*((rigid?1.f:.88f)*(1-t*t*(3-2*t)));
     };
     auto contour=[&](Polygon& now,const Polygon& old) {
         if (now.size()!=old.size()) return;
@@ -179,7 +180,17 @@ bool Edits::valid() const {
 
 void FaceTracker::reset() {
     prior.clear();scene={};last={};
+    previous.reset();
+    gap=false;
     // Do not recycle a token while the panel can still hold its strokes.
+}
+void FaceTracker::missed(FrameKey key) {
+    if (gap || !previous || key.target!=last.target || key.frame!=last.frame+1) {
+        reset();
+        return;
+    }
+    gap=true;
+    last=key;
 }
 void FaceTracker::keep(const std::vector<int>& accepted) {
     std::erase_if(prior,[&](const Track& t){
@@ -188,7 +199,7 @@ void FaceTracker::keep(const std::vector<int>& accepted) {
 }
 void FaceTracker::match(FrameKey key,unsigned w,unsigned h,const std::vector<unsigned char>& rgb,
                         std::vector<Face>& faces) {
-    for (auto& f:faces) {f.track=0;f.motion.reset();}
+    for (auto& f:faces) {f.track=0;f.motion.reset();f.gain={};f.limits={};f.timed=false;}
     if (faces.empty() || faces.size()>maxFaces || !w || !h || rgb.size()!=size_t(w)*h*3) {reset();return;}
     if (key.target!=last.target || key.frame!=last.frame+1 || width!=w || height!=h) reset();
     width=w;height=h;last=key;
@@ -199,7 +210,9 @@ void FaceTracker::match(FrameKey key,unsigned w,unsigned h,const std::vector<uns
         std::copy_n(rgb.data()+3*(y*w+x),3,out);
     };
     decltype(scene) next{};
-    for (unsigned i=0;i<64;++i) sample({(i%8+.5f)*w/8,(i/8+.5f)*h/8},next.data()+3*i);
+    // A few thin, high-contrast edges can dominate a sparse grid during a crossing.
+    for (unsigned y=0;y<sceneEdge;++y) for (unsigned x=0;x<sceneEdge;++x)
+        sample({(x+.5f)*w/sceneEdge,(y+.5f)*h/sceneEdge},next.data()+3*(y*sceneEdge+x));
     if (difference(scene,next)>32) prior.clear();
     scene=next;
     std::vector<Track> current;
@@ -212,6 +225,9 @@ void FaceTracker::match(FrameKey key,unsigned w,unsigned h,const std::vector<uns
         Track t{0,mid,across,span,{}};
         for (unsigned i=0;i<25;++i)
             sample(patchPoint(mid,across,i),t.colors.data()+3*i);
+        t.rawNose=f.nose;
+        t.rawLeft=f.leftJaw;
+        t.rawRight=f.rightJaw;
         current.push_back(t);
     }
     // Require a unique match in both directions. A detector reorder is fine,
@@ -234,15 +250,48 @@ void FaceTracker::match(FrameKey key,unsigned w,unsigned h,const std::vector<uns
         bool rigid=false;
         if (t.id) {
             for (const auto& p:prior) if (p.id==t.id) {
+                const auto motion=translation(p.center,p.across,p.colors,t.center-p.center,t.span,profile,w,h,rgb);
+                // A resource gap needs independent texture evidence in
+                // addition to mutual uniqueness, scale and patch colour.
+                if (gap) {
+                    auto now=detail(faces[i],{},w,h,rgb);
+                    if (!motion || !now || !p.detail || difference(*now,*p.detail)>11 ||
+                        difference(p.colors,t.colors)>16 || square(t.center-p.center-motion->shift)>.01f*t.span*t.span) {
+                        t.id=0;
+                        break;
+                    }
+                }
+                t.skin=p.skin;t.jawGain=p.jawGain;t.eyeGain=p.eyeGain;
+                auto& f=faces[i];
+                // Measure on the original detector anchors, before applying
+                // either the registered translation or contour corrections.
+                const auto shift=motion?motion->shift:t.center-p.center;
+                const auto residual=[&](Point a,Point b) {return std::sqrt(square(a+shift-b))/t.span;};
+                const float rollScale=std::sqrt(square(p.across-t.across))/t.span;
+                const float eyes=std::max({rollScale,residual(p.center-p.across*.5f,f.leftEye),
+                    residual(p.center+p.across*.5f,f.rightEye)});
+                const float jaw=std::max({eyes,residual(p.rawLeft,t.rawLeft),residual(p.rawRight,t.rawRight),
+                    residual(p.rawNose,t.rawNose)});
+                auto cap=[&](float r) {
+                    if (r>.18f || (!motion && square(shift)>.18f*.18f*t.span*t.span)) return 0.f;
+                    return residualLimit(r);
+                };
+                f.gain.eyes=cap(eyes);
+                f.gain.jaw=cap(jaw);
+                if (gap || (previous && previous->paused)) continue;
                 // A previously hidden mesh has no interior landmarks to
                 // translate. Keep the track, start with one complete fit.
-                if (faces[i].landmarks.size()>p.fit.landmarks.size()) continue;
-                t.jaw=p.jaw;
-                if (auto motion=translation(p.center,p.across,p.colors,t.center-p.center,t.span,profile,w,h,rgb)) {
+                if (f.landmarks.size()>p.fit.landmarks.size()) continue;
+                if (motion && jaw<.10f) {
+                    auto error=[&](Point a,Point b) {return square(a+motion->shift-b);};
+                    const float worst=std::max({error(p.fit.leftEye,f.leftEye),error(p.fit.rightEye,f.rightEye),
+                        error(p.fit.nose,f.nose),error(p.fit.leftJaw,f.leftJaw),error(p.fit.rightJaw,f.rightJaw),
+                        square(p.across-t.across)});
+                    if (worst>=.01f*t.span*t.span) continue;
+                    if (worst<.0009f*t.span*t.span) t.jaw=p.jaw;
                     bool fractional=std::round(motion->shift.x)!=motion->shift.x ||
                                     std::round(motion->shift.y)!=motion->shift.y;
-                    if (profile && p.detail && motion->error<=(fractional?3.5f:1.5f) &&
-                        square(p.fit.nose+motion->shift-faces[i].nose)<.25f*t.span*t.span) {
+                    if (p.detail && motion->error<=(fractional?3.5f:1.5f)) {
                         auto currentDetail=detail(p.fit,motion->shift,w,h,rgb);
                         rigid=currentDetail && sameDetail(*p.detail,*currentDetail,fractional);
                         // Compare to the start of the rigid run so gradual
@@ -252,13 +301,72 @@ void FaceTracker::match(FrameKey key,unsigned w,unsigned h,const std::vector<uns
                     stabilize(faces[i],p.fit,motion->shift,t.span,rigid);
                 }
             }
-        } else if (serial<INT_MAX) t.id=++serial;
+        }
+        if (!t.id && serial<limit) t.id=++serial;
         t.fit=faces[i];
-        if (profile && !t.detail) t.detail=detail(t.fit,{},w,h,rgb);
+        if (!t.detail) t.detail=detail(t.fit,{},w,h,rgb);
         faces[i].track=t.id;
         refineJaw(faces[i],w,h,rgb,std::sqrt(square(t.fit.rightEye-t.fit.leftEye)),t.jaw,rigid);
     }
     prior=std::move(current);
+    gap=false;
+}
+
+Segmentation FaceTracker::analyze(FrameKey key,unsigned w,unsigned h,const std::vector<unsigned char>& rgb,
+                                  std::vector<Face>& faces,MotionSample sample) {
+    // A verified hold may not redraw for seconds. The host resets the
+    // epoch on a seek. Recheck current identity without carrying geometry.
+    if (!previous || (!previous->paused && !sample.follows(previous->ms))) reset();
+    else if (previous->paused && !sample.follows(previous->ms)) gap=true;
+    if (sample.skipped) {
+        if (gap) reset();
+        else gap=true;
+    }
+    sample.skipped=gap;
+    match(key,w,h,rgb,faces);
+    previous=sample;
+    auto masks=localSkin(w,h,rgb,faces);
+    for (size_t i=0;i<faces.size();++i) {
+        auto& f=faces[i];
+        f.timed=true;
+        f.limits=currentLimits(f,masks);
+        if (!f.track || i>=prior.size()) {
+            f.gain=f.limits={0,0,0};
+            continue;
+        }
+        auto& state=prior[i];
+        const bool allowHint=!sample.paused && faces.size()==1;
+        auto jawCap=allowHint?trendLimit(sample.faceRisk):1.f;
+        auto eyeCap=allowHint?trendLimit(sample.eyeRisk):1.f;
+        // RegionBuilder must reject both faces at 1.2 times the sum of
+        // their eye spans. Ease down before that boundary, on each pair
+        // independently. Feed the cap through the ordinary recovery ramp
+        // so that separation cannot instantly restore full displacement.
+        if(!sample.paused && faces.size()>1) {
+            for(const auto& other:prior) {
+                if(&other==&state)continue;
+                const float separation=std::sqrt(square(other.center-state.center))/(other.span+state.span);
+                const float t=std::clamp((separation-1.2f)/.32f,0.f,1.f);
+                const float cap=t*t*(3-2*t);
+                jawCap=std::min(jawCap,cap);
+                eyeCap=std::min(eyeCap,cap);
+            }
+        }
+        const auto upper=sample.paused && sample.adjusted ? f.limits : f.gain;
+        f.gain.skin=state.skin.update(sample,f.limits.skin,true,true);
+        f.gain.jaw=state.jawGain.update(sample,std::min({upper.jaw,f.limits.jaw,jawCap}));
+        f.gain.eyes=state.eyeGain.update(sample,std::min({upper.eyes,f.limits.eyes,eyeCap}));
+    }
+    return masks;
+}
+
+namespace {
+auto brushLimits(const Face& f) {
+    const float radius2=.34f*.34f*square(f.rightEye-f.leftEye);
+    return [left=f.leftEye,right=f.rightEye,gain=f.gain,radius2](Point p) {
+        return std::min(square(p-left),square(p-right))<radius2?gain.eyes:gain.jaw;
+    };
+}
 }
 
 void correctLandmarks(Face& f,const Edits& edits) {
@@ -266,11 +374,13 @@ void correctLandmarks(Face& f,const Edits& edits) {
     Point across=f.rightEye-f.leftEye;
     float span=std::sqrt(square(across));
     if (!(span>=10)) return;
+    auto strength=brushLimits(f);
     for (int i=0;i<edits.count;++i) {
         auto op=edits.ops[i];
         if (op.tool!=Tool::Correct) continue;
         const auto center=f.landmarks[op.index],shift=drag(across,op);
-        auto move=[&](Point& p) {p=p+shift*weight(p-center,op.radius*span);};
+        const float gain=strength(center);
+        auto move=[&](Point& p) {p=p+shift*(std::min(gain,strength(p))*weight(p-center,op.radius*span));};
         for (auto& p:f.landmarks) move(p);
         for (auto& p:f.oval) move(p);
         for (auto& poly:f.protect) for (auto& p:poly) move(p);
@@ -296,6 +406,7 @@ void refineRegions(FaceRegions& map,const Face& f,const std::vector<unsigned cha
     }
     const Point across=f.rightEye-f.leftEye;
     float span=std::sqrt(square(across));
+    auto strength=brushLimits(f);
     for (int n=0;n<edits.count;++n) {
         auto op=edits.ops[n];
         if (op.tool==Tool::Correct) continue;
@@ -303,6 +414,7 @@ void refineRegions(FaceRegions& map,const Face& f,const std::vector<unsigned cha
         if (!(center.x>=0 && center.x<w && center.y>=0 && center.y<h)) continue;
         float radius=span*op.radius;
         auto shift=drag(across,op);
+        const float gain=strength(center);
         auto start=[](float v){return unsigned(std::max(0.f,v));};
         for (unsigned y=start(center.y-radius);y<h && y<=center.y+radius;++y)
             for (unsigned x=start(center.x-radius);x<w && x<=center.x+radius;++x) {
@@ -321,6 +433,7 @@ void refineRegions(FaceRegions& map,const Face& f,const std::vector<unsigned cha
                 }
                 Point offset=op.tool==Tool::Move ? shift*(-falloff) :
                     delta*((op.tool==Tool::Expand?-.45f:.45f)*falloff*op.strength);
+                offset=offset*std::min(gain,strength(center+delta));
                 Point composed=limit(Point{p.dx*w,p.dy*h}+offset,std::min(.24f*span,(support[i]-1)*.65f));
                 p.dx=std::clamp(composed.x/w,-.035f,.035f);
                 p.dy=std::clamp(composed.y/h,-.035f,.035f);

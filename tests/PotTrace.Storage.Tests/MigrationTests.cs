@@ -27,6 +27,19 @@ public class MigrationTests
         foreach(var table in new[]{"Movie","MediaSource","Session","SessionDay","Segment","TimelineEvent","IngestionCheckpoint","Metadata","DeletionTombstone"})
             Exec(c,$"INSERT INTO {table} SELECT * FROM old.{table}");
     }
+    [Fact] public async Task HistoryProbeRefusesLegacyFileInProtectedDirectory()
+    {
+        using var f=await Fixture.Create();
+        var dir=Directory.CreateTempSubdirectory("PotTraceProbe-").FullName;
+        try
+        {
+            var path=Path.Combine(dir,"pottrace.db");
+            CreateV1(path,f.Db.Path);
+            File.WriteAllText(Path.Combine(dir,"privacy.enabled"),"PTC1");
+            await Assert.ThrowsAsync<InvalidDataException>(()=>Database.CheckUpgradeAsync(path,default));
+        }
+        finally { Directory.Delete(dir,true); }
+    }
     [Fact] public async Task RealV1HistorySurvivesMigrationAndBothRestoreFormats()
     {
         using var f=await Fixture.Create(); await f.Send(0,PlaybackEventKind.MediaOpened); await f.Send(12000,PlaybackEventKind.MediaClosed);

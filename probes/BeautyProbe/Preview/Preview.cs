@@ -10,9 +10,17 @@ internal readonly record struct ShapeLook(int SmallFace, int SmallHead, int Wais
 }
 
 internal readonly record struct Look(int Smooth, int Lift, int Tone, bool Precise = false, int Slim = 0, int Eyes = 0,
-    bool Mesh = false, Retouch? Edit = null, ShapeLook Shape = default)
+    bool Mesh = false, Retouch? Edit = null, ShapeLook Shape = default, bool BodyMesh = false)
 {
     private static readonly string Kernel = Load();
+
+    private bool PrerenderRequested { get; init; }
+    public bool Original => Edit?.Compare == true || (Smooth == 0 && Lift == 0 && Tone == 0 &&
+        Slim == 0 && Eyes == 0 && Shape == default && !Mesh && !BodyMesh && Edit == null);
+
+    // Mesh overlays and manual edits belong to the currently displayed frame.
+    public bool Prerender => PrerenderRequested && Precise && !Original && !Mesh && !BodyMesh && Edit == null;
+    public Look WithPrerender(bool enabled) => this with { PrerenderRequested = enabled && Precise };
 
     private static string Load()
     {
@@ -22,7 +30,7 @@ internal readonly record struct Look(int Smooth, int Lift, int Tone, bool Precis
 
     public string Shader(string neutral)
     {
-        if (Precise || Slim != 0 || Eyes != 0 || Mesh || Edit != null || Shape != default)
+        if (Precise || Slim != 0 || Eyes != 0 || Mesh || BodyMesh || Edit != null || Shape != default)
             throw new InvalidOperationException(L.T("精准模式需要独立的面部分区通道"));
         if (Smooth is < 0 or > 100 || Lift is < 0 or > 100 || Tone is < -50 or > 50)
             throw new ArgumentOutOfRangeException(nameof(Look));
@@ -38,6 +46,38 @@ internal readonly record struct Look(int Smooth, int Lift, int Tone, bool Precis
     }
 }
 
+// Cancel on the dispatcher without waiting for model startup or the native
+// acknowledgement. Only publication of the short control packet is serialized.
+internal sealed class PreviewCommand(Look look)
+{
+    private readonly object gate = new();
+    private FacePreview? published;
+    private volatile bool cancelled;
+    public bool Cancelled => cancelled;
+    public Look Look => look;
+
+    public bool Publish(FacePreview preview)
+    {
+        lock (gate)
+        {
+            if (cancelled) return false;
+            preview.Set(look);
+            published = preview;
+            return true;
+        }
+    }
+
+    public void Cancel()
+    {
+        lock (gate)
+        {
+            cancelled = true;
+            published?.Withdraw();
+            published = null;
+        }
+    }
+}
+
 // Single writer on the dispatcher. An absent look removes the test shaders.
 // A zero look keeps the pass loaded for momentary original comparison.
 internal sealed class PreviewQueue
@@ -45,15 +85,97 @@ internal sealed class PreviewQueue
     private Look? desired, sent;
     private long due;
 
-    public void Set(Look? value) => desired = value;
+    public PreviewCommand? Command { get; private set; }
 
-    public bool Take(long now, out Look? next, bool force = false)
+    public void Set(Look? value)
+    {
+        desired = value;
+        if (Command is not {} command || value == sent) return;
+        // Retire outstanding future frames and manual edits as soon as their
+        // values change. Basic sliders still use the normal coalescing interval.
+        if (value is not {} next || next.Original || next.Prerender || command.Look.Prerender ||
+            next.Precise != command.Look.Precise || next.Edit != command.Look.Edit ||
+            next.Mesh != command.Look.Mesh || next.BodyMesh != command.Look.BodyMesh)
+            command.Cancel();
+    }
+
+    public bool Take(long now, out Look? next, bool force = false, bool retry = false)
     {
         next = desired;
-        if (desired == sent || (!force && now < due)) return false;
+        bool replay = retry && desired.HasValue;
+        if (!replay && Command?.Cancelled != true && (desired == sent || (!force && now < due))) return false;
+        Command?.Cancel();
+        Command = next is {} look ? new PreviewCommand(look) : null;
         sent = desired;
         due = now + 200;
         return true;
+    }
+}
+
+internal readonly record struct PreviewTarget(int Token, nint Surface)
+{
+    // The adapter clears the binding when a movie or surface changes.
+    public bool Matches(int active, int bound, nint surface) =>
+        Token > 0 && bound == Token && Math.Abs((long)active) == Token && Surface == surface;
+}
+
+// Only the PotPlayer bridge advertises its first callback batch (-1).
+// Pending is never a usable token. The first confirmed film is 1 or -1.
+internal readonly record struct InitialPlayback(nint Surface)
+{
+    public static bool CanWait(int active, int bound, int first) =>
+        first == -1 && bound == 0 && active is -1 or 0 or 1;
+
+    public bool Matches(int active, int bound, int first, nint surface) =>
+        Surface != 0 && Surface == surface && CanWait(active, bound, first);
+}
+
+internal sealed class FrameUnavailableException(string message, bool initial = false, bool waitingForCallback = false)
+    : InvalidOperationException(message)
+{
+    public bool Initial => initial;
+    public bool WaitingForCallback => waitingForCallback;
+}
+
+internal sealed class PreviewRecovery
+{
+    private long? since;
+    private long next;
+    private bool initialPlayback;
+    private long lastPlaying;
+    public bool Active => since.HasValue;
+    public long Deadline { get; private set; } = long.MaxValue;
+    public bool ShowProgress(long now) => now - since >= 500;
+    public bool Due(long now) => Active && now >= next;
+    public bool Expired(long now) => Active && now >= Deadline;
+    public void Clear()
+    {
+        since = null;
+        Deadline = long.MaxValue;
+    }
+
+    public void Wait(long now, bool initial = false, bool waitingForCallback = false)
+    {
+        if (since is not {} start || initialPlayback != initial)
+        {
+            since = start = now;
+            lastPlaying = now;
+        }
+        initialPlayback = initial;
+        if (!initial) Deadline = start + 1500;
+        else if (waitingForCallback)
+        {
+            lastPlaying = now;
+            Deadline = start + 12000;
+        }
+        else
+        {
+            // A transient query timeout or minimize after 6 s must not
+            // retroactively expire the request. Only a verified playing
+            // child can refresh this grace. Unavailable polls cannot.
+            Deadline = Math.Min(start + 12000, Math.Max(start + 6000, lastPlaying + 1500));
+        }
+        next = now + (now - since < 100 ? 50 : 100);
     }
 }
 
