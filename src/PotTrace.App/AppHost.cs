@@ -136,6 +136,7 @@ public partial class App
             if(e.Args.Contains("--exit")){Shutdown();return;}
             directoryLease = new FileStream(Path.Combine(dataDirectory,".pottrace.writer"), FileMode.OpenOrCreate,
                 FileAccess.ReadWrite,FileShare.None,1,FileOptions.DeleteOnClose);
+            PrivacyVault.RecoverRemoval(dataDirectory);
             var protectedHistory = PrivacyVault.Exists(dataDirectory);
             SettingsStore=new(Path.Combine(dataDirectory,"settings.json"));Settings=await SettingsStore.LoadAsync(default);
             if (IsMpv && !File.Exists(Path.Combine(dataDirectory,"settings.json")))
@@ -339,14 +340,25 @@ public partial class App
         Views.HistoryViewStartup.Begin();
         if(Privacy!=null)
         {
-            var guest=Windows.OfType<Views.PrivacyWindow>().FirstOrDefault(w=>w.IsGuest && w.WindowState!=WindowState.Minimized);
-            if(guest==null)
+            var windows=Windows.OfType<Views.PrivacyWindow>().ToArray();
+            var history=windows.FirstOrDefault(w=>(!w.IsVisible || w.WindowState==WindowState.Minimized) && w.KeepUnlocked) ??
+                windows.FirstOrDefault(w=>w.IsGuest && w.WindowState!=WindowState.Minimized);
+            if(history==null)
             {
-                guest=new Views.PrivacyWindow(this);
-                guest.Closed+=(_,_)=>lifetime.SetWindowVisible(Windows.OfType<Views.PrivacyWindow>().Any(w=>w!=guest && w.IsVisible));
+                history=new Views.PrivacyWindow(this);
+                void UpdateVisibility() => lifetime.SetWindowVisible(Windows.OfType<Views.PrivacyWindow>()
+                    .Any(w=>w!=history && w.IsVisible));
+                history.Closing+=(_,e)=>
+                {
+                    if (stopping || !history.KeepUnlocked) return;
+                    e.Cancel=true;
+                    history.Hide();
+                    UpdateVisibility();
+                };
+                history.Closed+=(_,_)=>UpdateVisibility();
             }
             lifetime.SetWindowVisible(true);
-            guest.Show();guest.WindowState=WindowState.Normal;guest.Activate();
+            history.Show();history.WindowState=WindowState.Normal;history.Activate();
             return;
         }
         if(window is null)

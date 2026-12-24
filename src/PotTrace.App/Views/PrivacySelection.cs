@@ -8,6 +8,8 @@ public sealed class PrivacySelection
 {
     private readonly Dictionary<Guid, PrivacyGrant> original;
     private readonly Dictionary<Guid, PrivacyGrant> selected;
+    private readonly Func<PrivacyHistory,string> movieName;
+    private readonly Dictionary<Guid,string> defaultTitles = [];
     private readonly bool initiallyHidden;
     private readonly VisibleFields limit;
     private bool hidden;
@@ -17,21 +19,25 @@ public sealed class PrivacySelection
         set { if (value != hidden) Reviewed = false; hidden = value; }
     }
     public bool Reviewed { get; set; }
+    public bool Anonymous { get; private set; }
     public VisibleFields Fields { get; private set; } = VisibleFields.Count | VisibleFields.Played;
     public int Count => selected.Count;
     public int Added => selected.Keys.Count(id => !original.ContainsKey(id));
     public int Removed => original.Keys.Count(id => !selected.ContainsKey(id));
     public bool RequiresPreview => !Reviewed && ((initiallyHidden && !Hidden) || Added > 1 ||
+        selected.Values.Any(g => !original.ContainsKey(g.SessionId) && g.Alias.Length > 0) ||
         Removed > 1 || original.Values.Any(x => selected.TryGetValue(x.SessionId, out var current) && current != x));
-    public bool Dirty => hidden != initiallyHidden || original.Count != selected.Count ||
+    public bool Dirty => hidden != initiallyHidden || GrantsChanged;
+    public bool GrantsChanged => original.Count != selected.Count ||
         original.Values.Any(x => !selected.TryGetValue(x.SessionId, out var current) || current != x);
     public PrivacyGrant[] Grants => selected.Values.ToArray();
     public SharingSnapshot Original => new(initiallyHidden, original.Values.ToArray());
     public PrivacyGrant? Get(Guid id) => selected.GetValueOrDefault(id);
 
     public PrivacySelection(IEnumerable<PrivacyHistory> rows, bool hidden,
-        VisibleFields limit = VisibleFields.Summary | VisibleFields.Details)
+        VisibleFields limit = VisibleFields.Summary | VisibleFields.Details, Func<PrivacyHistory,string>? movieName = null)
     {
+        this.movieName = movieName ?? (item => System.IO.Path.GetFileNameWithoutExtension(item.Session.SourcePath));
         this.limit = AllowedFields(limit);
         Fields &= this.limit;
         original = rows.Select(x => x.Grant).OfType<PrivacyGrant>().ToDictionary(g => g.SessionId);
@@ -60,13 +66,34 @@ public sealed class PrivacySelection
         var id = session.SessionId;
         if (include == selected.ContainsKey(id)) return;
         Reviewed = false;
-        if (!include) selected.Remove(id);
-        else selected[id] = original.GetValueOrDefault(id) ??
-            new(id, "", Fields);
+        if (!include)
+        {
+            selected.Remove(id);
+            defaultTitles.Remove(id);
+        }
+        else if (original.TryGetValue(id, out var grant)) selected[id] = grant;
+        else
+        {
+            var name = PrivacyGrant.TitleAlias(movieName(item));
+            defaultTitles[id] = name;
+            selected[id] = new(id, Anonymous ? "" : name, Fields);
+        }
+    }
+
+    public void SetAnonymous(bool anonymous)
+    {
+        if (Anonymous == anonymous) return;
+        Anonymous = anonymous;
+        Reviewed = false;
+        foreach (var (id,title) in defaultTitles)
+            selected[id] = selected[id] with { Alias = anonymous ? "" : title };
     }
 
     public static VisibleFields AllowedFields(VisibleFields fields)
-        => fields.HasFlag(VisibleFields.Count | VisibleFields.Played) ? fields : fields & ~VisibleFields.Details;
+    {
+        if (!fields.HasFlag(VisibleFields.Count | VisibleFields.Played)) fields &= ~VisibleFields.Details;
+        return fields.HasFlag(VisibleFields.Summary | VisibleFields.Details) ? fields : fields & ~VisibleFields.Clock;
+    }
 
     public void SetFields(VisibleFields fields)
     {
@@ -80,7 +107,11 @@ public sealed class PrivacySelection
     public void Edit(Guid id, string alias, VisibleFields fields)
     {
         if (!selected.TryGetValue(id, out var row)) return;
-        selected[id] = row with { Alias = alias.Trim(), Fields = AllowedFields(fields & limit) };
+        alias = alias.Trim();
+        // Confirming a blank name individually pins anonymity even when
+        // the bulk default was already anonymous.
+        if (alias.Length == 0 || row.Alias != alias) defaultTitles.Remove(id);
+        selected[id] = row with { Alias = alias, Fields = AllowedFields(fields & limit) };
         Reviewed = false;
     }
 

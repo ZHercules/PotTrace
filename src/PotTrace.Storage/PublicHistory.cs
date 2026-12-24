@@ -9,8 +9,9 @@ namespace PotTrace.Storage;
 // path, private identifier, raw start time or serialized observation field.
 internal static class PublicHistory
 {
+    internal static string AnonymousName(string key) => "· " + key[..12];
     internal static string Name(PrivacyGrant grant) => grant.Alias.Length > 0
-        ? grant.Alias : "· " + grant.PublicId.ToString("N")[..12];
+        ? grant.Alias : AnonymousName(grant.PublicId.ToString("N"));
 
     internal static PrivacyMovie Restrict(PrivacyMovie row, IReadOnlyDictionary<string,VisibleFields> limits)
     {
@@ -21,8 +22,9 @@ internal static class PublicHistory
             Count = fields.HasFlag(VisibleFields.Count) ? row.Count : null,
             PlayedMs = fields.HasFlag(VisibleFields.Played) ? row.PlayedMs : null,
             Last = date ? row.Last : null,
-            Details = !fields.HasFlag(VisibleFields.Details) ? null : date ? row.Details :
-                row.Details?.Select(d=>d with { Day=null }).OrderBy(d=>d.PlayedMs).ToArray()
+            Details = !fields.HasFlag(VisibleFields.Details) ? null : !date ?
+                row.Details?.Select(d=>d with { Day=null,Clock=null }).OrderBy(d=>d.PlayedMs).ToArray() :
+                fields.HasFlag(VisibleFields.Clock) ? row.Details : row.Details?.Select(d=>d with {Clock=null}).ToArray()
         };
     }
 
@@ -32,13 +34,17 @@ internal static class PublicHistory
             throw new InvalidOperationException("Incomplete session");
         PrivacyPolicy.CheckFields(grant.Alias, grant.Fields);
         var key = grant.PublicId.ToString("N");
-        DateTime? day = grant.Fields.HasFlag(VisibleFields.Date) ?
-            TimeZoneInfo.ConvertTime(session.StartedUtc, TimeZoneInfo.FindSystemTimeZoneById(session.TimeZoneId)).Date : null;
+        var zone=grant.Fields.HasFlag(VisibleFields.Date) ? TimeZoneInfo.FindSystemTimeZoneById(session.TimeZoneId) : null;
+        DateTime? day = zone==null ? null : TimeZoneInfo.ConvertTime(session.StartedUtc,zone).Date;
         PrivacyPlayback[]? details = null;
         if (grant.Fields.HasFlag(VisibleFields.Details))
         {
-            var heat = HeatmapBuilder.Build(segments.Where(s=>s.SessionId == session.SessionId));
-            details = [new(session.PlayedMs,day,heat.Select(h=>new PrivacyInterval(h.StartMs,h.EndMs,h.Count)).ToArray())];
+            var parts=segments.Where(s=>s.SessionId==session.SessionId).ToArray();
+            var heat = HeatmapBuilder.Build(parts);
+            details = [new(session.PlayedMs,day,heat.Select(h=>new PrivacyInterval(h.StartMs,h.EndMs,h.Count)).ToArray())
+            {
+                Clock=grant.Fields.HasFlag(VisibleFields.Clock) ? ClockSlices(parts,zone!).ToArray() : null
+            }];
         }
         return new PrivacyMovie(key, Name(grant),
             grant.Fields.HasFlag(VisibleFields.Count) ? 1 : null,
@@ -46,20 +52,44 @@ internal static class PublicHistory
             day) { Details=details };
     }
 
-    internal static PrivacyMovie Combine(PrivacyMovie existing, PrivacyMovie next) =>
-        existing with {
-            Count = checked(existing.Count + next.Count),
-            PlayedMs = checked(existing.PlayedMs + next.PlayedMs),
-            Details = existing.Details == null || next.Details == null ? null :
-                existing.Details.Concat(next.Details)
-                    .Select(d=>existing.Last==null || next.Last==null ? d with {Day=null} : d)
-                    .OrderByDescending(d=>d.Day).ThenBy(d=>d.PlayedMs).ToArray(),
-            Last = existing.Last is null || next.Last is null ? null :
-                existing.Last > next.Last ? existing.Last : next.Last
-        };
+    private static IEnumerable<PrivacyClock> ClockSlices(IEnumerable<SegmentRecord> segments,TimeZoneInfo zone)
+    {
+        foreach (var part in segments.Where(s=>s.PlayedMs>5000 && s.EndedUtc>s.StartedUtc))
+        {
+            long? Position(long ticks) => part.StartMs<0 || part.EndMs<=part.StartMs ? null :
+                part.StartMs+(long)Math.Round((double)(ticks-part.StartedUtc.UtcTicks) /
+                    (part.EndedUtc.UtcTicks-part.StartedUtc.UtcTicks)*(part.EndMs-part.StartMs));
+            foreach (var slice in PlaybackClock.WallSlices(part,zone))
+            {
+                long start=slice.Start.Ticks/TimeSpan.TicksPerMillisecond;
+                long end=(slice.Start.Ticks+slice.To-slice.From)/TimeSpan.TicksPerMillisecond;
+                if(end>start) yield return new(slice.Date,start,end,Position(slice.From),Position(slice.To));
+            }
+        }
+    }
+
+    internal static PrivacyMovie Combine(PrivacyMovie existing,PrivacyMovie next) => Merge([existing,next]);
 
     internal static PrivacyMovie[] Summarize(IEnumerable<PrivacyMovie> items) =>
-        items.GroupBy(x=>x.Name, StringComparer.Ordinal).Select(g=>g.Aggregate(Combine)).ToArray();
+        items.GroupBy(x=>x.Name,StringComparer.Ordinal).Select(Merge).ToArray();
+
+    private static PrivacyMovie Merge(IEnumerable<PrivacyMovie> group)
+    {
+        if (group.Count()==1) return group.First();
+        // A title can have thousands of sessions. Intersect permissions
+        // once and sort its complete session list only at the end.
+        bool dates=group.All(x=>x.Last!=null);
+        bool clock=dates && group.All(x=>x.Details is {Length:>0} d && d.All(p=>p.Clock!=null));
+        var details=group.Any(x=>x.Details==null) ? null : group.SelectMany(x=>x.Details!)
+            .Select(d=>!dates ? d with {Day=null,Clock=null} : clock ? d : d with {Clock=null})
+            .OrderByDescending(d=>d.Day).ThenBy(d=>d.PlayedMs).ToArray();
+        return group.First() with
+        {
+            Count=group.Any(x=>x.Count==null) ? null : group.Sum(x=>x.Count),
+            PlayedMs=group.Any(x=>x.PlayedMs==null) ? null : group.Sum(x=>x.PlayedMs),
+            Details=details, Last=dates ? group.Max(x=>x.Last) : null
+        };
+    }
 
     internal static byte[] Key(PrivacyVault vault, Guid version) =>
         HKDF.DeriveKey(HashAlgorithmName.SHA256, vault.PublicKeyMaterial, 32, version.ToByteArray(), "PotTrace.public.v1"u8.ToArray());

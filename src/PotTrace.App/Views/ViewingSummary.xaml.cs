@@ -56,6 +56,29 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         loadingModes = false;
     }
 
+    internal void ProtectOwnerContent()
+    {
+        // The surrounding detail pane already displays the movie name.
+        MovieTitle.Visibility = Visibility.Collapsed;
+        Timeline.OwnerOnly = true;
+        foreach (var element in new DependencyObject[] { Timeline, Chart, MovieTitle, SingleScope, HeatSources })
+            ToolTipService.SetIsEnabled(element, false);
+    }
+
+    internal void AttachSessions(System.Windows.Controls.DataGrid table) => SummaryHeader.Children.Insert(0, table);
+
+    internal void SetGuest(ViewingSummaryModel model,string? totals,bool clock)
+    {
+        // The guest projection contains no source identities, paths or UTC offsets.
+        ProtectOwnerContent();
+        Timeline.LocalClockOnly = true;
+        Show(model,new ClockOverlay(model.Rows),false);
+        Totals.Text=totals ?? "";
+        Totals.Visibility=totals == null ? Visibility.Collapsed : Visibility.Visible;
+        ScopePanel.Visibility=Visibility.Collapsed;
+        ClockTools.Visibility=ClockPanel.Visibility=clock ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void ClockModeChanged(object sender, RoutedEventArgs args)
     {
         Zoom.Value = 1;
@@ -101,7 +124,7 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
             if (pending == request)
             {
                 Clear();
-                Notice.Text = L.F($"观看汇总读取失败。{ex.Message}");
+                Notice.Text = Timeline.OwnerOnly ? L.T("操作未完成") : L.F($"观看汇总读取失败。{ex.Message}");
             }
         }
         finally { if (pending == request) pending = null; }
@@ -122,6 +145,8 @@ public partial class ViewingSummary : System.Windows.Controls.UserControl
         ClockTitle.Text = L.T("现实时间轴");
         HeatTitle.Text = L.T("片段热度");
         HeatSources.ItemsSource = null;
+        SingleScope.Text = "";
+        SingleScope.ToolTip = null;
         Zoom.IsEnabled = LocateButton.IsEnabled = false;
         Legend.Visibility = Visibility.Collapsed;
         ScopePanel.Visibility = HotspotSection.Visibility = Visibility.Collapsed;

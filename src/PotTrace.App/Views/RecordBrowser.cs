@@ -145,6 +145,7 @@ public sealed partial class RecordBrowser : UserControl, IDisposable
             }
             bool changed = query.Selected == null && query.Offset > 0 && page != null && result.Total > page.Total;
             page = result;
+            reviewColumn.Visibility=query.Review==ReviewReason.None ? Visibility.Collapsed : Visibility.Visible;
             anchor = null;
             // Preserve the realized WPF cells on full-page navigation. Focus and
             // checkmarks still follow the session ID, never the visual row index.

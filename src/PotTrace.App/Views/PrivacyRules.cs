@@ -27,6 +27,8 @@ public sealed partial class PrivacyWindow
     {
         var folders = draft.Options.Directories;
         var contents = Stack();
+        if (settings.AutoLockDisabled)
+            contents.Children.Add(Note("已关闭全部自动上锁。恢复自动上锁后，目录上锁设置会重新生效。"));
         void Change(PrivacyDirectory[] next)
         {
             draft.Options = draft.Options with { Directories = next };
@@ -49,12 +51,13 @@ public sealed partial class PrivacyWindow
             void Edit(PrivacyDirectory changed) => Change(folders.Select(x => x == folder ? changed : x).ToArray());
             var record = Options("记录方式", folder.Record ? 1 : 0, "不记录", "仅本人记录");
             record.SelectionChanged += (_, _) => Edit(folder with { Record = record.SelectedIndex == 1, AllowPublish = false });
+            var lockOnEntry = Check("进入时立即上锁", folder.Lock, v => Edit(folder with { Lock = v }));
+            lockOnEntry.IsEnabled = !settings.AutoLockDisabled;
             var box = Card(Stack(
                 Bar(Text(folder.Path, 15, strong: true), Link("移除", () => Change(folders.Where(x => x != folder).ToArray()))),
                 parent != null ? Row(Check("覆盖父目录规则", folder.Exception, v => Edit(folder with { Exception = v })),
                     Text(parent.Path, 13, "MutedBrush")) : null,
-                Row(record, Check("包含子目录", folder.Recursive, v => Edit(folder with { Recursive = v })),
-                    Check("进入时立即上锁", folder.Lock, v => Edit(folder with { Lock = v }))),
+                Row(record, Check("包含子目录", folder.Recursive, v => Edit(folder with { Recursive = v })), lockOnEntry),
                 Row(Check("隐藏已有和新增", folder.HideExisting, v => Edit(folder with { HideExisting = v,
                     AllowPublish = !v && folder.AllowPublish })),
                     folder.Record && !folder.HideExisting ? Check("允许自动公开", folder.AllowPublish,
@@ -155,7 +158,7 @@ public sealed partial class PrivacyWindow
         string FieldsText(VisibleFields mask)
         {
             string[] names=[.. new[]{(VisibleFields.Count,"次数"),(VisibleFields.Played,"累计播放"),
-                (VisibleFields.Date,"最近日期"),(VisibleFields.Details,"会话和热度")}
+                (VisibleFields.Date,"最近日期"),(VisibleFields.Details,"会话和热度"),(VisibleFields.Clock,"现实时间轴")}
                 .Where(x=>mask.HasFlag(x.Item1)).Select(x=>L.T(x.Item2))];
             return names.Length==0 ? L.T("仅名称") : string.Join(" · ",names);
         }
@@ -187,7 +190,8 @@ public sealed partial class PrivacyWindow
                     rule.Fields.HasFlag(VisibleFields.Count) ? Note("次数") : null,
                     rule.Fields.HasFlag(VisibleFields.Played) ? Note("累计播放") : null,
                     rule.Fields.HasFlag(VisibleFields.Date) ? Note("最近日期") : null,
-                    rule.Fields.HasFlag(VisibleFields.Details) ? Note("会话和热度") : null),
+                    rule.Fields.HasFlag(VisibleFields.Details) ? Note("会话和热度") : null,
+                    rule.Fields.HasFlag(VisibleFields.Clock) ? Note("现实时间轴") : null),
                 rule.IncludePrivacy ? Note("包含手动隐私播放或已允许的受保护目录") : null)), bottom: 12));
         }
         if (rules.Length == 0) body.Children.Add(Note("尚未添加规则。"));

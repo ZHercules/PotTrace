@@ -118,6 +118,8 @@ public sealed class PrivacyUiTests
         Assert.Equal(36 * 60_000, history.Where(x => x.Grant != null).Sum(x => x.Session.PlayedMs));
         Assert.Equal(history[0].Grant, draft.Get(history[0].Session.SessionId));
         Assert.Equal(history[1].Grant, draft.Get(history[1].Session.SessionId));
+        Assert.True(draft.RequiresPreview);
+        draft.Reviewed = true;
         Assert.False(draft.RequiresPreview);
         Assert.Equal(2, new PrivacySelection(history, false).Count);
         Assert.False(draft.StillCurrent([history[0], history[1] with { Grant = null }, history[2], history[3]]));

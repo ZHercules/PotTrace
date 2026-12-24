@@ -244,7 +244,7 @@ public sealed partial class PrivacyWindow
         var timeline = new TimelineControl { Height = 80 };
         ToolTipService.SetIsEnabled(timeline, false);
         timeline.SetSegments(details.Segments,session.Quality);
-        var heat = new HeatLineChart { Height = 145 };
+        var heat = new HeatLineChart { Height = 180 };
         ToolTipService.SetIsEnabled(heat, false);
         heat.SetHeat(HeatmapBuilder.Build(details.Segments));
         var segments = Table("播放片段");

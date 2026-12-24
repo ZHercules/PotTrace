@@ -33,6 +33,7 @@ public sealed partial class PrivacyWindow : Window
     private long guestLoad;
     private long guestRevision;
     private Action? invalidatePreview;
+    private Action? clearOwnerDetail;
     private long lastInput = Environment.TickCount64;
     private Action? back;
     private Action? cancelModal;
@@ -47,9 +48,10 @@ public sealed partial class PrivacyWindow : Window
     private ContextMenu? activeMenu;
     private bool closed;
     private bool pickingFile;
-    private int idleMinutes = 5;
 
     public bool IsGuest => access == null && !authenticating && !editor;
+    internal bool KeepUnlocked => settings.AutoLockDisabled && access is { Revoked: false } &&
+        !authenticating && !closed;
 
     public PrivacyWindow(App app)
     {
@@ -57,7 +59,7 @@ public sealed partial class PrivacyWindow : Window
         service = app.Privacy ?? throw new InvalidOperationException();
         StyleWindow(this);
         Width = 1180; Height = 780; MinWidth = 860; MinHeight = 460;
-        WindowSizing.Fit(this);
+        WindowSizing.Fit(this, history: true);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         page.Margin = new Thickness(17, 10, 17, 12);
         page.HorizontalContentAlignment = HorizontalAlignment.Stretch;
@@ -74,7 +76,7 @@ public sealed partial class PrivacyWindow : Window
         PreviewMouseWheel += (_, _) => Activity();
         Activated += (_, _) => { UpdateShortcut(); resetWizard?.OnActivated(); };
         Deactivated += (_, _) => LeaveCredentialWindow();
-        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) Lock(); };
+        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) AutoLock(); };
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible)
@@ -82,7 +84,7 @@ public sealed partial class PrivacyWindow : Window
                 clock.Start();
                 if (IsGuest) LoadGuest();
             }
-            else { clock.Stop(); Lock(); }
+            else { clock.Stop(); AutoLock(); }
         };
         Closed += (_, _) =>
         {
@@ -103,7 +105,9 @@ public sealed partial class PrivacyWindow : Window
     {
         if (access?.Revoked == true) { Lock(); return; }
         var elapsed = Environment.TickCount64 - lastInput;
-        if ((authenticating && elapsed >= 30000) || (!IsGuest && elapsed >= idleMinutes * 60000L))
+        if ((authenticating && elapsed >= 30000) ||
+            (!IsGuest && !KeepUnlocked && settings.IdleMinutes != PrivacySettings.NeverIdleLock &&
+                elapsed >= settings.IdleMinutes * 60000L))
         {
             Lock();
             return;
@@ -152,12 +156,23 @@ public sealed partial class PrivacyWindow : Window
         }
     }
 
+    private void AutoLock()
+    {
+        if (!KeepUnlocked) { Lock(); return; }
+        // A verified owner may stay signed in. Never leave a password or
+        // recovery form on screen across a lock, suspend or window switch.
+        if (editor)
+        {
+            editor = false;
+            Dismiss(false);
+        }
+    }
     private void SessionChanged(object? sender, SessionSwitchEventArgs e)
-        => Dispatcher.InvokeAsync(Lock, DispatcherPriority.Send);
+        => Dispatcher.InvokeAsync(AutoLock, DispatcherPriority.Send);
     private void PowerChanged(object? sender, PowerModeChangedEventArgs e)
     {
         // A battery level or AC adapter change is not a sleep transition.
-        if (e.Mode != PowerModes.StatusChange) Dispatcher.InvokeAsync(Lock, DispatcherPriority.Send);
+        if (e.Mode != PowerModes.StatusChange) Dispatcher.InvokeAsync(AutoLock, DispatcherPriority.Send);
     }
     private void AllLocked()
     {
@@ -179,7 +194,8 @@ public sealed partial class PrivacyWindow : Window
         foreach(var window in windows)
         {
             // Preserve display preferences only. A guest filter can contain a movie title.
-            window.guestList = new() { Layout = window.guestList.Layout, Details = window.guestList.Details };
+            window.guestList = new() { Layout = window.guestList.Layout, Details = window.guestList.Details,
+                ListShare = window.guestList.ListShare };
             window.Lock();
             window.guestLoad++;
             window.guest=[];
@@ -244,6 +260,8 @@ public sealed partial class PrivacyWindow : Window
         favoriteNotice=null;
         records?.Dispose();
         records=null;
+        clearOwnerDetail?.Invoke();
+        clearOwnerDetail=null;
         stars.Clear();
         page.Content = null;
         if (activeMenu != null) activeMenu.IsOpen = false;
@@ -387,7 +405,7 @@ public sealed partial class PrivacyWindow : Window
         => Gap(Bar(Row(Badge(), Text(L.T(title), 22, strong: true)), Row(extras),
             Command("←  返回", goBack), LockButton()), bottom: 14);
 
-    private async Task OwnerAction(Action<PrivacyAccess> work, Action success)
+    private async Task OwnerAction(Action<PrivacyAccess> work, Action success, Action? failed=null)
     {
         if (access is not { } current) return;
         var id = generation;
@@ -398,11 +416,11 @@ public sealed partial class PrivacyWindow : Window
         }
         catch (InsufficientSpaceException)
         {
-            if (id == generation && access == current && !current.Revoked) Notify("磁盘空间不足，请释放空间后重试。");
+            if (id == generation && access == current && !current.Revoked) { failed?.Invoke(); Notify("磁盘空间不足，请释放空间后重试。"); }
         }
         catch
         {
-            if (id == generation && access == current && !current.Revoked) Notify("操作未完成，记录可能已变化。请重新核对。");
+            if (id == generation && access == current && !current.Revoked) { failed?.Invoke(); Notify("操作未完成，记录可能已变化。请重新核对。"); }
         }
     }
 
@@ -445,7 +463,6 @@ public sealed partial class PrivacyWindow : Window
             });
             if (access != current || generation != id || current.Revoked) return;
             settings = snapshot.Settings;
-            idleMinutes = settings.IdleMinutes;
             summaries = snapshot.Movies;
             if (snapshot.Favorites != null) stars = snapshot.Favorites.ToHashSet();
             historyPending = !full;

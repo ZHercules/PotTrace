@@ -16,7 +16,7 @@ namespace PotTrace.App.Controls;
 
 public sealed class ViewingSummaryTimeline : FrameworkElement
 {
-    private const double Left = 12, TrackTop = 30, TrackHeight = 20;
+    private const double Left = 12, TrackTop = 27, TrackHeight = 32;
     private ClockOverlay overlay = new([]);
     private int focus = -1;
     private double clockMs, zoom = 1;
@@ -26,6 +26,7 @@ public sealed class ViewingSummaryTimeline : FrameworkElement
     private double PlotWidth => Math.Max(1, ActualWidth - 2 * Left);
     private CompactAxis axis = CompactAxis.Create(86400, 1, [], 900);
     private bool compact;
+    internal bool OwnerOnly { get; set; }
     public double Offset { get; private set; }
     public double ViewportWidth => PlotWidth;
     public double MaxStart => Math.Max(0, axis.Width - PlotWidth);
@@ -135,6 +136,8 @@ public sealed class ViewingSummaryTimeline : FrameworkElement
         InvalidateVisual();
     }
 
+    internal bool LocalClockOnly { get; set; }
+
     private static string VisitTime(ClockVisit visit) =>
         $"{visit.Date:yyyy-MM-dd}  {Clock(visit.Start.TotalMilliseconds)}–{Clock(visit.End.TotalMilliseconds)}";
 
@@ -150,8 +153,9 @@ public sealed class ViewingSummaryTimeline : FrameworkElement
         string zone = $"UTC{(offset < TimeSpan.Zero ? "−" : "+")}{offset.Duration():hh\\:mm}";
         string position = media.HasValue ? L.F($"影片位置约 {Clock(media.Value)}") : L.T("影片位置未知");
         string tip = L.F($"{VisitTime(visit)}  {zone}{(visit.First.UtcFallback ? L.T("（时区缺失）") : "")}\n此钟点观看 {count} 次 · {position}\n{visit.First.Path}");
+        if (LocalClockOnly) tip = VisitTime(visit) + "  " + position;
         ToolTip = tip;
-        keyboardTip = keyboard ? tip : null;
+        keyboardTip = keyboard || LocalClockOnly ? tip : null;
         InvalidateMeasure();
         AutomationProperties.SetItemStatus(this, tip);
         PositionChanged?.Invoke(visit.First.GroupId, media);
@@ -162,7 +166,7 @@ public sealed class ViewingSummaryTimeline : FrameworkElement
         ? axis.BreakAt(p.X - Left + Offset) : null;
 
     protected override System.Windows.Size MeasureOverride(System.Windows.Size availableSize) =>
-        new(0, keyboardTip == null ? 62 : 114);
+        new(0, TrackTop + TrackHeight + (LocalClockOnly ? 26 : keyboardTip == null ? 10 : 68));
 
     private bool Hit(Point p)
     {
@@ -202,7 +206,8 @@ public sealed class ViewingSummaryTimeline : FrameworkElement
     {
         var time = TimeSpan.FromTicks((long)(clockMs * TimeSpan.TicksPerMillisecond));
         var matches = overlay.VisitsAt(time);
-        if (matches.Count <= 1) { Open(overlay.Visits[focus]); return; }
+        // A separate WPF popup would outlive window display protection.
+        if (OwnerOnly || matches.Count <= 1) { Open(overlay.Visits[focus]); return; }
         var menu = new ContextMenu { PlacementTarget = this };
         foreach (int i in matches)
         {
@@ -240,7 +245,7 @@ public sealed class ViewingSummaryTimeline : FrameworkElement
 
     private Brush Theme(string key) => TryFindResource(key) as Brush ?? Brushes.Gray;
     private FormattedText Text(string value, Brush brush) => new(value, CultureInfo.CurrentCulture,
-        System.Windows.FlowDirection.LeftToRight, new Typeface("Microsoft YaHei UI"), 11, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        System.Windows.FlowDirection.LeftToRight, new Typeface("Microsoft YaHei UI"), 12, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
     private double X(TimeSpan time) => Left - Offset + (axis.Pixel(time.TotalSeconds) ?? 0);
 
     protected override void OnRender(DrawingContext dc)
@@ -291,12 +296,14 @@ public sealed class ViewingSummaryTimeline : FrameworkElement
             foreach (var visit in overlay.Visits.Where(v => v.First.GroupId == linkedGroup))
                 foreach (var part in visit.Parts)
                     if (linkedMedia >= part.MediaStart && linkedMedia < part.MediaEnd) Mark(part.Start, part.End);
-        if (keyboardTip != null && IsKeyboardFocusWithin)
+        if (keyboardTip != null && (IsKeyboardFocusWithin || LocalClockOnly))
         {
             var text = Text(keyboardTip, Theme("TextBrush"));
             text.MaxTextWidth = Math.Max(1, ActualWidth - 8);
+            var top = TrackTop + TrackHeight + 5;
+            text.MaxTextHeight = Math.Max(1, ActualHeight - top);
             text.Trimming = TextTrimming.CharacterEllipsis;
-            dc.DrawText(text, new(3, TrackTop + TrackHeight + 8));
+            dc.DrawText(text, new(3, top));
         }
     }
 }

@@ -31,15 +31,10 @@ public sealed partial class RecordBrowser
         public string Source => Path.GetFileName(Path.GetDirectoryName(record.Session.SourcePath)) ?? "";
         public string Played => TimeText(record.Session.PlayedMs);
         public string Stay => TimeText(record.Session.StayMs);
-        public string Access => L.T(record.Grant == null ? "仅本人" :
-            record.Automatic ? "自动公开" : hidden ? "已授权" : "访客可见");
-        public string State => !CanSelect ? L.T("进行中") :
-            record.Reasons.Length > 0 ? string.Join(" · ", record.Reasons.Select(ReasonName)) :
-            record.Parallel is { Length: > 0 } ? L.T("并行播放") :
-            record.Session.Interruptions switch
-            {
-                null => L.T("旧记录，未评估"), 0 => L.T("已结束"), int n => L.F($"中断 {n} 次")
-            };
+        public string Access => ViewModels.MainViewModel.HistoryAccess(record.Grant,record.Automatic,hidden);
+        public string State => ViewModels.MainViewModel.PlaybackStatus(record.Session);
+        public string Review => record.Reasons.Length > 0 ? string.Join(" · ",record.Reasons.Select(ReasonName)) :
+            record.Parallel is { Length: > 0 } ? L.T("并行播放") : "";
         public string Star => record.Favorite ? "★" : "☆";
         public string StarName => L.T(record.Favorite ? "取消收藏影片" : "收藏影片");
         public bool CanSelect => Eligible(record);
@@ -64,6 +59,8 @@ public sealed partial class RecordBrowser
     {
         protected override FrameworkElement GenerateElement(DataGridCell cell, object dataItem) => create();
     }
+
+    private DataGridColumn reviewColumn = null!;
 
     private void SetupTable()
     {
@@ -104,8 +101,11 @@ public sealed partial class RecordBrowser
         Column(table, "来源", nameof(Line.Source), 105);
         Column(table, "实播", nameof(Line.Played), 80);
         Column(table, "停留", nameof(Line.Stay), 80);
-        Column(table, "状态", nameof(Line.State), 125);
-        if (owner) Column(table, "可见范围", nameof(Line.Access), 112);
+        Column(table, "状态", nameof(Line.State), 94);
+        if (owner) Column(table, "可见范围", nameof(Line.Access), 126);
+        Column(table, "核对原因", nameof(Line.Review), 148);
+        reviewColumn=table.Columns[^1];
+        reviewColumn.Visibility=Visibility.Collapsed;
         foreach (var column in table.Columns)
         {
             column.CanUserSort = column.SortMemberPath is "Started" or "Name" or "Played" or "Stay";

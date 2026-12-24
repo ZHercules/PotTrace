@@ -24,14 +24,14 @@ internal static class TimeAxisDrawing
         double labelY, double breakY, Brush muted, double dpi, bool clock)
     {
         bool shortClock = clock && axis.Scale * 60 < 52;
-        double spacing = shortClock ? 46 : 62;
+        double spacing = shortClock ? 52 : 70;
         double step = Steps.FirstOrDefault(n => n * axis.Scale >= spacing, Steps[^1]);
         double last = left - 5;
         var face = new Typeface("Microsoft YaHei UI");
         void Label(double seconds, double x, double anchor)
         {
             var label = new FormattedText(Stamp(seconds, shortClock), CultureInfo.CurrentCulture,
-                System.Windows.FlowDirection.LeftToRight, face, 11, muted, dpi);
+                System.Windows.FlowDirection.LeftToRight, face, 12.5, muted, dpi);
             double at = Math.Clamp(x - label.Width * anchor, left, Math.Max(left, right - label.Width));
             if (at < last + 4 || at + label.Width > right + .01) return;
             dc.DrawText(label, new(at, labelY));

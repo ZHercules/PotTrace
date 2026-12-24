@@ -15,6 +15,7 @@ public partial class MainWindow:Window
 {
     private readonly App host;
     private readonly HistoryRepository repository;
+    private readonly HistorySplit historySplit;
     private readonly MainViewModel vm;
     private readonly MovieLibrary library;
     private HistorySnapshot? details;
@@ -40,6 +41,7 @@ public partial class MainWindow:Window
     public MainWindow(App host)
     {
         this.host=host;repository=new(host.Database);library=new(host.Database);vm=new((scope,ct)=>Task.Run(()=>repository.GetMoviesAsync(scope,ct),ct),host.Settings.Mode);InitializeComponent();
+        historySplit = new HistorySplit(HistoryPanes, DetailPanel, false);
         FavoriteSlot.Content=favoriteNotice;
         Movies.Columns.Insert(0,FavoriteNotice.Star<MovieRow>(ToggleMovie));
         Movies.MouseDoubleClick+=(_,e)=>
@@ -48,7 +50,7 @@ public partial class MainWindow:Window
                 ItemsControl.ContainerFromElement(Movies,hit) is DataGridRow &&
                 Movies.CurrentColumn!=Movies.Columns[0] && SelectedScope() is {} scope)OpenRecords(scope);
         };
-        WindowSizing.Fit(this);
+        WindowSizing.Fit(this, history: true);
         UpdateLanguageMenu();
         ShowProduct();
         PrivacyWindow.AttachEntry(this,ProductBadge,
@@ -148,10 +150,14 @@ public partial class MainWindow:Window
         }
         catch(Microsoft.Data.Sqlite.SqliteException){ /* The original filename remains available during restore. */ }
     }
-    private void SetDetailed(bool value){vm.DetailedView=value;DetailPanel.Visibility=value?Visibility.Visible:Visibility.Collapsed;MovieColumn.Width=new GridLength(value?4:1,GridUnitType.Star);DetailColumn.Width=new GridLength(value?6:0,GridUnitType.Star);}
+    private void SetDetailed(bool value)
+    {
+        vm.DetailedView = value;
+        historySplit.ShowDetails(value);
+    }
     private async void ViewChanged(object sender,RoutedEventArgs e)
     {
-        if(DetailPanel is null)return;
+        if(historySplit is null)return;
         SetDetailed(sender==DetailedChoice);
         await Run(LoadSelectedMovieAsync);
     }
