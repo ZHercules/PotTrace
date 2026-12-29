@@ -71,8 +71,10 @@ struct Addon {
 class StudioInput final : public CTransInPlaceInputPin {
 public:
     using CTransInPlaceInputPin::CTransInPlaceInputPin;
+    unsigned original{},total{};
     STDMETHODIMP NotifyAllocator(IMemAllocator* pool, BOOL readOnly) override {
         CAutoLock pin(m_pLock);
+        original=total=0;
         const auto& type = CurrentMediaType();
         // The first connection can be temporary. Expanding it too early
         // would impose a new minimum on a renderer that hasn't agreed yet.
@@ -81,7 +83,15 @@ public:
             ALLOCATOR_PROPERTIES before{};
             if (increase(pool, type, before)) {
                 auto hr = CTransInPlaceInputPin::NotifyAllocator(pool, readOnly);
-                if (hr == S_OK) return hr;
+                if (hr == S_OK) {
+                    ALLOCATOR_PROPERTIES actual{};
+                    if(SUCCEEDED(pool->GetProperties(&actual)) && actual.cBuffers>before.cBuffers &&
+                       actual.cBuffers>46){
+                        original=unsigned(before.cBuffers);
+                        total=unsigned(actual.cBuffers);
+                    }
+                    return hr;
+                }
                 restore(pool, before);
             }
         }
@@ -92,6 +102,7 @@ public:
 class Feed final : public CTransInPlaceFilter {
     Diagnostics stats;
     Delivery delivery;
+    ReserveSlots slots;
     std::mutex state;
     ComPtr<IReferenceClock> clock;
     PlaybackClock playbackClock;
@@ -163,7 +174,7 @@ class Feed final : public CTransInPlaceFilter {
         // Include allocator padding in the cap, even for oversized pools.
         namespace reserve = pottrace::beauty::potqueue;
         const auto fps = reserve::rate(end - start);
-        const auto limit = std::min(fps>60 ? 40u : 30u, unsigned(reserve::graphLimit(fps) / unsigned(size)));
+        const auto limit = std::min(reserve::graphDepth, unsigned(reserve::graphLimit(fps) / unsigned(size)));
         return stream < 0 || depth <= 0 ? 0u : std::min(unsigned(depth), limit);
     }
 public:
@@ -203,6 +214,12 @@ public:
     HRESULT Receive(IMediaSample* sample) override {
         stats.increment(Received);
         const auto depth = offer(sample);
+        auto* input=static_cast<StudioInput*>(m_pInput);
+        if(input->total){
+            std::lock_guard guard(state);
+            if(!flushing && !UsingDifferentAllocators())
+                slots.adjust(InputPin()->PeekAllocator(),input->total,input->original,depth);
+        }
         unsigned queued{};
         auto hr = delivery.submit(OutputPin()->ConnectedIMemInputPin(), sample,
                                   UsingDifferentAllocators() ? 0u : depth, queued);
@@ -278,6 +295,7 @@ public:
             std::lock_guard guard(state);
             unblock = busy && !flushing;
             flushing = true;
+            slots.clear();
             base = noClock;
             liveClock.update(graph, 1., 0);
             graph = nullptr;
@@ -297,6 +315,7 @@ public:
         {
             std::lock_guard guard(state);
             flushing = true;
+            slots.clear();
             opening = false;
             close(true);
         }

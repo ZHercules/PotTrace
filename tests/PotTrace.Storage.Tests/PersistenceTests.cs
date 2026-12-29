@@ -175,5 +175,11 @@ internal sealed class Fixture:IDisposable
             ObservedAtUtc=new DateTimeOffset(2026,11,16,23,59,50,TimeSpan.Zero).AddMilliseconds(ms),PositionMs=ms-origin,DurationMs=60000,Rate=1,State=PlaybackState.Playing};
     }
     public Task<IngestReceipt> Send(long ms,PlaybackEventKind kind=PlaybackEventKind.Snapshot)=>Writer.ApplyAsync(Event(ms,kind),default);
+    public Task<int> DeleteCompleted(RecordFilter filter)
+    {
+        var ids = new RecordLibrary(Db).Select(filter).Ids;
+        var maintenance = new HistoryMaintenance(Db, Writer);
+        return maintenance.DeleteReviewedAsync(maintenance.Review(ids, filter: filter), default);
+    }
     public void Dispose(){ Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); foreach(var suffix in new[]{"","-wal","-shm"})try{File.Delete(Db.Path+suffix);}catch(IOException){} }
 }

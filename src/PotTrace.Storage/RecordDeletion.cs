@@ -191,7 +191,7 @@ internal static class RecordDeletion
     }
 }
 
-public sealed partial class HistoryMaintenance
+public sealed class HistoryMaintenance(Database database, IngestionWriter writer)
 {
     public RecordRemoval Review(Guid[] ids,bool playing=false,RecordFilter? filter=null)=>
         RecordDeletion.Review(database,ids,playing,filter:filter);

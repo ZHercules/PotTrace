@@ -42,7 +42,7 @@ class Recovery(Session):
         check(kernel.GetProcessTimes(c.c_void_p(int(self.proc._handle)),
               *[c.byref(times, i) for i in range(0, 32, 8)]), "Player clock")
         suffix = f"{self.proc.pid}.{times[0]}"
-        self.face = "Local\\PotTrace.Face7." + suffix
+        self.face = "Local\\PotTrace.Face8." + suffix
         signal = "Local\\PotTrace." + ("Mpv." if self.mpv else "PotPlayer.") + suffix
         handle = kernel.OpenFileMappingW(4, False, signal)
         check(handle, "Missing media token")

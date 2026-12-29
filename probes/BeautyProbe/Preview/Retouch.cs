@@ -78,6 +78,18 @@ internal readonly record struct Pick(int Track, int Index, Point Center, Vector 
 {
     public Stroke Drag(Tool tool, Vector delta, float radius, float strength)
     {
+        // Reverse the operation on input so the history stores replayable,
+        // non-negative stroke weights, including for protection and restore.
+        if (strength < 0)
+        {
+            if (tool is Tool.Move or Tool.Correct) delta = -delta;
+            tool = tool switch
+            {
+                Tool.Expand => Tool.Contract, Tool.Contract => Tool.Expand,
+                Tool.Protect => Tool.Restore, Tool.Restore => Tool.Protect, _ => tool
+            };
+            strength = -strength;
+        }
         double x = Vector.Multiply(delta, Axis) / Axis.LengthSquared;
         double y = Vector.CrossProduct(Axis, delta) / Axis.LengthSquared;
         return new(tool, Index, (float)Math.Clamp(x, -1, 1), (float)Math.Clamp(y, -1, 1), radius, strength);

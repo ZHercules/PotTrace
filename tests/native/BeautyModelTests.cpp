@@ -1,4 +1,5 @@
 #include "ModelWorker.h"
+#include "Body.h"
 #include <algorithm>
 #include <cstring>
 #include <chrono>
@@ -103,6 +104,14 @@ void checkDistant(ModelWorker& worker,const std::vector<unsigned char>& portrait
         std::cout<<"Distant face x="<<left<<" skin="<<skin<<std::endl;
         check(left<0 || skin>45,"distant portrait dropped");
     }
+    FrameKey pairKey{target,++frame};
+    AnalysisInput pair{pairKey,w,h,std::vector<unsigned char>(3*w*h,108),true};
+    for (int left:{0,220}) for (unsigned y=0;y<size;++y) for (unsigned x=0;x<size;++x)
+        std::copy_n(portrait.data()+3*((y*512/size)*512+x*512/size),3,
+                    pair.rgb.data()+3*((top+y)*w+left+x));
+    check(worker.submit(std::move(pair)),"distant pair submission");
+    auto both=waitFor(worker,pairKey);
+    check(both.meshes.size()==2 && both.tracks[0]!=both.tracks[1],"missed or duplicated distant portrait");
     worker.reset();
 }
 
@@ -149,6 +158,20 @@ void checkPausedFit(ModelWorker& worker,const std::vector<unsigned char>& portra
     auto& face=first.pausedFaces.front();
     auto id=face.track;
     check(id>0 && face.landmarks.size()==meshPoints,"paused detector fit missing");
+    // The real portrait must drive all feature controls without a visible
+    // overlay. Check each independently, including protected lip pixels.
+    for (auto field:{&ShapeSettings::nose,&ShapeSettings::mouth,&ShapeSettings::brows,&ShapeSettings::ears,
+                     &ShapeSettings::lipstick,&ShapeSettings::blush,&ShapeSettings::shadow}) {
+        ShapeSettings settings{};
+        settings.*field=-85;
+        auto fit=first;
+        for (auto& pixel:fit.pixels) pixel.dx=pixel.dy=pixel.kind=0;
+        applyShape(fit,settings,first.pausedFaces,{},portrait.data());
+        auto count=std::count_if(fit.pixels.begin(),fit.pixels.end(),[&](RegionPixel p) {
+            return settings.makeup()?p.kind<-.01f:std::abs(p.dx)+std::abs(p.dy)>.00025f;
+        });
+        check(count>=8,"hidden mesh did not drive a feature or makeup effect");
+    }
     Edits edits{};
     edits.target=id;
     edits.count=1;

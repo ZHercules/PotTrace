@@ -126,11 +126,6 @@ public sealed partial class HistoryRepository(Database database)
     }
     public async Task<IReadOnlyList<TimelineEventRecord>> GetTimelineAsync(Guid sessionId,CancellationToken ct)
     {using var c=database.Open();using var cmd=Database.Command(c,null,"SELECT Payload FROM TimelineEvent WHERE SessionId=$id ORDER BY Sequence",("$id",sessionId.ToString()));return await ReadJson<TimelineEventRecord>(cmd,ct);}
-    public async Task<IReadOnlyList<TimelineEventRecord>> GetAllTimelineAsync(HistoryFilter filter,CancellationToken ct)
-    {
-        using var c=database.Open();
-        return await Facts<TimelineEventRecord>(c,null,filter,Timeline,"s.StartedUtc,e.Sequence",ct);
-    }
     public async Task<HistorySnapshot> GetSnapshotAsync(HistoryFilter filter,CancellationToken ct)
     {
         using var c=database.Open();

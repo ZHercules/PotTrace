@@ -211,7 +211,7 @@ ID3D11Texture2D* BeautyFrame::apply(Command command) {
     revision_ = command.revision;
     if ((!smooth && !brighten && !warmth && !slim && !eyes) || (precise && !areas_))
         return original_.Get();
-    const float values[]{smooth / 100.f, brighten / 100.f, warmth / 50.f, precise ? 1.f : 0.f,
+    const float values[]{smooth / 100.f, brighten / 100.f, warmth / 100.f, precise ? 1.f : 0.f,
         slim / 100.f, eyes / 100.f, body ? 1.f : 0.f, 0.f};
     context_->UpdateSubresource(constants_.Get(), 0, nullptr, values, 0, 0);
     context_->CSSetShader(shader_.Get(), nullptr, 0);

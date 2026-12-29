@@ -109,7 +109,7 @@ internal sealed class EditLayer : Window
         if (drag is not { } pick) return;
         var delta = p - start;
         bool tap = tool is Tool.Move or Tool.Correct && delta.Length < 1;
-        Change?.Invoke(pick.Track, tap ? null : pick.Drag(tool, delta, handles.Radius, strength), commit);
+        Change?.Invoke(pick.Track, tap || strength == 0 ? null : pick.Drag(tool, delta, handles.Radius, strength), commit);
     }
 
     public void Cancel()

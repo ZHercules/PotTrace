@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <climits>
+#include <limits>
 
 namespace pottrace::beauty {
 namespace {
@@ -155,6 +156,7 @@ void stabilize(Face& f,const Face& last,Point shift,float span,bool rigid) {
         if (now.size()!=old.size()) return;
         for (size_t i=0;i<now.size();++i) blend(now[i],old[i]);
     };
+    if(!f.observedMouth)f.observeMouth();
     contour(f.oval,last.oval);
     contour(f.landmarks,last.landmarks);
     if (f.protect.size()==last.protect.size())
@@ -168,7 +170,7 @@ void stabilize(Face& f,const Face& last,Point shift,float span,bool rigid) {
 
 bool Edits::valid() const {
     if (count<0 || count>maxStrokes || target<0 || (count && !target) ||
-        slim<0 || slim>100 || eyes<0 || eyes>100) return false;
+        slim<-100 || slim>100 || eyes<-100 || eyes>100) return false;
     for (int i=0;i<count;++i) {
         const auto& o=ops[i];
         if (o.tool<Tool::Move || o.tool>Tool::Restore || unsigned(o.index)>=meshPoints ||
@@ -178,13 +180,178 @@ bool Edits::valid() const {
     return true;
 }
 
+void SlimFit::follow(const SlimFit& prior,unsigned elapsed) {
+    if (!elapsed || elapsed>75) return;
+    const float span=std::sqrt(square(across));
+    if (!(span>=10) || square(prior.across-across)>=.01f*span*span) return;
+    // A measured scale change or a newly revealed cheek must take over
+    // immediately. For small errors use the same time constant at 30/60 Hz.
+    const float retain=std::exp(-float(elapsed)/85.f);
+    auto damp=[&](Point& current,Point last,float low,float high) {
+        auto d=last-current;
+        float distance=std::sqrt(square(d))/span;
+        float t=std::clamp((distance-low)/(high-low),0.f,1.f);
+        current=current+d*(retain*(1-t*t*(3-2*t)));
+    };
+    damp(across,prior.across,.055f,.10f);
+    damp(left,prior.left,.13f,.26f);
+    damp(right,prior.right,.13f,.26f);
+    damp(chin,prior.chin,.055f,.14f);
+}
+
+bool FaceTracker::Turn::locate(unsigned w,unsigned h,const std::vector<unsigned char>& rgb,bool seed) {
+    constexpr int half=side/2;
+    const int cx=int(cheek.center.x),cy=int(cheek.center.y);
+    auto inside=[&](int x,int y) {
+        return x>=half && y>=half && x+half<int(w) && y+half<int(h);
+    };
+    if (!inside(cx,cy)) return false;
+    Point shift{};
+    if (!seed) {
+        const int range=std::clamp(int(.25f*cheek.radius),3,6);
+        float best=256;
+        auto score=[&](int x,int y) {
+            if (!inside(x,y)) return 256.f;
+            int error=0;
+            for (int j=0;j<side;++j) for (int i=0;i<side;++i) {
+                const int diff=luma(&rgb[3*((y+j-half)*w+x+i-half)])-light[j*side+i];
+                error+=std::abs(diff);
+            }
+            return float(error)/light.size();
+        };
+        for (int y=-range;y<=range;++y) for (int x=-range;x<=range;++x) {
+            const float cost=score(cx+x,cy+y)+.14f*(x*x+y*y);
+            if (cost<best) {best=cost;shift={float(x),float(y)};}
+        }
+        if (best>12) return false;
+        cheek.center=cheek.center+shift;
+    }
+    Point tint{};
+    int low=255,high=0,contrast=0;
+    for (int j=0;j<side;++j) for (int i=0;i<side;++i) {
+        const auto p=&rgb[3*((int(cheek.center.y)+j-half)*w+int(cheek.center.x)+i-half)];
+        const int v=luma(p);
+        low=std::min(low,v);
+        high=std::max(high,v);
+        if (i) contrast+=std::abs(v-light[j*side+i-1]);
+        if (j) contrast+=std::abs(v-light[(j-1)*side+i]);
+        light[j*side+i]=static_cast<unsigned char>(v);
+        tint=tint+Point{float(p[0]-p[1]),float(p[2]-p[1])};
+    }
+    tint=tint*(1.f/light.size());
+    if (seed) chroma=tint;
+    return high-low>=18 && contrast>=3*side*side && tint.x>=6 && tint.y<=4 &&
+        tint.x>=.5f*chroma.x && square(tint-chroma)<18*18;
+}
+
+void FaceTracker::followTurn(Segmentation& masks,const std::vector<Face>& faces,
+                             const std::vector<unsigned char>& rgb,MotionSample sample,bool measured) {
+    auto candidates=std::move(turns);
+    turns.clear();
+    if (!sample.automaticPortrait || sample.skipped || sample.paused || faces.size()!=prior.size()) return;
+    auto retain=[&](Turn& turn) {
+        const float remaining=float(3000-(sample.ms-turn.start));
+        auto patch=turn.cheek;
+        patch.amount*=std::min(1.f,remaining/180.f);
+        masks.cheeks.push_back(patch);
+        turns.push_back(turn);
+    };
+    if (faces.size()>maxFaces) return;
+    for (size_t i=0;i<faces.size();++i) {
+        const auto& f=faces[i];
+        const auto& t=prior[i];
+        if (!t.id || f.oval.size()!=ovalIds.size() || f.landmarks.size()!=meshPoints ||
+            f.limits.profileJaw<.85f) continue;
+        int partnerId=0;
+        float nearest=std::numeric_limits<float>::max();
+        for (const auto& partner:prior) {
+            if (&partner==&t) continue;
+            const float separation=1.4f*(t.span+partner.span);
+            const float distance=square(t.center-partner.center);
+            if (!partner.id || distance<separation*separation) {partnerId=0;break;}
+            if (distance<nearest) {nearest=distance;partnerId=partner.id;}
+        }
+        if (faces.size()>1 && !partnerId) continue;
+        const auto nose=f.nose-t.center;
+        const float yaw=(nose.x*t.across.x+nose.y*t.across.y)/(t.span*t.span);
+        if (std::abs(yaw)<.16f) continue;
+        const bool left=yaw>0;
+        const auto inward=t.across*((left?1.f:-1.f)/t.span);
+        if (std::abs(yaw)<.24f) {
+            // A marginal change in projected nose position is common on
+            // a turn. Only continue an existing patch on a foreshortened
+            // oval, never start a profile from a small nose offset.
+            const auto nearEdge=t.center-f.oval[left?28:8];
+            const auto farEdge=f.oval[left?8:28]-t.center;
+            const auto diff=nearEdge-farEdge;
+            if (diff.x*inward.x+diff.y*inward.y<.52f*t.span) continue;
+        }
+        const auto edge=(f.oval[left?25:11]+f.oval[left?24:12])*.5f;
+        const auto center=edge+inward*(.24f*t.span);
+        auto matches=[&](const Turn& turn) {
+            return !sceneChanged && (turn.owner==t.id || (faces.size()==2 && turn.partner==partnerId)) &&
+                sample.ms>=turn.start && sample.ms-turn.start<3000 && square(turn.cheek.inward-inward)<.16f;
+        };
+        if (measured && f.limits.profile>=.06f) {
+            const float contourWidth=std::sqrt(square(f.oval[8]-f.oval[28]));
+            const float radius=std::clamp(.40f*contourWidth,.80f*t.span,1.25f*t.span);
+            const float amount=std::min(.055f*radius,.18f*t.span*f.limits.profile);
+            Turn turn{t.id,partnerId,sample.ms,{center,inward,radius,amount}};
+            if (turn.locate(width,height,rgb,true)) {
+                const bool continuing=std::any_of(candidates.begin(),candidates.end(),[&](const Turn& other) {
+                    return matches(other) && square(other.cheek.center-center)<.36f*radius*radius;
+                });
+                if (continuing || sample.opening || f.gain.profile>0) retain(turn);
+                else turns.push_back(turn);
+                continue;
+            }
+        }
+        // The last foreshortened detection may still have two orbits
+        // but no usable jaw. Recheck this patch on that frame too.
+        for (auto& turn:candidates) {
+            const auto& c=turn.cheek;
+            if (matches(turn) && turn.locate(width,height,rgb,false) &&
+                square(c.center-center)<.49f*c.radius*c.radius) {
+                turn.owner=t.id;
+                turn.partner=partnerId;
+                retain(turn);
+                break;
+            }
+        }
+    }
+    if (!faces.empty() && faces.size()<maxFaces && !sceneChanged) {
+        for (auto& turn:candidates) {
+            const auto& c=turn.cheek;
+            if (!turn.partner || sample.ms<turn.start || sample.ms-turn.start>=3000 ||
+                std::none_of(prior.begin(),prior.end(),[&](const Track& p){return p.id==turn.partner;}) ||
+                !turn.locate(width,height,rgb,false)) continue;
+            // The same neighbour must still be present. Reject a returning
+            // owner or any other face entering the supported patch.
+            if (std::any_of(prior.begin(),prior.end(),[&](const Track& p) {
+                const float safe=c.radius+2.1f*p.span;
+                return !p.id || p.id==turn.owner || square(c.center-p.center)<safe*safe;
+            })) continue;
+            // Several neighbours may turn at once. A retained patch
+            // must be disjoint from all already verified cheeks.
+            if (turns.size()>=maxFaces || std::any_of(turns.begin(),turns.end(),[&](const Turn& other) {
+                const float spacing=c.radius+other.cheek.radius;
+                return other.owner==turn.owner || square(c.center-other.cheek.center)<spacing*spacing;
+            })) continue;
+            masks.partialPair=true;
+            retain(turn);
+        }
+    }
+}
+
 void FaceTracker::reset() {
+    turns.clear();
     prior.clear();scene={};last={};
     previous.reset();
     gap=false;
     // Do not recycle a token while the panel can still hold its strokes.
 }
 void FaceTracker::missed(FrameKey key) {
+    turns.clear();
     if (gap || !previous || key.target!=last.target || key.frame!=last.frame+1) {
         reset();
         return;
@@ -199,7 +366,8 @@ void FaceTracker::keep(const std::vector<int>& accepted) {
 }
 void FaceTracker::match(FrameKey key,unsigned w,unsigned h,const std::vector<unsigned char>& rgb,
                         std::vector<Face>& faces) {
-    for (auto& f:faces) {f.track=0;f.motion.reset();f.gain={};f.limits={};f.timed=false;}
+    sceneChanged=false;
+    for (auto& f:faces) {f.track=0;f.motion.reset();f.slim.reset();f.gain={};f.limits={};f.timed=false;}
     if (faces.empty() || faces.size()>maxFaces || !w || !h || rgb.size()!=size_t(w)*h*3) {reset();return;}
     if (key.target!=last.target || key.frame!=last.frame+1 || width!=w || height!=h) reset();
     width=w;height=h;last=key;
@@ -213,7 +381,10 @@ void FaceTracker::match(FrameKey key,unsigned w,unsigned h,const std::vector<uns
     // A few thin, high-contrast edges can dominate a sparse grid during a crossing.
     for (unsigned y=0;y<sceneEdge;++y) for (unsigned x=0;x<sceneEdge;++x)
         sample({(x+.5f)*w/sceneEdge,(y+.5f)*h/sceneEdge},next.data()+3*(y*sceneEdge+x));
-    if (difference(scene,next)>32) prior.clear();
+    if (difference(scene,next)>32) {
+        sceneChanged=!prior.empty() && !gap;
+        prior.clear();
+    }
     scene=next;
     std::vector<Track> current;
     for (const auto& f:faces) {
@@ -261,24 +432,52 @@ void FaceTracker::match(FrameKey key,unsigned w,unsigned h,const std::vector<uns
                         break;
                     }
                 }
-                t.skin=p.skin;t.jawGain=p.jawGain;t.eyeGain=p.eyeGain;
+                t.skin=p.skin;t.jawGain=p.jawGain;t.eyeGain=p.eyeGain;t.profileGain=p.profileGain;
+                t.linked=true;
+                t.cheeks=p.cheeks;
                 auto& f=faces[i];
                 // Measure on the original detector anchors, before applying
                 // either the registered translation or contour corrections.
                 const auto shift=motion?motion->shift:t.center-p.center;
                 const auto residual=[&](Point a,Point b) {return std::sqrt(square(a+shift-b))/t.span;};
                 const float rollScale=std::sqrt(square(p.across-t.across))/t.span;
-                const float eyes=std::max({rollScale,residual(p.center-p.across*.5f,f.leftEye),
-                    residual(p.center+p.across*.5f,f.rightEye)});
+                const float orbit=std::max(residual(p.center-p.across*.5f,f.leftEye),
+                                           residual(p.center+p.across*.5f,f.rightEye));
+                const float eyes=std::max(rollScale,orbit);
                 const float jaw=std::max({eyes,residual(p.rawLeft,t.rawLeft),residual(p.rawRight,t.rawRight),
                     residual(p.rawNose,t.rawNose)});
-                auto cap=[&](float r) {
+                auto cap=[&](float r,float floor) {
                     if (r>.18f || (!motion && square(shift)>.18f*.18f*t.span*t.span)) return 0.f;
-                    return residualLimit(r);
+                    return residualLimit(r,floor,.10f);
                 };
-                f.gain.eyes=cap(eyes);
-                f.gain.jaw=cap(jaw);
+                // At video scale, a one-texel disagreement on each cheek
+                // can be a large fraction of the eye span. Discount only
+                // that noise when both orbits agree on the current motion.
+                // Visibility, cuts and the upper rejection limit are unchanged.
+                // Opposite subpixel errors add up in the eye span, so
+                // check each eye against the image before judging scale.
+                const float aligned=!gap && (motion || square(shift)<.01f*t.span*t.span)
+                    ?std::clamp((.05f-orbit)/.02f,0.f,1.f):0.f;
+                f.gain.eyes=cap(eyes,.03f+aligned*std::min(.025f,.75f/t.span));
+                f.gain.jaw=cap(jaw,.03f+aligned*std::min(.03f,1.25f/t.span));
+                // With an established contour and coherently moving eyes,
+                // a correction of two analysis pixels need not shrink both
+                // cheeks. Still reject large, unregistered or hidden fits.
+                if (!gap && motion && p.slim && orbit<.064f && rollScale<.08f &&
+                    jaw<.15f && f.gain.jaw>0) {
+                    const float noise=std::min(.095f,2.25f/t.span);
+                    f.gain.jaw=std::max(f.gain.jaw,residualLimit(jaw,noise,.15f));
+                }
                 if (gap || (previous && previous->paused)) continue;
+                // The far jaw can move considerably on a turn. A small
+                // residual on the registered, visible side is independent
+                // evidence, provided the full fit passed its hard veto.
+                if (motion && f.gain.jaw>0 && p.slim) {
+                    const bool left=offset.x*t.across.x+offset.y*t.across.y>0;
+                    const float side=left?residual(p.rawLeft,t.rawLeft):residual(p.rawRight,t.rawRight);
+                    t.profileMotion=cap(std::max(side,orbit),.055f);
+                }
+                t.slim=p.slim;
                 // A previously hidden mesh has no interior landmarks to
                 // translate. Keep the track, start with one complete fit.
                 if (f.landmarks.size()>p.fit.landmarks.size()) continue;
@@ -313,7 +512,7 @@ void FaceTracker::match(FrameKey key,unsigned w,unsigned h,const std::vector<uns
 }
 
 Segmentation FaceTracker::analyze(FrameKey key,unsigned w,unsigned h,const std::vector<unsigned char>& rgb,
-                                  std::vector<Face>& faces,MotionSample sample) {
+                                  std::vector<Face>& faces,MotionSample sample,bool measured) {
     // A verified hold may not redraw for seconds. The host resets the
     // epoch on a seek. Recheck current identity without carrying geometry.
     if (!previous || (!previous->paused && !sample.follows(previous->ms))) reset();
@@ -323,6 +522,8 @@ Segmentation FaceTracker::analyze(FrameKey key,unsigned w,unsigned h,const std::
         else gap=true;
     }
     sample.skipped=gap;
+    const auto elapsed=previous && sample.follows(previous->ms)?unsigned(sample.ms-previous->ms):0;
+    const bool firstFit=!previous && (sample.opening || faces.size()>=2);
     match(key,w,h,rgb,faces);
     previous=sample;
     auto masks=localSkin(w,h,rgb,faces);
@@ -335,13 +536,36 @@ Segmentation FaceTracker::analyze(FrameKey key,unsigned w,unsigned h,const std::
             continue;
         }
         auto& state=prior[i];
+        // An independently measured, unobscured face after a cut has
+        // no predecessor. Start on this shot's limits without the usual
+        // reacquisition ramp. A tracked estimate cannot establish a cut.
+        const bool firstPortrait=(sample.measuredOpening || firstFit) && !sample.skipped;
+        if (sample.automaticPortrait && measured && (sceneChanged || firstPortrait) &&
+            !sample.skipped && !sample.paused && f.landmarks.size()==meshPoints && f.limits.skin>=.9f) {
+            if (f.limits.jaw>=.9f && f.limits.eyes>=.9f) {
+                state.jawGain.startMeasured(sample.ms,f.limits.jaw);
+                state.skin.startMeasured(sample.ms,f.limits.skin);
+                state.eyeGain.startMeasured(sample.ms,f.limits.eyes);
+            }
+            // Test visibility independently of the size attenuation. Never
+            // give a smaller face the displacement of a close-up, or let a
+            // profile authorize the far cheek, eyes or head.
+            const float scale=faceWarpScale(std::sqrt(square(f.rightEye-f.leftEye)));
+            if ((scale>=.45f || (firstPortrait && scale>0)) && scale<1 &&
+                f.limits.eyes>=.95f*scale && f.limits.jaw>=.95f*scale)
+                state.jawGain.startMeasured(sample.ms,f.limits.jaw);
+            for (unsigned j=0;j<2;++j)
+                if (f.limits.cheeks[j]>0) state.cheeks[j].startMeasured(sample.ms,f.limits.cheeks[j]);
+            if ((f.limits.profile>=.75f || (firstPortrait && f.limits.profile>0)) && !masks.profileEdge(f))
+                state.profileGain.startMeasured(sample.ms,f.limits.profile);
+        }
         const bool allowHint=!sample.paused && faces.size()==1;
         auto jawCap=allowHint?trendLimit(sample.faceRisk):1.f;
         auto eyeCap=allowHint?trendLimit(sample.eyeRisk):1.f;
-        // RegionBuilder must reject both faces at 1.2 times the sum of
-        // their eye spans. Ease down before that boundary, on each pair
-        // independently. Feed the cap through the ordinary recovery ramp
-        // so that separation cannot instantly restore full displacement.
+        // At a close approach keep the conservative limit for eyes and
+        // global edits. Automatic cheek displacement has a separate spatial
+        // ownership test, so only a genuinely ambiguous pair fades globally.
+        auto contourCap=jawCap;
         if(!sample.paused && faces.size()>1) {
             for(const auto& other:prior) {
                 if(&other==&state)continue;
@@ -350,13 +574,52 @@ Segmentation FaceTracker::analyze(FrameKey key,unsigned w,unsigned h,const std::
                 const float cap=t*t*(3-2*t);
                 jawCap=std::min(jawCap,cap);
                 eyeCap=std::min(eyeCap,cap);
+                const float c=std::clamp((separation-.9f)/.3f,0.f,1.f);
+                contourCap=std::min(contourCap,c*c*(3-2*c));
             }
         }
         const auto upper=sample.paused && sample.adjusted ? f.limits : f.gain;
         f.gain.skin=state.skin.update(sample,f.limits.skin,true,true);
-        f.gain.jaw=state.jawGain.update(sample,std::min({upper.jaw,f.limits.jaw,jawCap}));
+        float motionCap=sample.paused && sample.adjusted?1.f:f.gain.jaw;
+        if (sample.automaticPortrait && measured && state.slim && !sample.skipped &&
+            !sample.paused && state.linked && f.limits.skin>.9f && f.limits.eyes>.7f &&
+            f.limits.jaw>0 && f.gain.eyes>0 && motionCap>0)
+            motionCap=state.jawGain.limitChange(motionCap,elapsed);
+        const auto profileMotion=sample.automaticPortrait?std::max(state.profileMotion,motionCap):motionCap;
+        const auto profileCap=std::min({profileMotion,f.limits.profile,jawCap});
+        // Re-arm only the newly visible regions. They must have their
+        // own current measurement, clear of any approaching neighbour.
+        if (!sceneChanged && !firstPortrait && elapsed && measured && (state.linked || faces.size()>1) &&
+            sample.automaticPortrait && !sample.skipped && !sample.paused &&
+            jawCap>=.90f && f.landmarks.size()==meshPoints && f.limits.skin>=.9f) {
+            for (unsigned j=0;j<2;++j) if (!state.cheeks[j].active() && f.limits.cheeks[j]>.12f)
+                state.cheeks[j].startMeasured(sample.ms,std::min(.32f,f.limits.cheeks[j]));
+            if (!state.jawGain.active() && f.limits.jaw>.12f && f.limits.eyes>.12f)
+                state.jawGain.startMeasured(sample.ms,std::min(.32f,f.limits.jaw));
+            if (!state.profileGain.active() && profileCap>.12f && !masks.profileEdge(f))
+                state.profileGain.startMeasured(sample.ms,std::min(.32f,profileCap));
+        }
+        if (measured && sample.automaticPortrait && !sample.skipped && !sample.paused &&
+            faces.size()>=2 && state.slim && !state.profileGain.active() && profileCap>0 && !masks.profileEdge(f))
+            state.profileGain.startMeasured(sample.ms,std::min(profileCap,.36f));
+        f.gain.profile=state.profileGain.update(sample,profileCap);
+        f.gain.jaw=state.jawGain.update(sample,std::min({motionCap,f.limits.jaw,jawCap}));
         f.gain.eyes=state.eyeGain.update(sample,std::min({upper.eyes,f.limits.eyes,eyeCap}));
+        const bool automatic=sample.automaticPortrait && !sample.paused && !sample.skipped &&
+            f.oval.size()==ovalIds.size();
+        if (automatic) {
+            for (unsigned j=0;j<2;++j)
+                f.gain.cheeks[j]=state.cheeks[j].update(sample,std::min({motionCap,f.limits.cheeks[j],contourCap}));
+        } else state.cheeks={};
+        if (automatic && (f.gain.jaw>0 || f.gain.profile>0 || f.gain.cheeks[0]>0 || f.gain.cheeks[1]>0)) {
+            const Point mid=(f.leftEye+f.rightEye)*.5f;
+            auto cheek=[&](int i,int j){return (f.oval[i]+f.oval[j])*.5f-mid;};
+            SlimFit fit{f.rightEye-f.leftEye,cheek(27,24),cheek(9,12),f.chinAnchor()-mid};
+            if (state.slim) fit.follow(*state.slim,elapsed);
+            state.slim=f.slim=fit;
+        } else state.slim.reset();
     }
+    followTurn(masks,faces,rgb,sample,measured);
     return masks;
 }
 
@@ -382,6 +645,7 @@ void correctLandmarks(Face& f,const Edits& edits) {
         const float gain=strength(center);
         auto move=[&](Point& p) {p=p+shift*(std::min(gain,strength(p))*weight(p-center,op.radius*span));};
         for (auto& p:f.landmarks) move(p);
+        if(f.observedMouth)for(auto& p:*f.observedMouth)move(p);
         for (auto& p:f.oval) move(p);
         for (auto& poly:f.protect) for (auto& p:poly) move(p);
         for (auto p:{&f.leftEye,&f.rightEye,&f.leftJaw,&f.rightJaw,&f.nose}) move(*p);

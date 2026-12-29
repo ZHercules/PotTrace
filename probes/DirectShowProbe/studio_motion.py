@@ -253,7 +253,7 @@ def measure(s, kind, seconds, visual, *, precise_marker=False):
                 lastStat = now
             tx = s.word(48)
             if tx != last or (visual and now - lastShot > 0.05):
-                stats[s.word(40), s.word(15796)] += 1
+                stats[s.word(40), s.word(s.pose_offset)] += 1
                 if tx == last + 1:
                     ticks.append((now - lastTime) * 1000)
                 last = tx
@@ -382,7 +382,7 @@ def timing(s, seconds):
     winmm = ctypes.windll.winmm
     check(winmm.timeBeginPeriod(1) == 0, "Cannot time local callbacks")
     try:
-        ticket = 16456 + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32
+        ticket = 16664 + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 136
         with mmap.mmap(-1, ticket + 160, tagname=s.face, access=mmap.ACCESS_READ) as mem:
             def committed_view():
                 offered, number, committed = struct.unpack_from("<3i", mem, ticket)
@@ -392,7 +392,7 @@ def timing(s, seconds):
             rows = []
             width, height = s.word(68), s.word(72)
             check(48 <= width <= 384 and 48 <= height <= 384, "Unexpected grid")
-            offset = 16456 + 384 * 384 * 3
+            offset = 16664 + 384 * 384 * 3
             last = s.word(108)
             prev = s.word(48)
             now = time.perf_counter()
@@ -509,10 +509,11 @@ def study(args):
         if kind == "body":
             s.rendered = lambda: original() or (s.word(40) == 2 and s.word(84) == s.word(128) > 0)
         if args.previous:
+            s.legacy_panel = True
             real = s.wait_for_mode
 
             def old_version(_, precise):
-                s.face = s.face.replace("Face7.", "Face5.")
+                s.face = s.face.replace("Face8.", "Face5.")
                 real(s.face, precise)
 
             s.wait_for_mode = old_version
@@ -520,7 +521,7 @@ def study(args):
         s.rendered = original
         s.owns(s.panel_hwnd)
         gui.SetWindowPos(s.panel_hwnd, 0, 1020 if args.switch else 855, 30, 0, 0, 0x11)
-        if kind == "body":
+        if args.previous and kind == "body":
             s.panel_control("BodyGroup").expand()
         params = (
             dict(Slim=80, SmallFace=45)
@@ -599,7 +600,7 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     if args.previous and args.timing:
-        parser.error("Timing requires the current Face7 channel")
+        parser.error("Timing requires the current Face8 channel")
     limit = 82 if args.fps <= 30 else 32
     if (
         args.seconds < 2

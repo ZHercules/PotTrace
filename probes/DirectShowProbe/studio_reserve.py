@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 from studio_motion import ROOT, Recovery, check, compare, getshot, gui, measure, wait
 
-STATUS = 16456 + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32 + 160
+STATUS = 16664 + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 136 + 160
 uptime = ctypes.windll.kernel32.GetTickCount64
 uptime.restype = ctypes.c_ulonglong
 
@@ -59,7 +59,7 @@ class Probe(Recovery):
     def collect(self):
         with mmap.mmap(-1, STATUS + 32, tagname=self.face, access=mmap.ACCESS_READ) as view:
             snapshot = current_reserve(view, STATUS, self.number(32), uptime())
-            if snapshot and struct.unpack_from("<q", view, 15800)[0] == 1:
+            if snapshot and struct.unpack_from("<q", view, 15904)[0] == 1:
                 self.snapshots[snapshot[0]] = snapshot[1:]
         self.offsets.append(self.ipc("get_property", "avsync") * 1000)
         # PDH initialization can take longer than the entire simulated
@@ -114,7 +114,7 @@ class Probe(Recovery):
         previous = None
         until = time.monotonic() + .6
         while time.monotonic() < until:
-            status = (bool(self.channel()[1]), self.number(32) >> 36, self.word(84))
+            status = (bool(self.channel()[1]), self.number(32) >> 41, self.word(84))
             if status != previous:
                 changes.append((round(1000*(time.perf_counter()-unbound), 1), *status))
                 previous = status
@@ -210,8 +210,6 @@ def run(args):
         gui.SetWindowPos(s.panel_hwnd, 0, 855, 30, 0, 0, 0x11)
         s.owns(s.video)
         gui.SetWindowPos(s.video, -1, 20, 30, 960, 600, 0x50)
-        if s.kind == "body":
-            s.panel_control("BodyGroup").expand()
         settings = dict(Slim=80, SmallFace=45) if s.kind == "face" else dict(Waist=85, ThinLeg=65, LegLength=65)
         for k in ("Smooth", "Lift", *settings):
             s.panel_control(k).iface_range_value.SetValue(0)

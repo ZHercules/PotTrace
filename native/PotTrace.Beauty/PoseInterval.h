@@ -11,12 +11,105 @@ inline bool decodedRefreshDue(bool decoded,uint64_t submitted,uint64_t current,u
     return decoded && submitted && current>submitted && current-submitted>=ageMs;
 }
 
+// A verified torso can be composed while the next face scan runs.
+// Only one 60 Hz interval after a negative scan qualifies. The caller
+// still polls for a completed group detection before committing the pose.
+inline bool canOverlapFaceScan(unsigned fps,uint64_t stamp,uint64_t now,bool negative,bool verifiedBody) {
+    return fps>=55 && fps<=65 && negative && verifiedBody && stamp && now>stamp && now-stamp<25;
+}
+
+// Mirror the small-head handoff in applyShape. A fully resolved
+// single face supplies the whole head warp. Neither a distant mesh
+// nor a profile can make that claim independently of its pose.
+inline bool headFromMesh(bool headOnly,const std::vector<Face>& faces) {
+    if (!headOnly || faces.size()!=1 || !(faces[0].gain.jaw>0)) return false;
+    const auto& f=faces[0];
+    const auto dx=f.rightEye.x-f.leftEye.x,dy=f.rightEye.y-f.leftEye.y;
+    return faceWarpScale(std::sqrt(dx*dx+dy*dy))==1.f;
+}
+
+struct FaceWait {unsigned poll,fit;};
+inline FaceWait faceWait(bool pipeline,bool shortLead,bool refilling) {
+    if (shortLead) return {3,8};
+    // PotFrames sets refilling below 250 ms. With more lead, allow
+    // an occasional second crop to complete on the same input.
+    if (pipeline && !refilling) return {16,25};
+    return {6,pipeline?10u:12u};
+}
+
+// A verified frame may finish before its independent detector job.
+// At 60 Hz the next request is only 16-17 ms later on the media clock.
+// Retire that job within the existing face deadline so this frame can
+// verify its own pixels or request a new measurement on a failed match.
+inline unsigned facePollMs(bool decoded,unsigned fps,uint64_t submitted,uint64_t current,
+                           bool geometryOnly,FaceWait wait) {
+    if (!geometryOnly && fps>=55 && fps<=60 && decodedRefreshDue(decoded,submitted,current,15))
+        return wait.poll;
+    return decodedRefreshDue(decoded,submitted,current,geometryOnly?50:25)?4u:0u;
+}
+
+// A decoded job with a requested body effect can spend part of the
+// reserve on a fresh measurement if rigid verification fails. The timer
+// starts before the face and pose polls, so their costs never stack.
+inline unsigned poseRecoveryMs(bool decoded,unsigned fps,bool requested,bool pipeline=false,bool shortLead=false,
+                                int openingView=0) {
+    if(!decoded || !requested || fps<45 || fps>60)return 0;
+    // The first decoded pair can arrive back to back after cold inference.
+    // Share the existing 20/17 ms opening allowance with composition.
+    if(pipeline && fps>=55 && (openingView==2 || openingView==3)) return openingView==2?16u:13u;
+    // Through the eighth decoded frame retain four milliseconds of
+    // the handoff interval for composition. Never add a second wait.
+    if(pipeline && fps>=55 && openingView>=4 && openingView<=8)return 12;
+    if(shortLead)return 9;
+    // Preserve time for the warp, readback and presentation on every
+    // frame. Enlarging this to 20 ms as soon as the queue grows drains it.
+    return pipeline && fps>=55?11u:20u;
+}
+
+// No borrowed pose on the live path. Leave time for composition within
+// the ordinary 14.5 ms slice or the bounded startup allowance.
+inline unsigned livePoseMs(bool automatic,unsigned fps,bool requested,bool opening=false) {
+    return automatic && requested && fps>=55 && fps<=65 ? (opening?14u:11u) : 0u;
+}
+
+class FitDeadline {
+    uint64_t previous{};
+public:
+    // Grant up to one exceptional recovery per eight pictures, and
+    // only while there is enough lead for the following render.
+    bool extend(uint64_t ms,bool shortLead) {
+        if(shortLead || !ms || (previous && ms>=previous && ms-previous<130))return false;
+        previous=ms;
+        return true;
+    }
+    bool extendPose(uint64_t ms,bool pipeline,bool refilling,bool shortLead) {
+        return pipeline && !refilling && extend(ms,shortLead);
+    }
+};
+
 // At 120 fps a blocking poll at 16 ms can consume the entire third
 // frame. Poll without blocking first when this frame can still be
 // independently verified. Do not change the anchor lifetime or use count.
 inline bool poseWaitDue(bool decoded,uint64_t submitted,uint64_t current,unsigned fps,bool canVerify) {
     return decodedRefreshDue(decoded,submitted,current,fps>=100 && canVerify?24:16);
 }
+
+// With a full queue the previous inference can still be in flight
+// after the older verification expired. Let it finish inside the same
+// deadline, but only while its own 60 ms verification window is open.
+inline bool canRefreshPose(bool pipeline,bool verifyFirst,bool buffered,uint64_t submitted,uint64_t current) {
+    return !pipeline || verifyFirst ||
+        (buffered && submitted && current>submitted && current-submitted<=60);
+}
+
+// Wait for four successive full-image and joint verifications before
+// deferring any inference. Return to full cadence on the first failure.
+class PoseCadence {
+    unsigned verified{};
+public:
+    void observe(bool passed) {verified=passed?std::min(verified+1,4u):0;}
+    bool stable() const {return verified==4;}
+};
 
 // A repeated decoded thumbnail may try the same detector anchor once
 // before polling its replacement. It must still pass verifyFast on this
@@ -42,9 +135,9 @@ public:
     }
 };
 
-// A single real model observation supplies the search locations. Only the
-// body geometry path may use the result. It cannot establish identity or
-// provide skin segmentation. Never feed a verified interval back to remember.
+// A real model observation supplies the search locations. Verification
+// supplies silhouette support only. Skin colour still comes from the current
+// RGB frame. Never feed a verified interval back to remember.
 class PoseInterval {
     static constexpr int radius=8;
     static constexpr unsigned normalUses=3,fastUses=7;
@@ -64,9 +157,10 @@ class PoseInterval {
         uint8_t coverage;
     };
     std::vector<Patch> patches;
-    std::vector<Patch> arms;
+    std::vector<Patch> details;
     std::vector<Evidence> evidence;
     int width{},height{},firstRow{};
+    bool shoulders{},limb{};
     EdgeGraphic graphic;
     uint64_t observed{};
     mutable uint64_t last{};
@@ -91,16 +185,35 @@ class PoseInterval {
     }
 public:
     ~PoseInterval() {clear();}
+    bool mayHaveShoulders() const { return shoulders; }
+    bool mayHaveLimb() const { return limb; }
     void clear() {
+        shoulders=limb=false;
         remaining=0;
         graphic={};
         erase(patches);
-        erase(arms);
+        erase(details);
         erase(evidence);
     }
     void remember(unsigned w,unsigned h,const unsigned char* rgb,const Pose& pose,uint64_t ms) {
         clear();
         if (!rgb || !ms || w<48 || h<48 || w>384 || h>384 || pose.mask.size()!=w*h) return;
+        // This signal budgets detector time only. It is not a successful
+        // interval check and supplies no coordinates to the next frame.
+        // A weak pair merits another measurement, never a warp.
+        auto possible=[&](const Joint& j) {
+            return j.confidence>=.35f && j.confidence<=1 &&
+                   j.p.x>=0 && j.p.x<w && j.p.y>=0 && j.p.y<h;
+        };
+        shoulders=possible(pose.joints[11]) && possible(pose.joints[12]);
+        if (!shoulders) for (int i:{11,12,13,14,23,24,25,26}) {
+            const auto& a=pose.joints[i];
+            const auto& b=pose.joints[i+2];
+            if (possible(a) && possible(b) && std::min(a.confidence,b.confidence)>=.75f) {
+                limb=true;
+                break;
+            }
+        }
         width=int(w); height=int(h);
         patches.reserve(std::size(ids));
         auto rememberPatch=[&](int id,const Joint& j,std::vector<Patch>& group) {
@@ -123,12 +236,12 @@ public:
             if (!(j.p.x>=border && j.p.x<width-border && j.p.y>=border && j.p.y<height-border)) return;
             rememberPatch(id,j,patches);
         }
-        // Arms articulate independently. Do not let a hand determine
-        // torso translation or veto an otherwise verified waist.
-        for (int id:{13,14,15,16}) {
+        // Verify ears and extremities independently. A missing finger
+        // cannot determine torso motion or veto a verified waist.
+        for (int id:{7,8,13,14,15,16,17,18,19,20,21,22,29,30,31,32}) {
             const auto& j=pose.joints[id];
             if (j.confidence>=.6f && j.confidence<=1 && j.p.x>=border && j.p.x<width-border &&
-                j.p.y>=border && j.p.y<height-border) rememberPatch(id,j,arms);
+                j.p.y>=border && j.p.y<height-border) rememberPatch(id,j,details);
         }
         // A complete skeleton and unrelated foreground are insufficient.
         // The source detection must connect its torso to this support.
@@ -167,6 +280,15 @@ public:
         if(firstRow<graphic.bottom+5)graphic={};
         last=observed=ms;
         remaining=fastUses;
+    }
+    // At 55-60 Hz only the picture immediately following a real
+    // measurement may defer a new detector job. Verification consumes
+    // the opportunity even on failure. This never extends the anchor.
+    bool canDeferFit(bool buffered,uint64_t ms) const {
+        return buffered && observed==last && canVerifyAt(ms) && ms-observed<=19;
+    }
+    bool canVerifyAt(uint64_t ms) const {
+        return remaining && ms>last && ms-observed<=60;
     }
     std::optional<Pose> verify(unsigned w,unsigned h,const unsigned char* rgb,uint64_t ms) const {
         return check(w,h,rgb,ms,false);
@@ -265,7 +387,7 @@ private:
             return true;
         };
         for (const auto& patch:patches) if (!aligned(patch)) return {};
-        for (const auto& patch:arms) aligned(patch);
+        for (const auto& patch:details) aligned(patch);
         // Newly uncovered strips have no correspondence. Require that
         // the background continues smoothly to the edge.
         auto strip=[&](int start,int step,int span) {
@@ -332,7 +454,25 @@ private:
         }
         if (total>(fast?7:4)*int(evidence.size())) return {};
         remaining=budget-1; last=ms;
+        current.verified=true;
         return current;
+    }
+};
+// Do not spend an entire frame waiting for an offscreen body. The
+// asynchronous detector stays active and can rearm on one observation.
+class PoseRecovery {
+    unsigned absent{};
+public:
+    void observe(const PoseInterval* fit,bool includeLimbs=false) {
+        absent=fit && (fit->mayHaveShoulders() || (includeLimbs && fit->mayHaveLimb()))?0:std::min(2u,absent+1);
+    }
+    bool canWait() const {return absent<2;}
+    // After two negative shoulder checks, probe every other picture,
+    // or every fourth while refilling. A possible pair restores the full
+    // cadence immediately. Negative observations never supply joints.
+    bool request(bool decoded,unsigned fps,uint64_t submitted,uint64_t now,bool refilling=false) const {
+        return canWait() || !decoded || fps<55 || fps>60 || !submitted ||
+               now<=submitted || now-submitted>=(refilling?60u:30u);
     }
 };
 

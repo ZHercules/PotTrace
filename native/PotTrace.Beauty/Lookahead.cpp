@@ -1,5 +1,6 @@
 #include "Lookahead.h"
 #include <algorithm>
+#include <climits>
 #include <cmath>
 
 namespace pottrace::beauty::lookahead {

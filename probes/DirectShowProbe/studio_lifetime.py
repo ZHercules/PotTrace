@@ -54,7 +54,6 @@ class Lifetime(Probe):
         try:
             if bool(prior) != self.filter:
                 option.toggle()
-            self.panel_control("BodyGroup").expand()
             for k in ("Smooth", "Lift"):
                 self.panel_control(k).iface_range_value.SetValue(0)
             for i in range(changes + 1):

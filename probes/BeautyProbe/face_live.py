@@ -18,6 +18,7 @@ import win32gui as gui
 import win32process
 from PIL import ImageGrab, ImageChops, ImageStat
 from pywinauto import Application
+from studio_panel import select_tool
 
 
 # Leave room for a delayed statistics callback before the first sweep.
@@ -257,6 +258,7 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
                 "wrong panel")
         window=Application(backend="uia").connect(handle=panel).window(handle=panel)
         def control(key):
+            select_tool(window, key)
             kind={"SwitchEffect":"Button","Original":"Button","Precise":"CheckBox",
                   "Mesh":"CheckBox","Feedback":"Text","EditMode":"CheckBox","PersonSync":"CheckBox",
                   "UndoEdit":"Button","RedoEdit":"Button","ResetEdit":"Button","ResetBody":"Button",
@@ -264,6 +266,7 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
             return window.child_window(auto_id=key,control_type=kind,found_index=0).wrapper_object()
         time.sleep(.35)
         if hotkey:
+            select_tool(window,"KeyHint")
             hint=window.child_window(auto_id="KeyHint",control_type="Text").wrapper_object().window_text()
             print("Active panel shortcut",hint.splitlines()[0],flush=True)
             require(" + M" in hint,"panel shortcut unavailable")
@@ -272,7 +275,6 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
             control("Precise").toggle()
         keys=("Lift","Smooth") if blocks else ("Lift","Smooth","Slim","Eyes","SmallFace")
         if body:
-            window.child_window(auto_id="BodyGroup").wrapper_object().expand()
             body_keys=("SmallHead","Waist","ThinLeg","LegLength","BodySmooth","BodyWhite")
             keys+=body_keys
         sliders={k:control(k).iface_range_value for k in keys}
@@ -344,12 +346,12 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
         rest=(ctypes.c_longlong*3)()
         require(ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(int(player._handle)),ctypes.byref(created),
             ctypes.byref(rest,0),ctypes.byref(rest,8),ctypes.byref(rest,16)), "clock unavailable")
-        name=f"Local\\PotTrace.Face7.{pid}.{created.value}"
+        name=f"Local\\PotTrace.Face8.{pid}.{created.value}"
         # Do not create a 128-byte mapping before the panel has allocated the channel.
         kernel=ctypes.windll.kernel32
         kernel.OpenFileMappingW.restype=ctypes.c_void_p
         reader=until(lambda:kernel.OpenFileMappingW(4,False,name),1)
-        mem=mmap.mmap(-1,15800 if retouch or body else 128,tagname=name,access=mmap.ACCESS_READ)
+        mem=mmap.mmap(-1,15904 if retouch or body else 128,tagname=name,access=mmap.ACCESS_READ)
         kernel.CloseHandle(ctypes.c_void_p(reader))
 
         def header():
@@ -372,7 +374,7 @@ def run(folder, case, clip, pause_first=False, blocks=False, distant=False, reto
             print(label,elapsed,delta,state(),flush=True)
 
         if body:
-            def pose_status(): return struct.unpack_from("<i",mem,15796)[0]
+            def pose_status(): return struct.unpack_from("<i",mem,15900)[0]
             def body_change(key,enabled,begin):
                 def changed():
                     frame=image()

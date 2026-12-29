@@ -1,0 +1,203 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <BooleanToVisibilityConverter x:Key="ShowWhenChecked"/>
+ <SolidColorBrush x:Key="Accent" Color="#83E1DB"/>
+ <SolidColorBrush x:Key="Subtle" Color="#AAB6C5"/>
+ <SolidColorBrush x:Key="PrerenderReady" Color="#73E6AA"/>
+ <SolidColorBrush x:Key="PrerenderWaiting" Color="#FFDA70"/>
+ <SolidColorBrush x:Key="PrerenderSlow" Color="#FFAA62"/>
+ <SolidColorBrush x:Key="PrerenderUnsupported" Color="#FF8388"/>
+ <Style TargetType="Button">
+  <Setter Property="Foreground" Value="#E6EBF1"/>
+  <Setter Property="Background" Value="#303844"/>
+  <Setter Property="BorderBrush" Value="#444E5B"/>
+  <Setter Property="Height" Value="34"/>
+  <Setter Property="Margin" Value="3,0"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Box" CornerRadius="7" Background="{TemplateBinding Background}"
+             BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+      <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/></Trigger>
+      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Box" Property="Opacity" Value="0.72"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value="0.48"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+ <Style x:Key="ActiveButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+  <Setter Property="Background" Value="#234447"/>
+  <Setter Property="BorderBrush" Value="#509C96"/>
+  <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+ </Style>
+ <Style TargetType="CheckBox">
+  <Setter Property="Foreground" Value="#DFE7F1"/>
+  <Setter Property="MinHeight" Value="26"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="CheckBox">
+     <DockPanel Background="Transparent">
+      <Border x:Name="Track" Background="#485362" CornerRadius="9" Width="30" Height="17" Margin="0,0,8,0">
+       <Ellipse x:Name="Dot" Margin="3,0" Width="11" Height="11" Fill="#D9E0E8" HorizontalAlignment="Left"/>
+      </Border>
+      <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+     </DockPanel>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsChecked" Value="True">
+       <Setter TargetName="Track" Property="Background" Value="{StaticResource Accent}"/>
+       <Setter TargetName="Dot" Property="Fill" Value="#123D3B"/>
+       <Setter TargetName="Dot" Property="HorizontalAlignment" Value="Right"/>
+      </Trigger>
+      <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource Accent}"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".6"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+ <Style x:Key="Page" TargetType="RadioButton">
+  <Setter Property="Foreground" Value="{StaticResource Subtle}"/>
+  <Setter Property="FontSize" Value="15"/>
+  <Setter Property="FontWeight" Value="SemiBold"/>
+  <Setter Property="Height" Value="37"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="RadioButton">
+     <Border x:Name="Tile" Background="Transparent" CornerRadius="7">
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+       <Path Data="{Binding Tag,RelativeSource={RelativeSource TemplatedParent}}" Stroke="{TemplateBinding Foreground}"
+             StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+             Width="20" Height="20" Margin="0,0,7,0"/>
+       <ContentPresenter VerticalAlignment="Center"/>
+      </StackPanel>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="#323E4B"/></Trigger>
+      <Trigger Property="IsChecked" Value="True">
+       <Setter TargetName="Tile" Property="Background" Value="#234447"/>
+       <Setter Property="Foreground" Value="#92F0E5"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".55"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+ <Style x:Key="Category" TargetType="RadioButton">
+  <Setter Property="Foreground" Value="{StaticResource Subtle}"/>
+  <Setter Property="Height" Value="42"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="RadioButton">
+     <Grid Background="Transparent">
+      <TextBlock Text="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                 TextAlignment="Center" TextWrapping="Wrap"/>
+      <Border x:Name="Mark" VerticalAlignment="Bottom" Width="28" Height="3" CornerRadius="1.5"/>
+     </Grid>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="White"/></Trigger>
+      <Trigger Property="IsChecked" Value="True">
+       <Setter Property="FontWeight" Value="SemiBold"/>
+       <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+       <Setter TargetName="Mark" Property="Background" Value="{StaticResource Accent}"/>
+      </Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".52"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+ <Style x:Key="Hint" TargetType="TextBlock">
+  <Setter Property="Foreground" Value="{StaticResource Subtle}"/>
+  <Setter Property="TextWrapping" Value="Wrap"/>
+  <Setter Property="FontSize" Value="12"/>
+  <Setter Property="LineHeight" Value="18"/>
+ </Style>
+ <Style x:Key="ToolScrollBar" TargetType="ScrollBar">
+  <Setter Property="Width" Value="11"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="ScrollBar">
+     <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical" Margin="0,5,0,5">
+      <Track.DecreaseRepeatButton><RepeatButton Command="{x:Static ScrollBar.PageUpCommand}" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
+      <Track.Thumb>
+       <Thumb MinHeight="24">
+        <Thumb.Template>
+         <ControlTemplate TargetType="Thumb">
+          <Border Background="Transparent">
+           <Border x:Name="Grip" CornerRadius="3" Margin="2,0,3,0" Background="#617080"/>
+          </Border>
+          <ControlTemplate.Triggers>
+           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource Subtle}"/></Trigger>
+          </ControlTemplate.Triggers>
+         </ControlTemplate>
+        </Thumb.Template>
+       </Thumb>
+      </Track.Thumb>
+      <Track.IncreaseRepeatButton><RepeatButton Command="{x:Static ScrollBar.PageDownCommand}" Opacity="0" Focusable="False"/></Track.IncreaseRepeatButton>
+     </Track>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+ <Style x:Key="Effect" TargetType="Slider">
+  <Setter Property="IsSnapToTickEnabled" Value="True"/>
+  <Setter Property="TickFrequency" Value="1"/>
+  <Setter Property="IsMoveToPointEnabled" Value="True"/>
+  <Setter Property="Minimum" Value="-100"/>
+  <Setter Property="Maximum" Value="100"/>
+  <Setter Property="IsSelectionRangeEnabled" Value="True"/>
+  <Setter Property="Margin" Value="10,5,10,4"/>
+  <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="Slider">
+     <StackPanel Background="Transparent">
+      <DockPanel>
+       <TextBlock x:Name="Reading" DockPanel.Dock="Right" FontWeight="SemiBold" Margin="4,0,0,0"
+                  Text="{Binding Value,RelativeSource={RelativeSource TemplatedParent},StringFormat={}{0:+0;-0;0}}"/>
+       <TextBlock Text="{Binding Path=(AutomationProperties.Name),RelativeSource={RelativeSource TemplatedParent}}"
+                  Foreground="#E4EAF0" TextWrapping="Wrap"/>
+      </DockPanel>
+      <Grid Height="28">
+       <Border Background="#4A5766" CornerRadius="2" Height="4" Margin="7,0"/>
+       <Canvas Height="4">
+        <Border x:Name="PART_SelectionRange" Height="4" CornerRadius="2" Background="{TemplateBinding Foreground}"/>
+       </Canvas>
+       <Border x:Name="Zero" Background="#B7C6D1" Width="2" Height="10" CornerRadius="1"/>
+       <Track x:Name="PART_Track">
+        <Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
+        <Track.Thumb>
+         <Thumb Width="16" Height="16" Foreground="{TemplateBinding Foreground}">
+          <Thumb.Template>
+           <ControlTemplate TargetType="Thumb">
+            <Ellipse Fill="{TemplateBinding Foreground}" Stroke="#202730" StrokeThickness="1.5"/>
+           </ControlTemplate>
+          </Thumb.Template>
+         </Thumb>
+        </Track.Thumb>
+        <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Opacity="0" Focusable="False"/></Track.IncreaseRepeatButton>
+       </Track>
+      </Grid>
+     </StackPanel>
+     <ControlTemplate.Triggers>
+      <Trigger Property="SelectionEnd" Value="0"><Setter Property="Foreground" Value="#FFBB91"/></Trigger>
+      <Trigger Property="Value" Value="0"><Setter Property="Foreground" Value="#A6B5C6"/></Trigger>
+      <Trigger Property="Minimum" Value="15">
+       <Setter TargetName="Zero" Property="Visibility" Value="Collapsed"/>
+       <Setter TargetName="Reading" Property="Text" Value="{Binding Value,RelativeSource={RelativeSource TemplatedParent},StringFormat={}{0:0}%}"/>
+      </Trigger>
+      <Trigger Property="Minimum" Value="0">
+       <Setter TargetName="Zero" Property="Visibility" Value="Collapsed"/>
+       <Setter TargetName="Reading" Property="Text" Value="{Binding Value,RelativeSource={RelativeSource TemplatedParent},StringFormat={}{0:0}}"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
+</ResourceDictionary>

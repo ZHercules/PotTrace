@@ -87,7 +87,9 @@ Face extract(const mp::Landmarks& mesh,unsigned w,unsigned h,Point origin,bool s
 struct Models {
     std::vector<char> mesh, segment;
     mp::Api api;
-    mp::Handle face{}, skin{};
+    mp::Handle face{}, skin{}, peer{};
+    FrameKey lastWide{};
+    unsigned wideRun{};
     explicit Models(const fs::path& dir,SkinMode mode):
         mesh(verifiedAsset(dir/"face_landmarker.task","64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff")),
         segment(mode==SkinMode::Semantic ? verifiedAsset(dir/"selfie_multiclass_256x256.tflite",
@@ -100,12 +102,17 @@ struct Models {
         s.base.threads=static_cast<int>(std::clamp(std::thread::hardware_concurrency()/3,1u,6u));
         s.base.buffer=segment.data(); s.base.size=static_cast<unsigned>(segment.size());
         if (api.createFace(&l,&face,nullptr)) throw std::runtime_error("Face model unavailable");
+        // Two disjoint close-ups can share the same model bytes, never
+        // the same inference handle. The ordinary detector remains usable
+        // when a second instance is unavailable.
+        if (mode==SkinMode::FaceOnly && api.createFace(&l,&peer,nullptr)) peer=nullptr;
         if (mode==SkinMode::Semantic && api.createSegment(&s,&skin,nullptr)) {
             api.closeFace(face,nullptr);
             throw std::runtime_error("Segmentation model unavailable");
         }
     }
     ~Models() {
+        if (peer) api.closeFace(peer,nullptr);
         if (skin) api.closeSegment(skin,nullptr);
         api.closeFace(face,nullptr);
     }
@@ -127,10 +134,10 @@ struct Models {
             throw std::runtime_error("Invalid thumbnail");
         return {image,api.freeImage};
     }
-    std::vector<Face> detect(const AnalysisInput& job,Point origin={},int turn=0) {
+    std::vector<Face> detect(const AnalysisInput& job,Point origin={},int turn=0,mp::Handle detector=nullptr) {
         auto image=imageFrom(job);
         mp::FaceResult landmarks{};
-        if (api.detect(face,image.get(),nullptr,&landmarks,nullptr)) throw std::runtime_error("Detection failed");
+        if (api.detect(detector?detector:face,image.get(),nullptr,&landmarks,nullptr)) throw std::runtime_error("Detection failed");
         std::unique_ptr<mp::FaceResult,decltype(api.freeFaces)> cleanFace(&landmarks,api.freeFaces);
         std::vector<Face> faces;
         for (unsigned i=0;i<landmarks.count;++i)
@@ -156,11 +163,38 @@ struct Models {
         if (vertical<std::max(18.f,std::abs(f.rightEye.x-f.leftEye.x))) return {};
         return faces;
     }
-    std::vector<Face> cropFaces(const AnalysisInput& job,unsigned side,unsigned x,unsigned y) {
+    std::vector<Face> cropFaces(const AnalysisInput& job,unsigned side,unsigned x,unsigned y,mp::Handle detector=nullptr) {
         AnalysisInput crop{job.key,side,side,std::vector<unsigned char>(3*side*side),job.showMesh || job.paused};
         for (unsigned row=0;row<side;++row)
             std::copy_n(job.rgb.data()+3*((y+row)*job.width+x),3*side,crop.rgb.data()+3*row*side);
-        return detect(crop,{float(x),float(y)});
+        auto result=detect(crop,{float(x),float(y)},0,detector);
+        SecureZeroMemory(crop.rgb.data(),crop.rgb.size());
+        return result;
+    }
+    // On a wide shot the full-frame detector can return just one of
+    // two faces, alternating sides. Search both on this exact thumbnail.
+    // The hint chooses windows only. Never carry a mask or person across
+    // frames. Recheck the whole frame periodically and on any failed fit.
+    std::vector<Face> detectWide(const AnalysisInput& job) {
+        const auto w=job.width,h=job.height;
+        const unsigned side=std::min(h,w*3/8),top=(h-side)/2;
+        const unsigned x=w*5/16-side/2;
+        auto right=std::async(std::launch::async,[&]{
+            return cropFaces(job,side,w-side-x,top,peer);
+        });
+        auto faces=cropFaces(job,side,x,top);
+        auto other=right.get();
+        for(auto& f:other)faces.push_back(std::move(f));
+        std::erase_if(faces,[=](const Face& f){return !f.usable(w,h);});
+        return faces;
+    }
+    static bool sameDetection(const Face& found,const Face& candidate) {
+        auto distance=[](Point a,Point b){return std::hypot(a.x-b.x,a.y-b.y);};
+        float span=std::max(distance(found.leftEye,found.rightEye),
+                            distance(candidate.leftEye,candidate.rightEye));
+        return distance(found.nose,candidate.nose)<.65f*span &&
+               distance(found.leftEye,candidate.leftEye)<.8f*span &&
+               distance(found.rightEye,candidate.rightEye)<.8f*span;
     }
     std::vector<Face> detectLocal(const AnalysisInput& job,const RegionBuilder& builder) {
         const auto w=job.width,h=job.height;
@@ -169,7 +203,40 @@ struct Models {
             auto aligned=detectSideways(job,tried);
             if (!aligned.empty()) return aligned;
         }
+        const bool wide=peer && job.widePortrait && job.locateOnly && w>=320 && w*5>=h*8;
+        const bool continuing=wide && wideRun && wideRun<30 && lastWide.target==job.key.target &&
+            job.key.frame>lastWide.frame && job.key.frame-lastWide.frame<=3;
+        lastWide=job.key;
+        auto distant=[=](const Face& f){
+            return std::hypot(f.rightEye.x-f.leftEye.x,f.rightEye.y-f.leftEye.y)<.072f*w;
+        };
+        if(continuing) {
+            auto pair=detectWide(job);
+            if(!pair.empty() && std::all_of(pair.begin(),pair.end(),distant)) {
+                ++wideRun;
+                return pair;
+            }
+        }
+        wideRun=0;
         auto faces=detect(job);
+        // Cropped, unusable detections must not block the local search.
+        std::erase_if(faces,[=](const Face& f){return !f.usable(w,h);});
+        if(wide && !continuing && faces.size()<=2 &&
+           std::all_of(faces.begin(),faces.end(),distant) &&
+           (faces.size()!=1 || std::abs((faces[0].leftEye.x+faces[0].rightEye.x)*.5f-.5f*w)>.1f*w)) {
+            auto pair=detectWide(job);
+            // A crop finding a different face at the same count must
+            // not replace a verified full-frame detection.
+            auto retained=[&](const Face& found) {
+                return std::any_of(pair.begin(),pair.end(),
+                    [&](const Face& f){return sameDetection(found,f);});
+            };
+            if(!pair.empty() && pair.size()>=faces.size() && std::all_of(pair.begin(),pair.end(),distant) &&
+                std::all_of(faces.begin(),faces.end(),retained)) {
+                ++wideRun;
+                return pair;
+            }
+        }
         if (faces.size()==1) {
             auto& f=faces.front();
             float x=std::abs(f.rightEye.x-f.leftEye.x),y=f.rightEye.y-f.leftEye.y;
@@ -224,14 +291,30 @@ struct Models {
         } else {
             for (auto x:{0u,dx}) for (auto y:{0u,dy}) windows.emplace_back(x,y);
         }
+        // A first hit on one side says nothing about the other.
+        // In a distant full-body shot both initial crops can miss.
+        // Search the remaining windows in pairs, preserving merge order.
+        auto merge=[&](std::vector<Face> local) {
+            for (auto& candidate:local) {
+                if (!candidate.usable(w,h)) continue;
+                auto duplicate=[&](const Face& found) {return sameDetection(found,candidate);};
+                if (std::none_of(faces.begin(),faces.end(),duplicate)) faces.push_back(std::move(candidate));
+                if (faces.size()==maxFaces) return;
+            }
+        };
         for (auto it=windows.begin();it!=windows.end();++it) {
             if (std::find(windows.begin(),it,*it)!=it) continue;
             const auto [x,y]=*it;
-            // Only current-frame pixels are used. Stop on the first hit so
-            // overlapping windows never duplicate a face or a deformation.
-            faces=cropFaces(job,side,x,y);
-            if (std::any_of(faces.begin(),faces.end(),[=](const Face& f){return f.usable(w,h);})) break;
-            faces.clear();
+            if (wide && it+1!=windows.end() && std::find(windows.begin(),it+1,it[1])==it+1) {
+                const auto other=*++it;
+                auto pending=std::async(std::launch::async,[&]{
+                    return cropFaces(job,side,other.first,other.second,peer);
+                });
+                merge(cropFaces(job,side,x,y));
+                auto more=pending.get();
+                if (faces.size()<maxFaces) merge(std::move(more));
+            } else merge(cropFaces(job,side,x,y));
+            if (faces.size()==maxFaces) break;
         }
         return faces;
     }
@@ -248,7 +331,7 @@ struct Models {
             // Fit the same silhouette with or without the overlay. Manual
             // corrections are applied last so automatic fitting cannot undo them.
             std::optional<Segmentation> regions;
-            if (job.motion) regions=tracker.analyze(job.key,job.width,job.height,job.rgb,faces,*job.motion);
+            if (job.motion) regions=tracker.analyze(job.key,job.width,job.height,job.rgb,faces,*job.motion,true);
             else tracker.match(job.key,job.width,job.height,job.rgb,faces);
             auto observations=job.observe || job.paused ? faces : std::vector<Face>{};
             if (job.edits.count && job.edits.valid() &&
@@ -354,7 +437,7 @@ std::optional<FaceRegions> ModelWorker::take(FrameKey current) {
     if (current!=i.latest) return {};
     return std::exchange(i.result,std::nullopt);
 }
-std::optional<FaceRegions> ModelWorker::waitForResult(FrameKey key,std::chrono::milliseconds budget) {
+std::optional<FaceRegions> ModelWorker::waitForResult(FrameKey key,std::chrono::steady_clock::duration budget) {
     auto& i=*impl_;
     std::unique_lock guard(i.lock);
     i.completed.wait_for(guard,budget,[&] {

@@ -34,6 +34,28 @@ inline bool wantsBuffers() noexcept try {
     return enabled;
 } catch (...) { return false; }
 
+// Some renderers eagerly fill the entire negotiated pool even when
+// Studio is off. Keep only the extra empty buffers idle until the worker
+// asks for depth. Never inspect them or block waiting for a free buffer.
+class ReserveSlots {
+    using Sample=Microsoft::WRL::ComPtr<IMediaSample>;
+    std::array<Sample,pottrace::beauty::potqueue::graphDepth> idle{};
+    unsigned count{};
+public:
+    unsigned held() const {return count;}
+    void clear(){while(count)idle[--count].Reset();}
+    void adjust(IMemAllocator* pool,unsigned total,unsigned original,unsigned depth) {
+        namespace reserve=pottrace::beauty::potqueue;
+        const unsigned available=std::max({18u,original,std::min(depth,reserve::graphDepth)+reserve::graphSlots});
+        const unsigned goal=pool && total>available?std::min(total-available,unsigned(idle.size())):0;
+        while(count>goal)idle[--count].Reset();
+        while(count<goal){
+            Sample sample;
+            if(pool->GetBuffer(&sample,nullptr,nullptr,AM_GBF_NOWAIT)!=S_OK || !sample)break;
+            idle[count++]=std::move(sample);
+        }
+    }
+};
 inline bool same(const ALLOCATOR_PROPERTIES& a, const ALLOCATOR_PROPERTIES& b) {
     return a.cBuffers == b.cBuffers && a.cbBuffer == b.cbBuffer &&
            a.cbAlign == b.cbAlign && a.cbPrefix == b.cbPrefix;
@@ -56,6 +78,7 @@ inline bool increase(IMemAllocator* pool, const AM_MEDIA_TYPE& type, ALLOCATOR_P
     // Negotiate before Commit. Allow another 100 ms of headroom when
     // possible so a spike can grow the live target without a reconnect.
     const auto bytes = (uint64_t(before.cbBuffer) + before.cbPrefix + 65535) & ~65535ull;
+    if (bytes > 2*format.bytes()) return false;
     const auto limit = std::min(reserve::graphLimit(fps), available) / bytes;
     const auto wanted = LONG(std::min<uint64_t>(limit, reserve::poolSlots(budget, fps)));
     if (!budget.goal || wanted <= before.cBuffers) return false;
@@ -66,7 +89,9 @@ inline bool increase(IMemAllocator* pool, const AM_MEDIA_TYPE& type, ALLOCATOR_P
     restore(pool, before);
     // Some decoders reject a larger pool but accept the previous tier.
     // Re-fetch the allocator properties only after a complete restoration.
-    if (fps>60 && available>240*reserve::MiB && wanted>15 &&
+    if (budget.people && SUCCEEDED(pool->GetProperties(&actual)) && same(actual,before))
+        return increase(pool,type,before,std::min(available,budget.bytes-1));
+    if (fps>=45 && available>240*reserve::MiB && wanted>15 &&
         SUCCEEDED(pool->GetProperties(&actual)) && same(actual,before))
         return increase(pool, type, before, 240*reserve::MiB);
     return false;
@@ -75,6 +100,6 @@ inline bool increase(IMemAllocator* pool, const AM_MEDIA_TYPE& type, ALLOCATOR_P
     MEMORYSTATUSEX memory{};
     memory.dwLength = sizeof(memory);
     return GlobalMemoryStatusEx(&memory) &&
-        increase(pool,type,before,std::min(memory.ullAvailPhys,memory.ullAvailPageFile)/8);
+        increase(pool,type,before,pottrace::beauty::potqueue::availableForReserve(memory.ullAvailPhys,memory.ullAvailPageFile));
 }
 }

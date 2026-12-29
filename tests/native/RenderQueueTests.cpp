@@ -92,14 +92,14 @@ void alignedWarp() {
     expect(middle[i]==raw[i]-2,"symmetric local impulse rejection");
     // Subpixel detector noise can alternate forever if a fractional
     // correction is rounded separately in each direction.
-    for(int delta:{1,2,3}) {
+    for(bool decoded60:{false,true})for(int delta=1;delta<=(decoded60?6:3);++delta) {
         s.clear();
         step(a,seed,1);
         auto high=field(2,10+delta),low=field(4,10);
-        step(b,high,2,ahead);
+        s.apply(b,ahead,high,w,h,2,32,false,{},0,nullptr,decoded60);
         Guide tail[]{image(6),image(8)};
-        step(ahead[0],low,3,tail);
-        expect(high[i]==low[i+2],"alternating one-to-three unit warp on a pan");
+        s.apply(ahead[0],tail,low,w,h,3,48,false,{},0,nullptr,decoded60);
+        expect(high[i]==low[i+2],"alternating displacement on a verified pan");
         auto steady=field(6,10);
         step(ahead[1],steady,4);
         expect(steady[i+4]==seed[i-2],"stable geometry must settle without a trailing bias");
@@ -107,6 +107,14 @@ void alignedWarp() {
     s.clear();
     step(a,seed,1);
     middle=raw;
+    // The number of queued future guides may change every frame at
+    // 59.94/60 Hz. It must not change the rounded midpoint on a clean pan.
+    auto high=field(2,15),low=field(4,10);
+    s.apply(b,{},high,w,h,2,33,false,{},0,nullptr,true);
+    s.apply(ahead[0],{ahead+1,1},low,w,h,3,49,false,{},0,nullptr,true);
+    expect(high[i]==low[i+2],"60 Hz guide starvation changed the contour");
+    s.clear();
+    step(a,seed,1);
     Guide repeated[]{b,ahead[0]};
     expect(!s.apply(b,repeated,middle,w,h,2,32,true) && middle==raw && s.history==raw,
            "a repeated input at reversal must be able to start with its independent field");
@@ -146,6 +154,11 @@ void alignedWarp() {
     expect(still==raw,"verified equivalent input must not be smoothed twice");
     ahead[1]=image(0,true);
     expect(test(ahead,2)==raw[i],"future cut must veto the trajectory");
+    s.clear();
+    step(a,seed,1);
+    auto beforeCut=raw;
+    s.apply(b,ahead,beforeCut,w,h,2,33,false,{},0,nullptr,true);
+    expect(beforeCut==raw,"60 Hz midpoint must not carry through a cut");
     ahead[1]=image(2);
     expect(test(ahead,2)>moved[i],"reversal must ease off");
     auto cut=raw;
@@ -671,7 +684,7 @@ int main() try {
         expect(!cooldown.active(b,150),"different command must not inherit outage");
         RetiredDraw retired;
         retired.stop(a);
-        expect(retired.blocks(a) && !retired.blocks({a.segment,a.grant,a.command+(1ull<<36)}) &&
+        expect(retired.blocks(a) && !retired.blocks({a.segment,a.grant,a.command+(1ull<<41)}) &&
                !retired.blocks({a.segment,a.grant+1,a.command}),"retire only the stopped command and its predecessors");
         auto small=filterCapacity(1920,1080,120,140*MiB);
         expect(small.targetFrames && small.targetFrames<30 && small.bytes<=140*MiB,"reduce reserve under pressure");

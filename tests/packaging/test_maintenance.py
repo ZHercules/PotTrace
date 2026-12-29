@@ -10,6 +10,8 @@ from pathlib import Path
 from zipfile import ZipFile
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / 'scripts'))
+from launchers import write_launchers
 
 
 def digest(buf):
@@ -115,6 +117,20 @@ class MaintenancePackages(unittest.TestCase):
             stream.write(b'changed')
         self.assertNotEqual(self.build().returncode, 0)
         self.assertFalse(self.out.exists() and list(self.out.glob('*-index.json')))
+
+    def test_setup_launchers_keep_player_specific_uninstall_and_cli_behavior(self):
+        for mpv in (False, True):
+            folder = self.root / ('mpv' if mpv else 'potplayer')
+            folder.mkdir()
+            write_launchers(folder, mpv=mpv)
+            self.assertEqual((folder / 'Install.cmd').exists(), not mpv)
+            for name in ('Uninstall.cmd', '快速卸载.cmd'):
+                commands = [line for line in (folder / name).read_text('ascii').splitlines()
+                            if line.startswith('powershell.exe')]
+                action = 'QuickRemove' if mpv else 'Uninstall'
+                path = '-MpvDirectory' if mpv else '-ConfirmRemoval -PotPlayerPath'
+                self.assertTrue(commands[0].endswith(f'-Action {action} {path} "%~1"'))
+                self.assertTrue(commands[1].endswith(f'-Action {action}'))
 
     def test_maintenance_launchers_isolate_powershell_and_propagate_failure(self):
         result = self.build()

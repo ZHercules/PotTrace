@@ -314,7 +314,7 @@ struct Stream {
         const auto wait=std::chrono::milliseconds(std::clamp(int(lead*500/fps),10,32));
         auto c=link.c;
         if (active(c)!=j.version) return Late;
-        if (c->state==Busy || !c->freeze(j.version.command) || c->job.flags ||
+        if (c->state==Busy || !link.freeze(j.version.command) || c->job.flags ||
             c->job.compare || c->job.edits.count || !c->jobShape.valid()) return metrics.late(Metrics::BusyJob);
         auto settings=decode(j.version.command);
         if (!settings) return Late;
@@ -325,12 +325,12 @@ struct Stream {
         }
         auto& ticket=c->ticket;
         ticket.fps=LONG(std::ceil(fps));
-        // Only shrink the geometry detector's thumbnail. Full resolution
-        // originals, output and detailed skin/head analysis are unchanged.
-        const bool simpleBody=c->jobShape.body() && canTrackBetweenDetections(false,c->job.edits,c->jobShape);
-        const bool compact=(fps>=100 && simpleBody) ||
-            (fps>=80 && !c->jobShape.body() && !c->jobShape.smallHead);
-        const unsigned extent=compact?256:edge;
+        // Use the same analysis grid across live and decoded frames.
+        // The original and the rendered output retain their full size.
+        const bool simpleBody=!link.makeup.enabled(c->job.revision) && c->jobShape.body() && canTrackBetweenDetections(false,c->job.edits,c->jobShape);
+        const unsigned extent=fps>=100 && simpleBody ? 256 :
+            faceExtent(ticket.fps,false,c->job.edits,c->jobShape,
+                       gpu->rect.right-gpu->rect.left,gpu->rect.bottom-gpu->rect.top);
         if (!(identical && gpu->prepareIdentical(*c,extent))) {
             if (!gpu->effect.prepare(gpu->device.Get(),gpu->back.Get(),gpu->rect,extent) ||
                 !gpu->prepare(scratch,*c,wait))return metrics.late(Metrics::Prepare);
@@ -392,7 +392,10 @@ struct Stream {
         poses[j.frame.number%stableCount]=c->poseStatus;
         maps[j.frame.number%stableCount].assign(c->regions,c->regions+length);
         const auto drawStart=Metrics::Clock::now();
-        if(!gpu->finish(*c,*settings,finished,wait))return metrics.late(Metrics::Finish);
+        MakeupFrame paint;
+        link.makeup.receive(index,c->job.revision,paint);
+        if(!gpu->finish(*c,*settings,finished,wait,paint.empty()?nullptr:&paint))return metrics.late(Metrics::Finish);
+        if(gpu->effect.makeupSkipped)link.makeup.skipped(c->job.revision);
         if(!renders[j.render].encode(Planes::packed(scratch.data(),w,h),finished,w,h))
             return metrics.late(Metrics::Patch);
 #ifdef POTTRACE_CONTINUITY_PROBE
@@ -496,7 +499,7 @@ struct Stream {
             metrics.pauseTestWorker();
             Link link(id);
             std::optional<RenderLease> lease;
-            if (link.c) lease.emplace(*link.c);
+            if (link.c) lease.emplace(*link.c,link.idle.h);
             // If the live renderer gets the thumbnail writer at every
             // Present, request a bounded handoff. Never block either thread.
             if(lease && !lease->held && active(link.c)==job->version) {
@@ -507,7 +510,7 @@ struct Stream {
                 while(!lease->held && Metrics::Clock::now()<until && !stop.stop_requested()) {
                     Sleep(1);
                     if(active(link.c)!=job->version)break;
-                    lease.emplace(*link.c);
+                    lease.emplace(*link.c,link.idle.h);
                 }
             }
             Status status=lease && lease->held?process(*job,epoch,link,lead,identical):metrics.late(Metrics::Contended);
