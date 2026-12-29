@@ -191,7 +191,7 @@ public class LibraryTests
         Assert.Equal(key,Assert.Single(await library.GetSourcesAsync(new(Search:"Joined"),default)).MovieKey);
         await library.MergeAsync(ids,b.SourceId,"Again",new Dictionary<Guid,string>(),default);
         Assert.All(await library.GetSourcesAsync(new(Search:"Again"),default),s=>Assert.Null(s.Fingerprint));
-        Assert.Equal(1,await new HistoryMaintenance(f.Db,f.Writer).DeleteAsync(new(Search:"film",SourceId:b.SourceId),default));
+        Assert.Equal(1,await f.DeleteCompleted(new(Search:"film",SourceId:b.SourceId)));
         Assert.Equal(a.SourceId,Assert.Single(await f.Repo.GetAllSessionsAsync(new(Search:"Again"),default)).SourceId);
     }
 

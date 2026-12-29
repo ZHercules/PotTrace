@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using PotTrace.BeautyPreview;
+using static PotTrace.BeautyPreview.Look;
 
 public class PreviewTests
 {
@@ -394,7 +395,30 @@ public class PreviewTests
         Assert.False(history.CanRedo);
     }
 
-    private static readonly Look Natural = new(20, 8, 0);
+    [Fact]
+    public void PresetsAndOriginalComparisonApplyImmediatelyAndRestoreTheLastLook()
+    {
+        var queue = new PreviewQueue();
+        Assert.False(queue.Take(0, out _));
+        queue.Set(Natural);
+        Assert.True(queue.Take(1, out var natural));
+        Assert.Equal(new Look(20, 8, 0), natural);
+        queue.Set(Look.Clear);
+        Assert.True(queue.Take(2, out var clear, force: true));
+        Assert.Equal(new Look(12, 18, 3), clear);
+        var soft = Look.Soft with { Precise = true, Slim = 22, Eyes = 15 };
+        queue.Set(soft);
+        Assert.True(queue.Take(3, out var active, force: true));
+        Assert.Equal(new Look(35, 10, 5, true, 22, 15), active);
+        var command = queue.Command!;
+        queue.Set(new Look(0, 0, 0, true));
+        Assert.True(command.Cancelled);
+        Assert.True(queue.Take(4, out var original, force: true));
+        Assert.True(original!.Value.Original);
+        queue.Set(soft);
+        Assert.True(queue.Take(5, out var restored, force: true));
+        Assert.Equal(active, restored);
+    }
 
     [Fact]
     public void FacePreviewUsesSeparateControlsAndNeverWritesAMaskToTheShader()

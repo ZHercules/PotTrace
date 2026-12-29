@@ -13,6 +13,9 @@ internal readonly record struct Look(int Smooth, int Lift, int Tone, bool Precis
     bool Mesh = false, Retouch? Edit = null, ShapeLook Shape = default, bool BodyMesh = false)
 {
     private static readonly string Kernel = Load();
+    public static readonly Look Natural = new(20, 8, 0);
+    public static readonly Look Clear = new(12, 18, 3);
+    public static readonly Look Soft = new(35, 10, 5);
 
     private bool PrerenderRequested { get; init; }
     public bool Original => Edit?.Compare == true || (Smooth == 0 && Lift == 0 && Tone == 0 &&

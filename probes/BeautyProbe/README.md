@@ -316,7 +316,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-beauty.ps
 - [BeautyFrame](../../native/PotTrace.Beauty/BeautyFrame.h) 使用专用 D3D11 设备和单渲染线程。调用方提供已确认呈现帧的单平面、无多重采样 RGBA8 全范围 SDR Rec.709 纹理。HDR、未知色彩、跨设备、格式不符及过期请求会被拒绝。未实现解码器表面导入。
 - 播放器实例标识应区分进程重启。每次换片、寻址、重建设备或重新启用要分配新代次。帧序号在每个代次内递增，暂停时保持不变。调用方必须从实际呈现端获得该序号。只有解码序号或时间戳时不可接入。
 - 同一个目标仅保留一帧原画和一张计算输出纹理。每轮从原画重新计算，归零直接返回原画。返回的只读纹理只在下一次操作前有效。停用、断开或切换目标时先撤销效果，再释放原画和输出。离线测试会主动复用上游纹理，逐字节验证归零和百轮重复调整。
-- [BeautyControls](../../native/PotTrace.Beauty/BeautyControls.h) 提供自然、清透、柔和预设，合并连续参数，松手立即提交。按住对比时回原画，松开或失焦需调用 `compare(false)`。默认换片关闭，沿用只对当前实例有效。尚未接入 WPF 面板或跨进程通道。
+- [WPF 面板](Preview/PreviewWindow.xaml.cs)提供自然、清透、柔和预设，按住对比时回原画，松开或失焦时恢复。[PreviewQueue](Preview/Preview.cs) 合并连续调节，松手立即提交。
 - [Beauty.hlsl](../../native/PotTrace.Beauty/Beauty.hlsl) 对肤色近似区做保边平滑、中间调提亮和冷暖调节。只在合成图案上做了数值检查，真实人像、肤色覆盖和相近背景误判仍需评估。
 
 硬件计时使用 [D3D11 时间戳查询](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_query)，在 1920×1080 合成肤色纹理上预热 20 帧，再取 120 次显存复制和自然预设计算。剔除无效时间戳，少于 100 个有效值时失败。只测 GPU 工作区间，不含硬解、跨设备同步、UI、显示或播放器掉帧。

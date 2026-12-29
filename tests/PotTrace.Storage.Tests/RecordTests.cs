@@ -136,7 +136,7 @@ public sealed class RecordTests
         await movies.DetachAsync(a.SourceId,default);
         Assert.Equal([a.MovieKey],lib.Favorites());
         Assert.Equal(a.SessionId,Assert.Single(lib.Read(new(Favorites:true)).Rows).Session.SessionId);
-        await new HistoryMaintenance(f.Db,f.Writer).DeleteAsync(new(MovieKey:a.MovieKey),default);
+        Assert.Equal(1,await f.DeleteCompleted(new(MovieKey:a.MovieKey)));
         Seed(f.Db,Watch(90));
         Assert.Empty(lib.Read(new(Favorites:true)).Rows);
     }
@@ -358,7 +358,7 @@ public sealed class RecordTests
         try
         {
             await backup.CreateAsync(path,default);
-            await new HistoryMaintenance(f.Db,f.Writer).DeleteAsync(new(),default);
+            Assert.Equal(1,await f.DeleteCompleted(new()));
             await backup.RestoreAsync(path,default);
             CheckRestored(f.Db);
             using(var c=new SqliteConnection($"Data Source={path};Pooling=False;Foreign Keys=False"))

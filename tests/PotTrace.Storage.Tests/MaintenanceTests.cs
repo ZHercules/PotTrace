@@ -25,20 +25,24 @@ public class MaintenanceTests
         var id=Assert.Single(await f.Repo.GetSessionsAsync(new(),default)).SessionId;
         using var c=new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={f.Db.Path}");c.Open();
         using var cmd=c.CreateCommand();cmd.CommandText="CREATE TRIGGER fail_checkpoint BEFORE UPDATE ON Metadata BEGIN SELECT RAISE(FAIL,'injected write failure'); END;";cmd.ExecuteNonQuery();
-        await Assert.ThrowsAsync<Microsoft.Data.Sqlite.SqliteException>(()=>new HistoryMaintenance(f.Db,f.Writer).DeleteAsync(new(),default));
+        var maintenance=new HistoryMaintenance(f.Db,f.Writer);
+        var review=maintenance.Review([id],playing:true);
+        await Assert.ThrowsAsync<Microsoft.Data.Sqlite.SqliteException>(()=>maintenance.DeleteReviewedAsync(review,default));
         cmd.CommandText="DROP TRIGGER fail_checkpoint";cmd.ExecuteNonQuery();
         await f.Send(13000);
         var row=Assert.Single(await f.Repo.GetSessionsAsync(new(),default));
         Assert.Equal(id,row.SessionId);Assert.Equal(13000,row.PlayedMs);
         Assert.Equal(id,Assert.Single(f.Writer.Activity).SessionId);
-        await new HistoryMaintenance(f.Db,f.Writer).DeleteAsync(new(),default);
+        await maintenance.DeleteReviewedAsync(maintenance.Review([id],playing:true),default);
         Assert.Empty(f.Writer.Activity);
     }
     [Fact] public async Task DeleteIncludesCrossMidnightDaysAndCannotBeResurrected()
     {
         using var f=await Fixture.Create();await f.Send(0,PlaybackEventKind.MediaOpened);await f.Send(20000);
         var maintenance=new HistoryMaintenance(f.Db,f.Writer);
-        Assert.Equal(1,await maintenance.DeleteAsync(new(OpenedTo:new(2026,11,16)),default));
+        var session=Assert.Single(await f.Repo.GetSessionsAsync(new(OpenedTo:new(2026,11,16)),default));
+        var review=maintenance.Review([session.SessionId],playing:true);
+        Assert.Equal(1,await maintenance.DeleteReviewedAsync(review,default));
         await f.Send(21000);Assert.Empty(await f.Repo.GetMoviesAsync(new(),default));
         Assert.Empty(await f.Repo.GetDailyUsageAsync(new(new(2026,11,16),new(2026,11,17)),default));
         Assert.Empty(await f.Repo.GetAllSegmentsAsync(new(),default));
@@ -50,7 +54,7 @@ public class MaintenanceTests
         try
         {
             var service=new BackupService(f.Db,f.Writer);await service.CreateAsync(backup,default);
-            await new HistoryMaintenance(f.Db,f.Writer).DeleteAsync(new(),default);Assert.Empty(await f.Repo.GetMoviesAsync(new(),default));
+            Assert.Equal(1,await f.DeleteCompleted(new()));Assert.Empty(await f.Repo.GetMoviesAsync(new(),default));
             await service.RestoreAsync(backup,default);Assert.Equal(12000,Assert.Single(await f.Repo.GetMoviesAsync(new(),default)).PlayedMs);
             await File.WriteAllTextAsync(bad,"invalid sqlite");await Assert.ThrowsAnyAsync<Exception>(()=>service.RestoreAsync(bad,default));
             Assert.Single(await f.Repo.GetMoviesAsync(new(),default));Assert.Equal("ok",await f.Db.IntegrityCheckAsync());

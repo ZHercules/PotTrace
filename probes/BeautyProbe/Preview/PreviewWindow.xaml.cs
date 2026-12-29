@@ -100,9 +100,9 @@ public partial class PreviewWindow : Window
             prepare = !enabled;
             Submit(true);
         };
-        Natural.Click += (_, _) => Preset(new(20, 8, 0));
-        ClearLook.Click += (_, _) => Preset(new(12, 18, 3));
-        SoftLook.Click += (_, _) => Preset(new(35, 10, 5));
+        Natural.Click += (_, _) => Preset(Look.Natural);
+        ClearLook.Click += (_, _) => Preset(Look.Clear);
+        SoftLook.Click += (_, _) => Preset(Look.Soft);
         SwitchEffect.Click += (_, _) => ToggleEffect();
         ResetBody.Click += (_, _) =>
         {
