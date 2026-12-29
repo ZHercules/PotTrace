@@ -59,6 +59,12 @@ struct Budget {
     bool overlap;
     unsigned people{};
     uint64_t paintPool{},warpPool{};
+    static constexpr uint64_t basePaintPool=8ull<<20;
+    // Optional deferred tiles can fill the entire remaining allowance.
+    // Allocator retries must cross the tier boundary in one step.
+    uint64_t requiredBytes() const {
+        return bytes-(paintPool>basePaintPool?paintPool-basePaintPool:0);
+    }
     // Account the actual cropped tiles, leaving one complete allocation
     // for the detector. Back-pressure delays analysis, never presentation.
     bool paintFull(uint64_t queued) const {
@@ -148,13 +154,13 @@ inline Budget layout(unsigned w,unsigned h,double fps,uint64_t available=fullLim
             // The 32 MiB work allowance includes 8 MiB for in-flight masks.
             // Use only spare memory for a deeper deferred makeup queue.
             const auto extra=std::min<uint64_t>(128*MiB,cap-bytes);
-            return {draws,draws+workSlots,bytes+extra,Prefetch::supported(fps),people,8*MiB+extra,warp};
+            return {draws,draws+workSlots,bytes+extra,Prefetch::supported(fps),people,Budget::basePaintPool+extra,warp};
         }
     }
     const uint64_t limit=std::min(queueLimit(fps),available);
     // Charge both full-size pipeline textures and the private thumbnail.
     // On a constrained machine preserve the existing single-stage queue.
-    const uint64_t maskWork=8*MiB;
+    const uint64_t maskWork=Budget::basePaintPool;
     const uint64_t pipeline=frame*20+8*MiB+maskWork;
     const bool overlap=Prefetch::supported(fps) &&
         limit>=pipeline+(unsigned(std::ceil(fps*.5))+workSlots+graphSlots)*frame*7;

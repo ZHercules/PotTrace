@@ -90,10 +90,12 @@ inline bool increase(IMemAllocator* pool, const AM_MEDIA_TYPE& type, ALLOCATOR_P
     // Some decoders reject a larger pool but accept the previous tier.
     // Re-fetch the allocator properties only after a complete restoration.
     if (budget.people && SUCCEEDED(pool->GetProperties(&actual)) && same(actual,before))
-        return increase(pool,type,before,std::min(available,budget.bytes-1));
-    if (fps>=45 && available>240*reserve::MiB && wanted>15 &&
+        return increase(pool,type,before,budget.requiredBytes()-1);
+    constexpr auto fallback=240*reserve::MiB;
+    if (fps>=45 && available>fallback &&
+        reserve::poolSlots(reserve::layout(format.width,format.height,fps,fallback),fps)<unsigned(wanted) &&
         SUCCEEDED(pool->GetProperties(&actual)) && same(actual,before))
-        return increase(pool, type, before, 240*reserve::MiB);
+        return increase(pool,type,before,fallback);
     return false;
 }
 inline bool increase(IMemAllocator* pool, const AM_MEDIA_TYPE& type, ALLOCATOR_PROPERTIES& before) {

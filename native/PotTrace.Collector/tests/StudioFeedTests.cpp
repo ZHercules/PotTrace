@@ -113,7 +113,9 @@ void allocator() {
         using CMemAllocator::CMemAllocator;
         bool refuse{}, alter{};
         LONG maximum{LONG_MAX};
+        unsigned attempts{};
         STDMETHODIMP SetProperties(ALLOCATOR_PROPERTIES* want, ALLOCATOR_PROPERTIES* got) override {
+            if (want->cBuffers > 10) ++attempts;
             if ((refuse && want->cBuffers > 10) || want->cBuffers>maximum) return E_FAIL;
             auto value = *want;
             if (alter && want->cBuffers > 10) value.cbPrefix += 64;
@@ -129,6 +131,14 @@ void allocator() {
     CHECK(pool->GetProperties(&current) == S_OK && current.cBuffers == 246 &&
           current.cbAlign == 64 && current.cbPrefix == 128 && current.cbBuffer == bytes);
     restore(pool.Get(), original);
+    // A decoder capped at the second tier must see each depth only once,
+    // including when optional makeup tiles fill the first tier's headroom.
+    pool->maximum=126;
+    pool->attempts=0;
+    CHECK(increase(pool.Get(),type,original,4096ull<<20));
+    CHECK(pool->attempts==2 && pool->GetProperties(&current)==S_OK && current.cBuffers==126);
+    restore(pool.Get(),original);
+    pool->maximum=LONG_MAX;
     pool->refuse = true;
     CHECK(!increase(pool.Get(), type, original) && pool->GetProperties(&current) == S_OK && same(current, request));
     pool->refuse = false;
@@ -149,13 +159,15 @@ void allocator() {
     CHECK(increase(pool.Get(), type, original, 544ull<<20) && pool->GetProperties(&current) == S_OK &&
           current.cBuffers >= 36 && current.cBuffers * int64_t(current.cbBuffer) <= (120ll<<20));
     restore(pool.Get(),original);
+    // At 240 MiB, 1080p120 has space for 14 buffers after reserving
+    // 8 MiB for in-flight masks, including when falling back from 544 MiB.
     pool->maximum=20;
     CHECK(increase(pool.Get(), type, original, 544ull<<20) && pool->GetProperties(&current)==S_OK &&
-          current.cBuffers==15 && current.cbPrefix==request.cbPrefix);
+          current.cBuffers==14 && current.cbPrefix==request.cbPrefix);
     restore(pool.Get(),original);
     pool->maximum=LONG_MAX;
     CHECK(increase(pool.Get(), type, original, 240ull<<20) && pool->GetProperties(&current)==S_OK &&
-          current.cBuffers==15);
+          current.cBuffers==14);
     restore(pool.Get(),original);
     CHECK(!increase(pool.Get(), type, original, 64ull<<20) && pool->GetProperties(&current)==S_OK &&
           same(current,request));

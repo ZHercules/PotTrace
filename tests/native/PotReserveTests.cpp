@@ -109,6 +109,11 @@ int main(){
     require(rate(166667)==60 && rate(166833)<60 && rate(166833)>59.9);
     // The four seconds include (rather than follow) two seconds of rendered frames.
     require(hd.goal==120 && hd.bytes<=4096*MiB && hd.overlap);
+    auto exact=layout(1920,1080,60,hd.requiredBytes());
+    auto lower=layout(1920,1080,60,hd.requiredBytes()-1);
+    require(exact.people==240 && exact.paintPool==Budget::basePaintPool);
+    require(lower.people==120 && lower.requiredBytes()<hd.requiredBytes());
+    require(!layout(1920,1080,60,lower.requiredBytes()-1).people);
     require(deliveryDepth(hd,hd.goal)==243 && poolSlots(hd,60)==246);
     require(fits(hd,120,126) && !fits(hd,120,150));
     require(layout(1920,1080,59.94).goal==120);
