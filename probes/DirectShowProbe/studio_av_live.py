@@ -144,8 +144,6 @@ def run(args):
             gui.SetWindowPos(s.panel_hwnd, 0, 1020, 30, 0, 0, 0x11)
             s.owns(s.video)
             gui.SetWindowPos(s.video, -1, 20, 30, 960, 600, 0x50)
-            if s.kind == "body":
-                s.panel_control("BodyGroup").expand()
             settings = dict(Slim=80, SmallFace=45) if s.kind == "face" else dict(Waist=85, ThinLeg=65, LegLength=65)
             for k in ("Smooth", "Lift", *settings):
                 s.panel_control(k).iface_range_value.SetValue(0)

@@ -252,6 +252,7 @@ void refineJaw(Face& face,unsigned w,unsigned h,const std::vector<unsigned char>
                float span,JawOffsets& history,bool rigid) {
     const auto previous=history;
     history={};
+    face.detectedAsymmetry=0;
     if (face.oval.size()!=ovalIds.size() || !(span>=12 && span<=640) ||
         w<4 || h<4 || rgb.size()!=size_t(w)*h*3) return;
     const Point eyes=(face.leftEye+face.rightEye)*.5f;
@@ -397,6 +398,8 @@ void refineJaw(Face& face,unsigned w,unsigned h,const std::vector<unsigned char>
     if (history==JawOffsets{}) return;
     for (unsigned i=first;i<=last;++i) shifts[i]=normals[i]*(history[i]*span);
     fitMesh(face,shifts,depths,yaw,profile);
+    if (profile>0)
+        face.detectedAsymmetry=2*dot(eyes-cheekCenter,face.rightEye-face.leftEye)/(span*span);
     for (unsigned i=first;i<=last;++i) {
         face.oval[i]=face.oval[i]+shifts[i];
         if (face.landmarks.size()==meshPoints) face.landmarks[ovalIds[i]]=face.oval[i];

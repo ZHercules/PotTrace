@@ -11,6 +11,14 @@ internal readonly record struct StudioChord(int Modifiers, int Key)
 {
     public static StudioChord Parse(string? text)
     {
+        var chord = ParseCommon(text);
+        // Only Studio reserves the legacy statistics shortcut.
+        if (chord is (7, 'B')) throw new ArgumentException(L.T("该快捷键不可用，请换一个。"));
+        return chord;
+    }
+
+    internal static StudioChord ParseCommon(string? text)
+    {
         static ArgumentException Invalid() => new(L.T("请用 Ctrl、Alt、Shift 或 Win 搭配 A–Z、0–9 或 F1–F11，例如 Ctrl+Alt+M。"));
         if (string.IsNullOrWhiteSpace(text)) throw Invalid();
         var parts = text.ToUpperInvariant().Split('+', StringSplitOptions.TrimEntries);
@@ -30,8 +38,7 @@ internal readonly record struct StudioChord(int Modifiers, int Key)
             "F11" => 0x7a,
             _ => throw Invalid()
         };
-        // Leave Alt+F4, Win+L and the legacy statistics shortcut alone.
-        if ((modifiers, key) is (1, 0x73) or (8, 'L') or (7, 'B'))
+        if ((modifiers, key) is (1, 0x73) or (8, 'L'))
             throw new ArgumentException(L.T("该快捷键不可用，请换一个。"));
         return new(modifiers, key);
     }

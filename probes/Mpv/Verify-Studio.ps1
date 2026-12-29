@@ -27,12 +27,15 @@ function Get-Control([string]$Name){
     if(!$item){throw "Missing $Name"}
     return $item
 }
+function Select-PanelTab([string]$Name) {
+    (Get-Control $Name).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+}
 function Show-State([string]$Step) {
     $feedback=(Get-Control Feedback).Current.Name
     $status='no channel'
     try {
-        $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face7.$($player.Id).$created")
-        $view=$map.CreateViewAccessor(0,15800,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+        $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face8.$($player.Id).$created")
+        $view=$map.CreateViewAccessor(0,15904,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
         try {
             # FaceHost clears poseStatus while analysing the next frame.
             # Read a single completed generation, not the previous Present
@@ -43,7 +46,7 @@ function Show-State([string]$Step) {
                 $seq=$view.ReadInt32(744)
                 $busy=$view.ReadInt32(80) -eq 1
                 [Threading.Thread]::MemoryBarrier()
-                $snapshot="status={0} rendered={1} meshes={2} identity={3} body={4} ack={5} letter={6} flags={7}" -f $view.ReadInt32(40),$view.ReadInt32(52),$view.ReadInt32(120),$view.ReadInt32(124),$view.ReadInt32(15796),$view.ReadInt32(84),$view.ReadByte(15760),$view.ReadInt32(132)
+                $snapshot="status={0} rendered={1} meshes={2} identity={3} body={4} ack={5} letter={6} flags={7}" -f $view.ReadInt32(40),$view.ReadInt32(52),$view.ReadInt32(120),$view.ReadInt32(124),$view.ReadInt32(15900),$view.ReadInt32(84),$view.ReadByte(15760),$view.ReadInt32(132)
                 [Threading.Thread]::MemoryBarrier()
                 if(!$busy -and $view.ReadInt32(80) -ne 1 -and $view.ReadInt32(76) -eq $frame -and
                    $view.ReadInt32(64) -eq $frame -and ($seq -band 1) -eq 0 -and $view.ReadInt32(744) -eq $seq){
@@ -61,8 +64,10 @@ function Show-State([string]$Step) {
     if(!$BodyFixture -and $Step -in 'paused sync','playing','repaused' -and $status -notmatch 'letter=65 '){throw 'Missing person A'}
 }
 function Measure-Adjustment([double]$Value) {
-    $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face7.$($player.Id).$created")
-    $view=$map.CreateViewAccessor(0,15800,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+    Select-PanelTab BeautyPage
+    Select-PanelTab SkinTab
+    $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face8.$($player.Id).$created")
+    $view=$map.CreateViewAccessor(0,15904,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
     try {
         $before=$view.ReadInt32(84)
         $watch=[Diagnostics.Stopwatch]::StartNew()
@@ -79,8 +84,8 @@ function Wait-Model {
     do {
         Start-Sleep -Milliseconds 40
         try {
-            $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face7.$($player.Id).$created")
-            $view=$map.CreateViewAccessor(0,15800,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+            $map=[IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\PotTrace.Face8.$($player.Id).$created")
+            $view=$map.CreateViewAccessor(0,15904,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
             try{
                 if(($view.ReadInt32(132) -band 8) -eq 0 -and $view.ReadInt32(84) -gt 0 -and
                    $view.ReadInt32(84) -eq $view.ReadInt32(128) -and $view.ReadInt32(40) -in 1,2){
@@ -173,6 +178,7 @@ try {
     Switch-Control Mesh
     Start-Sleep -Milliseconds 700
     Show-State 'paused mesh'
+    Select-PanelTab RetouchTab
     Switch-Control PersonSync
     Start-Sleep -Milliseconds 1600
     Show-State 'paused sync'
@@ -190,7 +196,8 @@ try {
         Show-State 'repaused'
         return
     }
-    (Get-Control BodyGroup).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Select-PanelTab BodyGroup
+    Select-PanelTab BodySkinTab
     Start-Sleep -Milliseconds 250
     Set-Control BodySmooth 35
     Start-Sleep -Milliseconds 900

@@ -5,6 +5,7 @@
 #include "FaceShader.h"
 #include "BasicShader.h"
 #include "Preview11.h"
+#include "Recompose.h"
 #include "../PotTrace.Mpv/Surface.h"
 #include "PreviewMotion.h"
 #ifndef POTTRACE_MPV
@@ -37,7 +38,7 @@ OriginalPresent original(api::swapchain* chain,Channel* c) {
        chain->get_device()->get_api()!=api::device_api::d3d11)return {};
     const LONG challenge=InterlockedCompareExchange(&c->ack,0,0);
     const LONG revision=c->control.revision;
-    if(challenge>=-(1<<27) || revision<=0 || revision>=(1<<27))return {};
+    if(challenge>=-(1<<27) || revision<=0 || revision>=(1<<(63-revisionShift)))return {};
     const HWND window=static_cast<HWND>(chain->get_hwnd());
     DWORD pid{};
     if(!window || window!=reinterpret_cast<HWND>(c->surface) ||
@@ -148,7 +149,7 @@ struct __declspec(uuid("7A12733B-36F1-47F8-A066-5846FA64D2D7")) Surfaces {
             ~Restore(){d->SetRenderTarget(0,old);d->SetDepthStencilSurface(depth);saved->Apply();}
         } restore{d,saved.Get(),old.Get(),depth.Get()};
         D3DVIEWPORT9 view{DWORD(r.left),DWORD(r.top),w,h,0,1};
-        const float values[]={float(w),float(h),0,0,s.smooth*.01f,s.brighten*.01f,s.warmth*.02f,0,
+        const float values[]={float(w),float(h),0,0,s.smooth*.01f,s.brighten*.01f,s.warmth*.01f,c.jobShape.makeup()?1.f:0.f,
                               s.slim*.01f,s.eyes*.01f,c.jobShape.smooth*.01f,c.jobShape.white*.01f};
         if (FAILED(d->SetDepthStencilSurface(nullptr)) || FAILED(d->SetRenderTarget(0,back)) ||
             FAILED(d->SetViewport(&view)) || FAILED(d->SetVertexShader(nullptr)) ||
@@ -204,12 +205,19 @@ bool waitShort(HANDLE reply,std::chrono::steady_clock::duration left) {
 
 template<class GPU>
 Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,GPU& gpu,Link& link,LONG64 cmd,
-               Settings settings,const pottrace::mpv::Surface& surface,LONG token) {
+               Settings settings,const pottrace::mpv::Surface& surface,LONG token,bool fromLive,bool resumeFast,int allowance,LiveAllowance& liveAllowance) {
     auto& c=*link.c;
-    if (InterlockedCompareExchange(&c.state,Busy,Busy)==Busy) return Late;
-    if (!c.freeze(cmd)) return Late;
     using Timer=std::chrono::steady_clock;
     const auto begin=Timer::now();
+#ifndef POTTRACE_MPV
+    if constexpr(std::is_same_v<GPU,Preview11>) {
+        if(fromLive && c.state==Busy && c.ticket.segment>0 && c.ticket.fps>=55 && c.ticket.fps<=60)
+            waitForFit(c,link.reply.h,c.frame,2);
+    }
+#endif
+    if (InterlockedCompareExchange(&c.state,Busy,Busy)==Busy) return Late;
+    if (!link.freeze(cmd)) return Late;
+    const bool paint=link.makeup.enabled(c.job.revision);
 #ifdef POTTRACE_MPV
     constexpr bool potPlayer=false;
 #else
@@ -225,11 +233,6 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
     // The back buffer and shader pass stay at the source resolution.
     // Under short deadlines shrink the analysis grid only. Manual
     // correction and the distant-head detector keep their full grid.
-    unsigned extent=c.ticket.fps>=80 && !c.jobShape.body() && !c.jobShape.smallHead &&
-        !c.job.edits.count && !(cmd&meshFlag) ? 256 : edge;
-    const bool fastBody=c.ticket.fps>=100 && c.jobShape.body() && !(cmd&meshFlag) &&
-        !c.paused && canTrackBetweenDetections(false,c.job.edits,c.jobShape);
-    if (fastBody) extent=256;
     constexpr bool dx11=std::is_same_v<GPU,Preview11>;
     using Device=std::conditional_t<dx11,ID3D11Device,IDirect3DDevice9>;
     using Back=std::conditional_t<dx11,ID3D11Texture2D,IDirect3DSurface9>;
@@ -251,9 +254,18 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
         // DXGI may supply no source/destination rectangle on windowed Present.
         if (chain->get_color_space()!=api::color_space::srgb ||
             (!src && !GetClientRect(static_cast<HWND>(chain->get_hwnd()),&rect))) return Unsupported;
+        // A 1:1 pre-render cannot fit this output, even when no decoder pin
+        // was negotiated. Do not infer a codec failure from a missing feed.
+        if(c.prerender==1 && !c.paused && rect.right>rect.left && rect.bottom>rect.top &&
+           !potqueue::supportedSize(rect.right-rect.left,rect.bottom-rect.top))
+            c.buffer.unsupported(cmd);
 #endif
+        const bool fastBody=!paint && c.ticket.fps>=100 && c.jobShape.body() && !(cmd&meshFlag) &&
+            !c.paused && canTrackBetweenDetections(false,c.job.edits,c.jobShape);
+        unsigned extent=fastBody?256:faceExtent(c.ticket.fps,(cmd&meshFlag)!=0,c.job.edits,c.jobShape,
+                                               rect.right-rect.left,rect.bottom-rect.top);
         if constexpr(potPlayer) {
-            if (!fastBody && !(cmd&meshFlag) && !c.job.edits.target && !c.job.edits.count && !c.job.compare &&
+            if (!paint && !fastBody && !(cmd&meshFlag) && !c.job.edits.target && !c.job.edits.count && !c.job.compare &&
                 bodyGeometryOnly(cmd&(meshFlag-1),c.jobShape))
                 extent=bodyExtent(c.ticket.fps,rect.right-rect.left,rect.bottom-rect.top);
         }
@@ -271,9 +283,16 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
         if (c.command!=cmd || c.online!=1 || c.jobShape.active() || settings.slim || settings.eyes || !surface.matches(token)) return Late;
         return gpu.draw(device,back,rect,c,settings)?Rendered:DeviceError;
     }
+    const bool firstPortrait=potPlayer && dx11 && !c.ticket.segment && !c.paused && !c.job.compare &&
+        !c.meshRequested && !c.job.edits.count && !c.job.edits.target && !c.jobShape.manual() &&
+        c.ticket.fps>=55 && c.ticket.fps<=65;
+    const bool resumeLive=c.ticket.segment<0 && !c.prerender && !c.paused;
     if constexpr(dx11) {
         c.ticket.segment=LONG64(segment);
-        auto status=gpu.shrink(device,back,rect,c);
+        // The decoded worker can be initializing a video processor on
+        // this adapter. Let the last live thumbnail finish its own copy.
+        const bool switching=fromLive && c.ticket.fps>=45 && c.ticket.fps<=65;
+        auto status=gpu.shrink(device,back,rect,c,std::chrono::milliseconds((switching || firstPortrait)?12:0));
         if (status!=Rendered) return status;
     } else if (!gpu.shrink(device,back,rect,c)) return DeviceError;
     c.width=gpu.tw; c.height=gpu.th;
@@ -287,21 +306,83 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
     auto presentAt=begin;
     if constexpr(potPlayer && dx11) {
         static thread_local PresentationDelay delay;
-        const bool playing=!c.paused && !c.job.compare && !c.meshRequested && !c.job.edits.count;
+        // During handoff, give the decoded job the spare part of this
+        // frame instead of padding the live job to its presentation target.
+        const bool playing=!fromLive && !c.paused && !c.job.compare && !c.meshRequested && !c.job.edits.count;
         const double rate=playing?pottrace::motion::fps(true,token):0;
         const auto startUs=std::chrono::duration_cast<std::chrono::microseconds>(begin.time_since_epoch()).count();
         presentAt+=std::chrono::microseconds(delay.target(segment,rate,startUs)-startUs);
         if (presentAt>begin && rate<45) c.ticket.fps=std::min(44L,LONG(std::ceil(rate)));
     }
+    const bool liveBody=potPlayer && dx11 && !c.job.compare &&
+        ((c.job.flags&bodyMeshFlag) || c.jobShape.body() || c.jobShape.smallHead);
     auto deadline=(c.ticket.fps?begin:Timer::now())+
-        std::chrono::microseconds(presentationBudget(c.ticket.fps,c.paused!=0));
+        std::chrono::microseconds(presentationBudget(c.ticket.fps,c.paused!=0,liveBody || fromLive));
+    if constexpr(potPlayer && dx11) {
+        if(!fromLive && !c.paused && !c.meshRequested && !c.job.compare &&
+           !c.job.edits.count && !c.job.edits.target && !c.jobShape.manual())
+            deadline+=std::chrono::microseconds(allowance);
+    }
     if constexpr(dx11) {
         // Bound an isolated overrun. A missed job can otherwise make the
         // next several current-frame checks start over from a cold fit.
+        // On the first live frame the detector needs its own anchor.
+        // This is a one-time handoff, never a per-frame pacing delay.
+        if (fromLive && c.ticket.fps>=45 && c.ticket.fps<=65)
+            deadline=std::max(deadline,begin+std::chrono::milliseconds(17));
+        if constexpr(potPlayer) {
+            const auto us=std::chrono::duration_cast<std::chrono::microseconds>(begin.time_since_epoch()).count();
+            const int grace=liveAllowance.opening(firstPortrait,c.paused?0:c.ticket.fps,us);
+            // A cold pose and the first face scan start concurrently.
+            // Only their first result can use two 60 Hz intervals.
+            const int budget=firstPortrait && liveBody ? 33 : grace;
+            if (budget) deadline=std::max(deadline,begin+std::chrono::milliseconds(budget));
+            // A pending first decoded frame sets fromLive even while
+            // this Present still runs the live detector.
+            else if (!c.paused && c.prerender==1 && !c.meshRequested &&
+                     !c.job.compare && !c.job.edits.count && !c.job.edits.target && !c.jobShape.manual()) {
+                const auto usLeft=liveAllowance.transition(c.ticket.fps,us);
+                if (usLeft) deadline=std::max(deadline,begin+std::chrono::microseconds(usLeft));
+            }
+        }
+        if ((resumeLive || resumeFast) && c.ticket.fps>=45)
+            deadline=std::max(deadline,begin+std::chrono::milliseconds(28));
         if (gpu.draining || (!c.paused && c.ticket.fps>=100))
             deadline=std::max(deadline,Timer::now()+std::chrono::microseconds(5200));
     }
-    if (Timer::now()>=deadline) return Late;
+    LiveContour* contour=nullptr;
+    if constexpr(potPlayer && dx11) {
+        // Save this thumbnail before the host takes ownership and wipes
+        // it. Only a live automatic contour, never skin, makeup or mesh.
+        const auto& shape=c.jobShape;
+        if(!paint && fromLive && c.prerender==1 && !c.paused && automatic(c.job,shape) &&
+           c.ticket.fps>=55 && c.ticket.fps<=60 && !(cmd&meshFlag) &&
+           !shape.sculpt() && !shape.smooth && !shape.white && !(shape.active()?c.job.edits.eyes:settings.eyes) &&
+           !settings.smooth && !settings.brighten && !settings.warmth){
+            if(!gpu.contour)gpu.contour=std::make_unique<LiveContour>();
+            contour=gpu.contour.get();
+            contour->capture({{segment,uint64_t(cmd)},DWORD(c.views)},c.ticket.observed,c.width,c.height,c.rgb);
+        } else gpu.contour.reset();
+    }
+    auto late=[&]()->Status {
+        if constexpr(potPlayer && dx11) {
+            if(contour && c.command==cmd && !c.clear && !c.paused) {
+                const auto* map=contour->recover();
+                ShapeSettings frozen{};
+                if(map && surface.matches(token) && segment==pottrace::motion::segment(true,token) &&
+                   GetTickCount64()-c.heartbeat<=900 && replayAllowed(c,cmd,frozen) && frozen==c.jobShape &&
+                   gpu.drawRegions(device,back,rect,map,frozen,settings)){
+                    // No ticket confirmation. The pending detector result
+                    // has not been used and cannot train the next frame.
+                    InterlockedIncrement(&c.reused);
+                    return Rendered;
+                }
+            }
+        }
+        return Late;
+    };
+    if (Timer::now()>=deadline) return late();
+    const auto reused=c.reused;
     c.frame=frame;
     ResetEvent(link.reply.h);
     InterlockedExchange(&c.state,Busy);
@@ -309,9 +390,9 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
     // The player owns the incoming frame. Never use results from another Present.
     for (;;) {
         auto left=deadline-Timer::now();
-        if (left<=Timer::duration::zero()) return Late;
+        if (left<=Timer::duration::zero()) return late();
         if (c.ticket.fps) {
-            if (!waitShort(link.reply.h,left)) return Late;
+            if (!waitShort(link.reply.h,left) && (c.done!=frame || c.state==Busy)) return late();
         } else if (WaitForSingleObject(link.reply.h,DWORD(std::chrono::ceil<std::chrono::milliseconds>(left).count()))!=WAIT_OBJECT_0)
             return Late;
         if (c.done==frame && c.state!=Busy) break;
@@ -319,7 +400,7 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
     // All effect, command and segment checks follow this wait.
     // The texture still belongs to this Present, including on a late result.
     const auto remaining=presentAt-Timer::now();
-    if (remaining>std::chrono::microseconds(150)) waitShort(nullptr,remaining);
+    if (reused==c.reused && remaining>std::chrono::microseconds(150)) waitShort(nullptr,remaining);
     if (c.state==Expired || c.command!=cmd || c.online!=1 || !surface.matches(token) ||
         segment!=pottrace::motion::segment(potPlayer,token)) return Late;
     if (c.state==Empty) {c.ticket.confirm(frame); return NoFace;}
@@ -336,7 +417,16 @@ Status process(api::swapchain* chain,const api::rect* src,const api::rect* dest,
     c.hit.letters={};
     if (!(c.job.flags&2)) SecureZeroMemory(c.hit.points,sizeof(c.hit.points));
     c.hit.destination=dest?RECT{dest->left,dest->top,dest->right,dest->bottom}:RECT{};
-    if (!c.job.compare && !gpu.draw(device,back,rect,c,settings)) return DeviceError;
+    if (!c.job.compare) {
+        if constexpr(dx11) {
+            MakeupFrame layers;
+            link.makeup.receive(frame,c.job.revision,layers);
+            if(c.command!=cmd || c.clear)return Late;
+            if(!gpu.draw(device,back,rect,c,settings,layers.empty()?nullptr:&layers))return DeviceError;
+            if(gpu.makeupSkipped)link.makeup.skipped(c.job.revision);
+        } else if(!gpu.draw(device,back,rect,c,settings))return DeviceError;
+    }
+    if(contour)contour->confirm(c.regions);
     // Compare can advance tracking of the observed image without drawing.
     c.ticket.confirm(frame);
     std::copy_n(c.tracks,maxFaces,c.hit.ids);
@@ -360,6 +450,96 @@ void destroy(api::swapchain* chain,bool) {
 #endif
     if (chain->get_device()->get_api()==api::device_api::d3d9) chain->destroy_private_data<Surfaces>();
     if (chain->get_device()->get_api()==api::device_api::d3d11) chain->destroy_private_data<Preview11>();
+}
+template<class GPU>
+void renderRegions(api::swapchain* chain,const api::rect* src,const api::rect* dest,GPU* gpu,
+                   Link& link,const pottrace::mpv::Surface* view,LONG token) {
+    auto c=link.c;
+    bool fromLive=false;
+#ifndef POTTRACE_MPV
+    potqueue::LivePass live;
+    if constexpr(std::is_same_v<GPU,Preview11>){
+        if(potqueue::present(chain,src,c,fromLive,live,*gpu)){
+            gpu->contour.reset();
+            return;
+        }
+        // The final decoded job may still own the detector on handoff.
+        const auto queue=potqueue::session.load();
+        if(link.idle.h && c->renderWriter && c->ticket.segment<0 &&
+           (!c->prerender || !queue || queue->closed)){
+            const auto fps=pottrace::motion::fps(true,token);
+            waitShort(link.idle.h,std::chrono::microseconds(PresentationDelay::handoffBudget(fps)));
+        }
+    }
+#endif
+#ifdef POTTRACE_LATE_DRAW
+    if (late::receipt(chain,c)) return;
+    if (c->prerender==1){
+        late::count(8);
+        // A second producer would reset the speculative tracker and
+        // alternate raw/adjusted images for several subsequent frames.
+        // Without recent verified draws, retain the normal live path.
+        const auto active=late::current(c);
+        if(late::starting(active) || (late::pending && late::verified.segment &&
+           GetTickCount64()-late::lastDraw<200 && active==late::verified)){
+            InterlockedIncrement(&c->missed);
+            c->status=Late;
+            return;
+        }
+    }
+#endif
+    RenderLease writer(*c,link.idle.h);
+    if (!writer.held || c->clear) {
+        if(!writer.held && !c->clear && c->command)InterlockedIncrement(&c->missed);
+        return;
+    }
+    static thread_local Cadence cadence;
+    const auto us=std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto fps=cadence.rate(pottrace::motion::segment(isPot,token),
+        pottrace::motion::fps(isPot,token),c->paused!=0,us,fromLive);
+    const bool resumeFast=c->ticket.fps<45 && fps>=45 && c->ticket.segment>0 && c->status==Rendered;
+    if (InterlockedCompareExchange(&c->state,Busy,Busy)!=Busy) c->ticket.fps=fps;
+    auto now=GetTickCount64();
+    auto cmd=InterlockedCompareExchange64(&c->command,0,0);
+    auto settings=decode(cmd);
+    Status status=Original;
+    static thread_local LiveAllowance allowance;
+    const auto extra=allowance.extra(pottrace::motion::segment(isPot,token),fps);
+    if (settings) status=process(chain,src,dest,*gpu,link,cmd,*settings,*view,token,fromLive,resumeFast,extra,allowance);
+    else if (gpu->source) *gpu={};
+#ifndef POTTRACE_MPV
+    if constexpr(std::is_same_v<GPU,Preview11>) {
+        const auto end=std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        allowance.finish(end-us,status==Rendered && !fromLive && !c->paused);
+        if (settings && c->prerender==1 && !c->paused)
+            potqueue::observeLive(token,fps,us,status==Rendered);
+    }
+#endif
+    if (status==Unsupported || status==DeviceError) *gpu={};
+    if (!settings || status==NoFace || status==Late || status==Unavailable || status==Unsupported || status==DeviceError) {
+        InterlockedIncrement(&c->hit.sequence);
+        c->hit.count=0;
+        c->hit.letters={};
+        if (status==NoFace && (c->job.flags&4)) c->hit.letters.selected=c->letters.selected;
+        SecureZeroMemory(c->hit.points,sizeof(c->hit.points));
+        InterlockedIncrement(&c->hit.sequence);
+    }
+    if (status==Rendered) InterlockedIncrement(&c->rendered);
+    if (status==Late) InterlockedIncrement(&c->missed);
+    if (settings) InterlockedIncrement(&c->completed);
+    // Cancellation may run between reading the command and publishing
+    // the result. Neither a zero command nor a late result may overwrite
+    // a request for an unadjusted presentation.
+    const LONG priorAck=InterlockedCompareExchange(&c->ack,0,0);
+    if (cmd && InterlockedCompareExchange64(&c->command,0,0)==cmd) {
+        c->elapsed=LONG(GetTickCount64()-now);
+        c->status=status;
+        // meshCount is already being rebuilt when the panel polls the next frame.
+        c->displayedMeshes=status==Rendered && (c->job.flags&1)?c->meshCount:0;
+        InterlockedCompareExchange(&c->ack,LONG(cmd>>revisionShift),priorAck);
+    }
 }
 template<class GPU>
 void previewFrame(api::swapchain* chain,const api::rect* src,const api::rect* dest) {
@@ -398,65 +578,72 @@ void previewFrame(api::swapchain* chain,const api::rect* src,const api::rect* de
         return;
     }
     InterlockedExchange(&c->rendererApi,chain->get_device()->get_api()==api::device_api::d3d11?11:9);
-    InterlockedIncrement(&c->views);
-#ifndef POTTRACE_MPV
-    if constexpr(std::is_same_v<GPU,Preview11>){
-        if(potqueue::present(chain,src,c))return;
+    if(link.makeup.data){
+        bool supported=false;
+        if constexpr(std::is_same_v<GPU,Preview11>){
+            auto back=reinterpret_cast<ID3D11Texture2D*>(chain->get_current_back_buffer().handle);
+            auto device=reinterpret_cast<ID3D11Device*>(chain->get_device()->get_native());
+            if(back && device && device->GetFeatureLevel()>=D3D_FEATURE_LEVEL_11_0 &&
+               chain->get_color_space()==api::color_space::srgb){
+                D3D11_TEXTURE2D_DESC desc{};
+                back->GetDesc(&desc);
+                supported=Preview11::supports(desc,{0,0,LONG(desc.Width),LONG(desc.Height)});
+            }
+        }
+        InterlockedExchange(&link.makeup.data->renderer,supported?1:0);
     }
+    InterlockedIncrement(&c->views);
+    // Both the live and the decoded path finish in this same viewport.
+    // Apply the scene curve once even when there is no face or the model
+    // misses its deadline. Never put graded pixels into the detector.
+    if constexpr(std::is_same_v<GPU,Preview11>) {
+        EditControl packet{};
+        ShapeSettings settings{};
+        if (auto cmd=portraitCommand(*c,packet,settings)) {
+            // Scene grading must not bypass a paint-only Face8 command.
+            MakeupLook layers;
+            const bool only=link.makeup.snapshot(c->worker,LONG(cmd>>revisionShift),layers) &&
+                lightingOnly(cmd,packet,settings,layers);
+            if (!only) {
+                renderRegions(chain,src,dest,gpu,link,view,token);
+                // A slider can advance during the model wait. Re-read the
+                // complete new packet instead of flashing ungraded video.
+                if (c->command!=cmd) {
+                    cmd=portraitCommand(*c,packet,settings);
+                    if (!cmd) return;
+                }
+            }
+            if (c->command!=cmd || c->online!=1 || c->clear || GetTickCount64()-c->heartbeat>900 ||
+                !view->matches(token) || reinterpret_cast<HWND>(c->surface)!=video) return;
+            auto device=reinterpret_cast<ID3D11Device*>(chain->get_device()->get_native());
+            auto back=reinterpret_cast<ID3D11Texture2D*>(chain->get_current_back_buffer().handle);
+            RECT rect{};
+            if (back) {
+#ifdef POTTRACE_MPV
+                D3D11_TEXTURE2D_DESC desc{};
+                back->GetDesc(&desc);
+                rect={0,0,LONG(desc.Width),LONG(desc.Height)};
+#else
+                if (src) rect={src->left,src->top,src->right,src->bottom};
+                else if (!GetClientRect(video,&rect)) return;
 #endif
-#ifdef POTTRACE_LATE_DRAW
-    if (late::receipt(chain,c)) return;
-    if (c->prerender==1){
-        late::count(8);
-        // A second producer would reset the speculative tracker and
-        // alternate raw/adjusted images for several subsequent frames.
-        // Without recent verified draws, retain the normal live path.
-        const auto active=late::current(c);
-        if(late::starting(active) || (late::pending && late::verified.segment &&
-           GetTickCount64()-late::lastDraw<200 && active==late::verified)){
-            InterlockedIncrement(&c->missed);
-            c->status=Late;
+            }
+            const bool drawn=device && back && chain->get_color_space()==api::color_space::srgb &&
+                gpu->grade(device,back,rect,settings.light);
+            const auto priorAck=InterlockedCompareExchange(&c->ack,0,0);
+            if (c->command!=cmd) return;
+            if (only) {
+                c->poseStatus=0;
+                c->displayedMeshes=0;
+                c->status=drawn?Rendered:Unsupported;
+                if (drawn) InterlockedIncrement(&c->rendered);
+                InterlockedIncrement(&c->completed);
+                InterlockedCompareExchange(&c->ack,LONG(cmd>>revisionShift),priorAck);
+            } else if (!drawn) c->status=Unsupported;
             return;
         }
     }
-#endif
-    RenderLease writer(*c);
-    if (!writer.held || c->clear) return;
-    static thread_local Cadence cadence;
-    const auto us=std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    const auto fps=cadence.rate(pottrace::motion::segment(isPot,token),
-        pottrace::motion::fps(isPot,token),c->paused!=0,us);
-    if (InterlockedCompareExchange(&c->state,Busy,Busy)!=Busy) c->ticket.fps=fps;
-    auto now=GetTickCount64();
-    auto cmd=InterlockedCompareExchange64(&c->command,0,0);
-    auto settings=decode(cmd);
-    Status status=Original;
-    if (settings) status=process(chain,src,dest,*gpu,link,cmd,*settings,*view,token);
-    else if (gpu->source) *gpu={};
-    if (status==Unsupported || status==DeviceError) *gpu={};
-    if (!settings || status==NoFace || status==Late || status==Unavailable || status==Unsupported || status==DeviceError) {
-        InterlockedIncrement(&c->hit.sequence);
-        c->hit.count=0;
-        c->hit.letters={};
-        if (status==NoFace && (c->job.flags&4)) c->hit.letters.selected=c->letters.selected;
-        SecureZeroMemory(c->hit.points,sizeof(c->hit.points));
-        InterlockedIncrement(&c->hit.sequence);
-    }
-    if (status==Rendered) InterlockedIncrement(&c->rendered);
-    if (status==Late) InterlockedIncrement(&c->missed);
-    if (settings) InterlockedIncrement(&c->completed);
-    // Cancellation may run between reading the command and publishing
-    // the result. Neither a zero command nor a late result may overwrite
-    // a request for an unadjusted presentation.
-    const LONG priorAck=InterlockedCompareExchange(&c->ack,0,0);
-    if (cmd && InterlockedCompareExchange64(&c->command,0,0)==cmd) {
-        c->elapsed=LONG(GetTickCount64()-now);
-        c->status=status;
-        // meshCount is already being rebuilt when the panel polls the next frame.
-        c->displayedMeshes=status==Rendered && (c->job.flags&1)?c->meshCount:0;
-        InterlockedCompareExchange(&c->ack,LONG(cmd>>revisionShift),priorAck);
-    }
+    renderRegions(chain,src,dest,gpu,link,view,token);
 }
 void present(api::command_queue*,api::swapchain* chain,const api::rect* src,const api::rect* dest,uint32_t,const api::rect*) try {
 #ifdef POTTRACE_MPV

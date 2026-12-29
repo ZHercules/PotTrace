@@ -155,7 +155,7 @@ struct State {
     }
     unsigned apply(const Guide& now,std::span<const Guide> ahead,std::span<uint32_t> map,
                    unsigned w,unsigned h,uint64_t serial,uint64_t time,bool preserve=false,
-                   std::span<const uint32_t> following={},int currentSupport=0,const Motion* prepared=nullptr) {
+                   std::span<const uint32_t> following={},int currentSupport=0,const Motion* prepared=nullptr,bool decoded60=false) {
         if(!now.width || map.empty() || map.size()!=size_t(w)*h){clear();return 0;}
         const bool link=!preserve && support==currentSupport && width==w && height==h && serial==last+1 && time>=ms && time-ms<=100 &&
             now.width==previous.width && now.height==previous.height;
@@ -166,6 +166,7 @@ struct State {
             prepared=&local;
         }
         const bool symmetric=!ahead.empty() && following.size()==map.size();
+        const bool highRate=decoded60 && link && time-ms>=15 && time-ms<=19 && !symmetric;
         // Keep the detector field, not the output. One temporal step has
         // bounded influence even on a long pan or alternating subpixel motion.
         next.assign(map.begin(),map.end());
@@ -180,6 +181,10 @@ struct State {
             const auto& first=prepared->first;
             float k=confidence(back[t],first[t],prepared->second[t],ahead.size());
             if(!k)continue;
+            // A stable pan can have zero, one or two decoded guides left
+            // at 60 Hz. For a confident match, use one common midpoint
+            // across all three depths. Weak or conflicting flows still fade.
+            const bool aligned=highRate && back[t].confidence>=.65f && k>=.30f;
             Sampling prior(back[t].x*w/now.width,back[t].y*h/now.height);
             Sampling later(first[t].x*w/now.width,first[t].y*h/now.height);
             for(unsigned y=j*h/rows;y<(j+1)*h/rows;++y)for(unsigned x=i*w/columns;x<(i+1)*w/columns;++x) {
@@ -205,7 +210,7 @@ struct State {
                     // sample swaps the two contours forever. Round their
                     // common midpoint in absolute coordinates instead.
                     // Only do this for small, well-aligned residuals.
-                    int value=k>=.42f && std::abs(delta)<=3.f ?
+                    int value=((aligned && std::abs(delta)<=6.f) || (k>=.42f && std::abs(delta)<=3.f)) ?
                         int(std::floor(raw+.5f*delta+.5f)) : raw+int(std::lround(k*delta));
                     // A correction on one axis must not bring the other
                     // back from neutral or move it through zero.

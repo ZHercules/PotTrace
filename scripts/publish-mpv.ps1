@@ -2,7 +2,7 @@
 param(
     [ValidateSet('Standard','Studio','All')][string]$Product='Standard',
     [ValidateSet('Lite','Full','Both')][string]$Edition='Both',
-    [ValidatePattern('^\d+\.\d+\.\d+(-mpv\.\d+)?$')][string]$Version='0.4.1',
+    [ValidatePattern('^\d+\.\d+\.\d+(-mpv\.\d+)?$')][string]$Version='0.4.2',
     [string]$ReShadeInclude,[string]$OfflineSetup,[string]$PrerenderArchives
 )
 $ErrorActionPreference='Stop'

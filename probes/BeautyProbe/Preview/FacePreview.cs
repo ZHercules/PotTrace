@@ -10,12 +10,14 @@ internal sealed class FacePreview : IDisposable
 {
     private readonly MemoryMappedFile memory;
     private readonly MemoryMappedViewAccessor view, statusView;
-    private readonly EventWaitHandle request, reply;
+    private readonly MakeupChannel? makeup;
+    private readonly EventWaitHandle request, reply, idle;
     private Process? worker;
     private int revision;
+    private long resumed;
     private int lastHitRevision, lastMissed;
-    private const int Controls = 16456; // FaceChannel.h, up to (but excluding) rgb
-    private const int StatusOffset = Controls + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32 + 160;
+    private const int Controls = 16664; // FaceChannel.h, up to (but excluding) rgb
+    private const int StatusOffset = Controls + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 136 + 160;
     // One coverage bit per analysis vertex, after the existing status block.
     private const int BodyGridBytes = 384 * 384 / 8 + 33 * 8 + 8;
 
@@ -23,27 +25,39 @@ internal sealed class FacePreview : IDisposable
 
     public static long Pack(Look look, int id, bool basic = false)
     {
-        if (look.Precise == basic || (basic && (look.Mesh || look.BodyMesh || look.Edit != null || look.Shape != default ||
-            look.Slim != 0 || look.Eyes != 0)) || id is <= 0 or >= (1 << 27) ||
-            look.Smooth is < 0 or > 100 || look.Lift is < 0 or > 100 ||
-            look.Tone is < -50 or > 50 || look.Slim is < 0 or > 100 || look.Eyes is < 0 or > 100 ||
-            look.Shape.Values.Any(value => value is < 0 or > 100))
+        if (!look.Light.Valid || !look.Makeup.Valid || (basic && (look.Light != default || look.Makeup != default)) ||
+            look.Precise == basic || (look.BrushGuide && !look.BodyMesh) || (basic && (look.Mesh || look.BodyMesh || look.Edit != null || look.Shape != default ||
+            look.Slim != 0 || look.Eyes != 0)) || id is <= 0 or >= (1 << 22) ||
+            look.Smooth is < -100 or > 100 || look.Lift is < -100 or > 100 ||
+            look.Tone is < -100 or > 100 || look.Slim is < -100 or > 100 || look.Eyes is < -100 or > 100 ||
+            look.Shape.Values.Any(value => value is < -100 or > 100))
             throw new ArgumentOutOfRangeException(nameof(look));
-        long version = (long)id << 36;
+        long version = (long)id << 41;
         if (look.Original && look.Edit == null) return version;
-        return version | (look.Mesh || look.BodyMesh || look.Edit?.Target > 0 || look.Edit?.Sync == true ? 1L << 35 : 0L) |
-            (long)(uint)look.Smooth | ((long)look.Lift << 7) |
-            ((long)(look.Tone + 50) << 14) | ((long)look.Slim << 21) | ((long)look.Eyes << 28);
+        return version | (look.Mesh || look.BodyMesh || look.Edit?.Target > 0 || look.Edit?.Sync == true ? 1L << 40 : 0L) |
+            (long)(look.Smooth + 101) | ((long)(look.Lift + 101) << 8) |
+            ((long)(look.Tone + 101) << 16) | ((long)(look.Slim + 101) << 24) | ((long)(look.Eyes + 101) << 32);
+    }
+
+    // One little-endian word. Low byte is still the pose skin request.
+    // The three signed bytes are sampled at Present, independently of pose.
+    internal static int SkinPacket(Look look)
+    {
+        if (!look.Precise || look.Edit?.Compare == true) return 0;
+        int skin = look.Smooth != 0 || look.Lift != 0 || look.Tone != 0 ? 1 : 0;
+        return skin | ((look.Light.Fill & 255) << 8) | ((look.Light.Temperature & 255) << 16) |
+            ((look.Light.Diffusion & 255) << 24);
     }
 
     internal static int OverlayFlags(Look look) =>
         (look.Mesh ? (look.Edit?.Interactive == true ? 3 : 1) : 0) |
-        (look.Edit?.Sync == true ? 4 : 0) | (look.BodyMesh && look.Edit?.Compare != true ? 16 : 0);
+        (look.Edit?.Sync == true ? 4 : 0) | (look.BodyMesh && look.Edit?.Compare != true ? (look.BrushGuide ? 48 : 16) : 0);
 
-    public FacePreview(Process player, nint main, string models, bool basic = false)
+    public FacePreview(Process player, nint main, string models, bool basic = false,
+        Func<ProcessStartInfo, Process?>? startWorker = null)
     {
         var created = player.StartTime.ToFileTimeUtc();
-        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{created}");
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face8.{player.Id}.{created}");
         // The previous worker or the last Present can retain a handle briefly.
         // Never attach to that stale mapping, even for the same player.
         var deadline = Environment.TickCount64 + 400;
@@ -65,9 +79,10 @@ internal sealed class FacePreview : IDisposable
         statusView = memory.CreateViewAccessor(StatusOffset, RenderStatus.Size, MemoryMappedFileAccess.Read);
         request = new(false, EventResetMode.AutoReset, name + ".in", out var newRequest);
         reply = new(false, EventResetMode.AutoReset, name + ".out", out var newReply);
+        idle = new(true, EventResetMode.ManualReset, name + ".idle", out var newIdle);
         try
         {
-            if (!newRequest || !newReply) throw new IOException(L.T("另一个面部预览仍在退出"));
+            if (!newRequest || !newReply || !newIdle) throw new IOException(L.T("另一个面部预览仍在退出"));
             view.Write(0, created);
             view.Write(16, main.ToInt64());
             view.Write(88, Environment.ProcessId);
@@ -78,7 +93,9 @@ internal sealed class FacePreview : IDisposable
                 view.Write(44, 1);
                 return;
             }
-            worker = Process.Start(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "PotTrace.FaceHost.exe"))
+            makeup = MakeupChannel.TryCreate(name);
+            startWorker ??= Process.Start;
+            worker = startWorker(new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "PotTrace.FaceHost.exe"))
             {
                 UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppContext.BaseDirectory,
                 ArgumentList = { player.Id.ToString(), Environment.ProcessId.ToString(), models }
@@ -92,13 +109,23 @@ internal sealed class FacePreview : IDisposable
         catch { Dispose(); throw; }
     }
 
-    public RenderStatus? Status => !Basic && Acknowledged && view.ReadInt32(92) == 0 && view.ReadInt64(15800) == 1
-        ? RenderStatus.Read(statusView, view.ReadInt64(32), Environment.TickCount64) : null;
+    public PrerenderSample Prerender => !Basic && Acknowledged && view.ReadInt32(92) == 0 && view.ReadInt64(15904) == 1
+        ? new(RenderStatus.Read(statusView, view.ReadInt64(32), Environment.TickCount64, resumed),
+              view.ReadInt32(48), view.ReadInt32(56)) : default;
+
+    private const int RenderWriter = 16660; // FaceChannel.h, held across one render job.
+    public void WaitForFrame()
+    {
+        if (view.ReadInt32(RenderWriter) != 0) idle.WaitOne(40);
+    }
+
+    public void SetPrerender(bool enabled) => view.Write(15904, !Basic && enabled ? 1L : 0L);
 
     public void Withdraw()
     {
         view.Write(32, 0L);
-        view.Write(15800, 0L);
+        SetPrerender(false);
+        makeup?.Withdraw();
     }
 
     public void Bind(nint surface) => view.Write(24, surface.ToInt64());
@@ -125,21 +152,26 @@ internal sealed class FacePreview : IDisposable
         while (view.ReadInt32(104) != 0 && Environment.TickCount64 < deadline) Thread.Sleep(2);
         view.Write(24, 0L);
         if (view.ReadInt32(104) != 0) throw new TimeoutException(L.T("清理面部分区超时"));
-        const int writer = 16452; // Native renderWriter controls exclusive access even during a reset.
-        view.WriteArray(128, new byte[writer - 128], 0, writer - 128);
+        view.WriteArray(128, new byte[RenderWriter - 128], 0, RenderWriter - 128);
     }
 
     public void Pulse(bool paused)
     {
         if ((!Basic && (worker == null || worker.HasExited)) || view.ReadInt32(44) != 1)
             throw new InvalidOperationException(L.T("面部处理进程已断开"));
+        if (!paused && view.ReadInt32(92) == 1) resumed = Environment.TickCount64;
         view.Write(92, paused ? 1 : 0);
         view.Write(8, Environment.TickCount64);
     }
 
+    public bool MakeupWorker => worker != null && makeup?.WorkerReady(worker.Id) == true;
+    public bool MakeupRenderer => worker != null && makeup?.RendererReady(worker.Id) == true;
+
     public void Set(Look look)
     {
         long command = Pack(look, ++revision, Basic);
+        var paint = look.Original ? default : look.Makeup;
+        if (paint.Mask != 0 && !MakeupWorker) throw new MakeupUnavailableException();
         var edit = look.Edit;
         if (edit != null && (edit.Strokes.Length > RetouchHistory.Limit || edit.Strokes.Any(s => !s.Valid) ||
             edit.Target < 0 || (edit.Strokes.Length > 0 && edit.Target == 0)))
@@ -150,19 +182,21 @@ internal sealed class FacePreview : IDisposable
         // The render side also checks the live command before submission.
         if (revision > 1)
         {
-            view.Write(15808, -revision);
+            view.Write(15912, -revision);
             Thread.MemoryBarrier();
             var snapshot = new byte[612];
             view.ReadArray(132, snapshot, 0, snapshot.Length);
-            view.WriteArray(15812, snapshot, 0, snapshot.Length);
-            view.ReadArray(15768, snapshot, 0, 28);
-            view.WriteArray(16424, snapshot, 0, 28);
+            view.WriteArray(15916, snapshot, 0, snapshot.Length);
+            view.ReadArray(15768, snapshot, 0, 132);
+            view.WriteArray(16528, snapshot, 0, 132);
             Thread.MemoryBarrier();
-            view.Write(15808, view.ReadInt32(128));
+            view.Write(15912, view.ReadInt32(128));
         }
         view.Write(128, -revision);
         Thread.MemoryBarrier();
-        view.WriteArray(15768, look.Shape.Values, 0, 7);
+        var values = paint.ExcludeDuplicates(look.Shape).Values;
+        view.WriteArray(15768, values, 0, values.Length);
+        view.Write(15896, SkinPacket(look));
         int flags = Basic ? 8 : OverlayFlags(look);
         view.Write(132, flags);
         view.Write(136, edit?.Opacity ?? 0);
@@ -182,9 +216,10 @@ internal sealed class FacePreview : IDisposable
             view.Write(offset + 16, op.Radius);
             view.Write(offset + 20, op.Strength);
         }
+        makeup?.Publish(paint, revision);
         Thread.MemoryBarrier();
         view.Write(128, revision);
-        view.Write(15800, !Basic && look.Prerender ? 1L : 0L);
+        SetPrerender(look.Prerender);
         Thread.MemoryBarrier();
         view.Write(32, command);
     }
@@ -223,19 +258,26 @@ internal sealed class FacePreview : IDisposable
     }
 
     public bool Acknowledged => revision > 0 && view.ReadInt32(84) == revision &&
-        (view.ReadInt64(32) >> 36) == revision;
+        (view.ReadInt64(32) >> 41) == revision;
     public int PersonState => Acknowledged ? view.ReadInt32(124) : 0;
     public bool Retry => !Acknowledged || view.ReadInt32(40) == 3 || PersonState == -4;
+    private bool Lighting => (view.ReadInt32(15896) & ~255) != 0;
     public string Feedback => !Acknowledged ? L.T("正在等待播放器重绘") : view.ReadInt32(40) switch
     {
-        1 or 2 when view.ReadInt32(15796) == -1 => L.T("美体模型不可用 · 请检查本地模型文件"),
-        1 or 2 when view.ReadInt32(15796) == 2 => L.T("美体 · 暂无可靠人体定位，已跳过身体处理"),
-        1 or 2 when view.ReadInt32(15796) == 3 => L.T("美体 · 腿部交叉或定位不完整，已跳过受影响的调节"),
-        2 when view.ReadInt32(15796) == 1 => L.T("美体 · 当前画面没有可调节的区域"),
-        1 when view.ReadInt32(15796) == 1 && (view.ReadInt32(132) & 16) != 0 => L.T("美体 · 人体网格已显示"),
-        1 when view.ReadInt32(15796) == 1 => L.T("美体 · 已处理当前画面"),
+        1 or 2 when makeup?.Skipped(revision) == true => L.T("部分画面已跳过美妆 · 其他调节保留"),
+        2 when Lighting => L.T("未检测到可调区域 · 已应用全画面调色"),
+        3 when Lighting => L.T("人像处理超时 · 保留全画面调色"),
+        1 or 2 when view.ReadInt32(15900) == -1 => L.T("美体模型不可用 · 请检查本地模型文件"),
+        1 or 2 when view.ReadInt32(15900) == 2 => L.T("美体 · 暂无可靠人体定位，已跳过身体处理"),
+        1 or 2 when view.ReadInt32(15900) == 3 => L.T("美体 · 腿部交叉或定位不完整，已跳过受影响的调节"),
+        1 or 2 when view.ReadInt32(15900) == 4 => L.T("精修中心位于人体外，请将中心移回人体。"),
+        2 when view.ReadInt32(15900) == 1 => L.T("美体 · 当前画面没有可调节的区域"),
+        1 when view.ReadInt32(15900) == 1 && (view.ReadInt32(132) & 16) != 0 => L.T("美体 · 人体网格已显示"),
+        1 when view.ReadInt32(15900) == 1 => L.T("美体 · 已处理当前画面"),
         1 when view.ReadInt32(120) is > 0 and var count => L.F($"精准面部 · 网格已显示 · {count} 张人脸"),
         1 when Basic => L.T("基础美颜 · 已处理当前画面"),
+        1 when Lighting && makeup?.Active(revision) == true => L.T("精准面部 · 美妆与全画面调色已启用"),
+        1 when Lighting => L.T("已应用全画面调色"),
         1 => L.T("精准面部 · 已处理当前画面"),
         2 => L.T("未检测到可用人脸 · 保留原画"),
         3 => L.T("本帧处理超时 · 保留原画"),
@@ -253,6 +295,8 @@ internal sealed class FacePreview : IDisposable
             worker.WaitForExit(250);
             worker.Dispose();
         }
+        makeup?.Dispose();
+        idle.Dispose();
         reply.Dispose();
         request.Dispose();
         statusView.Dispose();

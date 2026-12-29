@@ -5,6 +5,18 @@ namespace PotTrace.App.Tests;
 public class HotkeyTests
 {
     [Fact]
+    public void AllValidStatisticsChordsRoundTripIncludingTheLegacyShortcut()
+    {
+        Assert.Equal((7,(int)'B'),HotkeyManager.Parse("Ctrl+Alt+Shift+B"));
+        for (int modifiers=1; modifiers<=15; modifiers++)
+        for (int key=0x30; key<=0x7a; key++)
+        {
+            var chord=new Shortcut(modifiers,key);
+            if (chord.Valid()) Assert.Equal(chord,HotkeyManager.ParseChord(HotkeyManager.Format(chord)));
+        }
+    }
+
+    [Fact]
     public void PrivateCommandsUseTheirCurrentBindingsAndRoundTripDigits()
     {
         var keys=new PrivacyShortcuts { Conceal=HotkeyManager.ParseChord("shift+Ctrl+7") };

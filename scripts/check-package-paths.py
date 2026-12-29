@@ -19,6 +19,7 @@ def private_file(file):
             or name == "manifest" and any(part.lower() == "vault" for part in file.parts[:-1])
             or name.startswith(("pottrace.db.", "pottrace.db-", ".env.", "diagnostics.log."))
             or name in {".env", "settings.json", "capture-policy.json",
+                        "studio-makeup-v1.json", "studio-shortcuts.json", "studio-prerender-v1.txt",
                         "privacy.capture", "privacy.enabled", ".pottrace.writer",
                         "pottrace-install.json", "pottrace-collector.ini", "pottrace-bridge.ini"})
 

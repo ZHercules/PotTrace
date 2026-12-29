@@ -7,6 +7,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import subprocess
 import sys
 from hashlib import sha256
+from launchers import write_launchers
 from mpv_prerender import DEFAULT_ARCHIVES, stage_prerender
 
 parser = argparse.ArgumentParser()
@@ -70,9 +71,9 @@ if args.product == 'Studio':
     Edition=args.edition, Components=components, Package='')), encoding='ascii')
 
 repo = out.parent
+write_launchers(package, mpv=True)
 for script in ('Install.ps1', 'Install.cmd', 'Manage.ps1', 'MpvDiagnostics.ps1', 'MpvRepair.ps1',
-               'MpvComponents.ps1', 'MpvMaintenance.ps1', 'Uninstall.cmd', '快速卸载.cmd',
-               'Check.cmd', 'Manage.cmd', '兼容性检测.cmd', '组件管理.cmd'):
+               'MpvComponents.ps1', 'MpvMaintenance.ps1'):
     copy2(repo / 'packaging/mpv' / script, package)
 for script in ('PackageResources.ps1', 'Language.ps1', 'Setup.en-US.json', 'CommonDiagnostics.ps1','Environment.ps1','Maintenance.ps1','SetupUI.ps1',
                'GraphicsProbe.cs', 'ReleaseVersion.cs', 'Manager.xaml'):

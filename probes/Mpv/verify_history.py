@@ -56,6 +56,12 @@ def current():
         return None
 
 
+def recording(path):
+    # Switching can discard a short session before the next one is written.
+    sessions = rows('Session')
+    return len(sessions) > before and Path(sessions[-1]['SourcePath']) == path
+
+
 def play(seconds, rate_change=False):
     send('set_property', 'pause', False)
     start = time.monotonic()
@@ -102,11 +108,11 @@ try:
             change(False, False, 3)
             assert rows('Session')[-1]['StayMs'] == stamp, "disabled plugin sampled media"
             change(True, False, 4)
-            wait_until(lambda: Path(rows('Session')[-1]['SourcePath']) == second)
+            wait_until(lambda: recording(second))
             assert rows('Session')[-1]['StayMs'] < 1000
             send('playlist-prev', 'force')
             wait_until(lambda: current() == first)
-            wait_until(lambda: Path(rows('Session')[-1]['SourcePath']) == first)
+            wait_until(lambda: recording(first))
             print('PASS source pause, disable, switch and resume')
         time.sleep(1.2)
         assert not rows('Session')[-1]['PlayedMs']

@@ -323,6 +323,10 @@ void run(const wchar_t* path) {
     check(smooth[patch].r <= 194 && smooth[patch].r > skin.r, "wide smoothing unavailable in basic mode");
     check(smooth[spot].r < 199 && smooth[spot].r > 186, "small blemish not softly smoothed");
     check(smooth[spot+14] == skin, "hard edge bled into skin");
+    auto detail = render({-100,0,0});
+    check(detail[spot].r>input[spot].r && detail[spot+20]==input[spot+20],"negative smoothing detail or edge guard");
+    auto dark = render({0,-100,0});
+    check(dark[0].g<skin.g && dark[0].r<skin.r && dark[0].a==skin.a,"reverse brightness");
     auto bright = render({0,100,0});
     check(bright[0].r > skin.r && bright[0].g > skin.g && bright[0].a == skin.a, "midtones or alpha");
     auto warm = render({0,0,50}), cool = render({0,0,-50});
@@ -337,8 +341,8 @@ void run(const wchar_t* path) {
     }
     check(!filter.apply({movie,1,version,soft}), "replayed revision accepted");
     check(!filter.apply({movie,1,version+1,{101,0,0}}), "unsafe setting accepted");
-    check(!filter.apply({movie,1,version+1,{0,-1,0}}), "negative brightness accepted");
-    check(!filter.apply({movie,1,version+1,{0,0,-51}}), "invalid tone accepted");
+    check(!filter.apply({movie,1,version+1,{0,-101,0}}), "invalid brightness accepted");
+    check(!filter.apply({movie,1,version+1,{0,0,-101}}), "invalid tone accepted");
     check(!filter.apply({{99,1},1,version+1,natural}), "wrong player received command");
     check(!filter.present({21,2},2,borrowed.Get(), Signal::FullRangeSdr709) && render(off) == input, "preload replaced active frame");
     context->UpdateSubresource(borrowed.Get(),0,nullptr,input.data(),width*sizeof(Pixel),0);

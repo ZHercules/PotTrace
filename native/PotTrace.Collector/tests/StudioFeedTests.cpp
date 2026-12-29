@@ -70,7 +70,7 @@ void formats() {
 
 struct Source final : CBaseOutputPin {
     using CBaseOutputPin::CBaseOutputPin;
-    LONG requested{36};
+    LONG requested{46};
     HRESULT CheckMediaType(const CMediaType*) override { return S_OK; }
     HRESULT DecideBufferSize(IMemAllocator* allocator, ALLOCATOR_PROPERTIES* request) override {
         request->cBuffers = requested;
@@ -85,7 +85,7 @@ struct Source final : CBaseOutputPin {
     }
     void verifyReleased() {
         CHECK(allocated() == requested);
-        std::array<ComPtr<IMediaSample>, 36> buffers;
+        std::array<ComPtr<IMediaSample>, 46> buffers;
         for (auto& sample : buffers)
             CHECK(GetDeliveryBuffer(&sample, nullptr, nullptr, AM_GBF_NOWAIT) == S_OK);
     }
@@ -126,7 +126,7 @@ void allocator() {
     ALLOCATOR_PROPERTIES request{10, bytes, 64, 128}, current{}, original{};
     CHECK(pool->SetProperties(&request, &original) == S_OK);
     CHECK(increase(pool.Get(), type, original));
-    CHECK(pool->GetProperties(&current) == S_OK && current.cBuffers == 24 &&
+    CHECK(pool->GetProperties(&current) == S_OK && current.cBuffers == 246 &&
           current.cbAlign == 64 && current.cbPrefix == 128 && current.cbBuffer == bytes);
     restore(pool.Get(), original);
     pool->refuse = true;
@@ -160,11 +160,26 @@ void allocator() {
     CHECK(!increase(pool.Get(), type, original, 64ull<<20) && pool->GetProperties(&current)==S_OK &&
           same(current,request));
     video.AvgTimePerFrame = 166667;
-    CHECK(increase(pool.Get(), type, original) && pool->GetProperties(&current) == S_OK &&
-          current.cBuffers <= 18);
+    CHECK(increase(pool.Get(), type, original, 4096ull<<20) && pool->GetProperties(&current) == S_OK &&
+          current.cBuffers == 246 && current.cBuffers * int64_t(current.cbBuffer) <= (800ll<<20));
     restore(pool.Get(),original);
+    // Keep newly negotiated slots idle until the consumer explicitly
+    // requests them. Never take any of the graph's original capacity.
+    request.cBuffers=50;
+    CHECK(pool->SetProperties(&request,&original)==S_OK && pool->Commit()==S_OK);
+    ReserveSlots slots;
+    slots.adjust(pool.Get(),50,12,0);
+    CHECK(slots.held()==32);
+    slots.adjust(pool.Get(),50,12,42);
+    CHECK(slots.held()==5);
+    slots.adjust(pool.Get(),50,12,243);
+    CHECK(!slots.held());
+    slots.adjust(pool.Get(),50,48,0);
+    CHECK(slots.held()==2);
+    slots.clear();
+    CHECK(pool->Decommit()==S_OK);
     type = media();
-    request = {10, 10 * 1024 * 1024, 64, 128};
+    request = {10, 12 * 1024 * 1024, 64, 128};
     CHECK(pool->SetProperties(&request, &original) == S_OK);
     CHECK(!increase(pool.Get(), type, original) && pool->GetProperties(&current) == S_OK && same(current, request));
 }
@@ -255,7 +270,7 @@ void preferences(const wchar_t* binary) {
     std::ofstream(file, std::ios::binary) << "1\\n";
     negotiation(module, 10);
     std::ofstream(file, std::ios::binary) << "1";
-    negotiation(module, 24);
+    negotiation(module, 246);
     negotiation(module, 10, true);
     CHECK(FreeLibrary(module));
     CHECK(fs::remove(file) && fs::remove(ini) && fs::remove(library) && fs::remove(directory));
@@ -328,21 +343,21 @@ void stream(HMODULE module, const wchar_t* addon) {
     CHECK(src.send(12) == S_OK && stub.closes == 1 && dest.seen.size() == 13);
     src.verifyReleased();
     for (int i = 0; i < 13; ++i) CHECK(dest.seen[i] == i);
-    stub.depth = 50;
+    stub.depth = 40;
     CHECK(src.send(13, bytes-1) == S_OK && stub.frames == 10);
     dest.block();
-    for (int i = 14; i < 44; ++i) CHECK(src.send(i) == S_OK);
-    CHECK(src.allocated() == 36);
+    for (int i = 14; i < 54; ++i) CHECK(src.send(i) == S_OK);
+    CHECK(src.allocated() == 46);
     CHECK(WaitForSingleObject(dest.entered, 2000) == WAIT_OBJECT_0);
     // Exhaust the bounded queue with a stalled consumer, then flush with
     // the next producer inside Receive holding the base class receive lock.
     HRESULT blocked = S_OK;
-    std::thread producing([&] { blocked = src.send(44); });
+    std::thread producing([&] { blocked = src.send(54); });
     auto deadline = GetTickCount64() + 2000;
-    while (static_cast<volatile LONG*>(meters)[5] != 41 && GetTickCount64() < deadline) Sleep(1);
+    while (static_cast<volatile LONG*>(meters)[5] != 51 && GetTickCount64() < deadline) Sleep(1);
     ComPtr<IMediaSample> duringFlush;
     CHECK(src.GetDeliveryBuffer(&duringFlush, nullptr, nullptr, AM_GBF_NOWAIT) == S_OK);
-    CHECK(meters[5] == 41 && src.DeliverBeginFlush() == S_OK);
+    CHECK(meters[5] == 51 && src.DeliverBeginFlush() == S_OK);
     producing.join();
     CHECK(blocked == S_FALSE && src.Deliver(duringFlush.Get()) == S_FALSE && src.DeliverEndFlush() == S_OK);
     duringFlush.Reset();
@@ -377,9 +392,9 @@ void stream(HMODULE module, const wchar_t* addon) {
     CHECK(source->Stop() == S_OK && sink->Stop() == S_OK);
     uint64_t stats[8]{};
     health(stats);
-    CHECK(stats[0] == 1 && stats[7] == 30);
+    CHECK(stats[0] == 1 && stats[7] == 40);
     for (unsigned i=0; i<8; ++i) CHECK(stats[i] == uint64_t(meters[i]));
-    CHECK(meters[8] == 36 && meters[9] == 50 && meters[10] == 6 && meters[11] == width &&
+    CHECK(meters[8] == 46 && meters[9] == 40 && meters[10] == 6 && meters[11] == width &&
           meters[12] == height && meters[13] == width && meters[14] > 0 && meters[15] > 0);
     CHECK(UnmapViewOfFile(meters) && CloseHandle(file));
     CHECK(FreeLibrary(fixture));

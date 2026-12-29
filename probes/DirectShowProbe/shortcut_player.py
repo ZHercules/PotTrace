@@ -18,6 +18,7 @@ import win32api
 import win32gui as gui
 import win32process
 from pywinauto import Application
+from studio_panel import select_tool
 
 u.GetForegroundWindow.restype = w.HWND
 u.SetForegroundWindow.argtypes = [w.HWND]
@@ -113,6 +114,8 @@ def read(path):
 
 
 class Session:
+    legacy_panel = False
+
     def __init__(self, folder, media, phase):
         self.base = base = Path(folder).resolve(strict=True)
         self.movie = Path(media).resolve(strict=True)
@@ -277,6 +280,8 @@ class Session:
         wait(lambda: not find_process(self.host) and not find_process(self.studio), "Shutdown", 15)
 
     def panel_control(self, name):
+        if not self.legacy_panel:
+            select_tool(self.ui, name)
         return self.ui.child_window(auto_id=name).wrapper_object()
 
     def word(self, offset):
@@ -288,6 +293,9 @@ class Session:
     def wait_for_mode(self, name, precise):
         # A live probe handle would itself prevent the next CreateNew.
         # Keep the mapping only after the requested mode has rendered.
+        # The --previous motion fixture retains the Face5 control layout.
+        self.pose_offset = 15796 if self.legacy_panel else 15900
+
         def ready():
             check(self.panel_control("Original").is_enabled(),
                   self.panel_control("Feedback").window_text())
@@ -295,7 +303,7 @@ class Session:
             if not handle:
                 return False
             try:
-                self.mem = mmap.mmap(-1, 15800, tagname=name, access=mmap.ACCESS_READ)
+                self.mem = mmap.mmap(-1, self.pose_offset + 4, tagname=name, access=mmap.ACCESS_READ)
             finally:
                 kernel.CloseHandle(w.HANDLE(handle))
             if (self.word(44) == 1 and self.rendered() and
@@ -312,7 +320,7 @@ class Session:
 
     def original(self):
         return (self.word(40) == 6 and self.word(84) == self.word(128) > 0 and
-                (struct.unpack_from("<q", self.mem, 32)[0] & ((1 << 36) - 1)) == 0)
+                (struct.unpack_from("<q", self.mem, 32)[0] & ((1 << 41) - 1)) == 0)
 
     def stroke(self):
         self.panel_control("Mesh").toggle()
@@ -394,7 +402,7 @@ class Session:
         rest = (c.c_longlong * 3)()
         check(kernel.GetProcessTimes(c.c_void_p(int(self.proc._handle)), c.byref(created), c.byref(rest, 0),
                                      c.byref(rest, 8), c.byref(rest, 16)), "Player clock")
-        name = f"Local\\PotTrace.Face7.{self.proc.pid}.{created.value}"
+        name = f"Local\\PotTrace.Face8.{self.proc.pid}.{created.value}"
         self.wait_for_mode(name, True)
         print("PASS effect enabled and rendered", self.active[1])
         for precise in (False, True):

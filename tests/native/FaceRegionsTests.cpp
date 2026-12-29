@@ -1,4 +1,5 @@
 #include "FaceRegions.h"
+#include "Body.h"
 #include "Retouch.h"
 #include <algorithm>
 #include <cmath>
@@ -260,6 +261,60 @@ void checkProfile(float angle,float sign) {
           "extrapolated a profile into uniform skin");
 }
 
+void checkCheekContour() {
+    auto f=face(65);
+    f.oval.clear();
+    for (unsigned k=0;k<ovalIds.size();++k) {
+        float t=k*3.14159265f/18;
+        f.oval.push_back({130+46*std::sin(t),67-61*std::cos(t)});
+    }
+    auto masks=skin();
+    masks.skin.assign(w*h,.99f);
+    // A few alternating non-skin pixels at the cheek near the ear must
+    // not imprint teeth on the shape field when the face is contracted.
+    for (unsigned y=72;y<=96;y+=2) {
+        masks.skin[y*w+167]=masks.skin[y*w+93]=0;
+        masks.face[y*w+169]=masks.face[y*w+91]=0;
+    }
+    auto raw=RegionBuilder{}.build({scene,1},masks,{f});
+    check(!raw.at(167,82).skin && !raw.at(169,82).skin && !raw.at(188,82).skin,
+          "cheek warp leaked into the colour mask");
+    // Ear lobes at ~0.7 eye spans must transition gradually into the
+    // jaw. Preserve the peak lower down, on both sides of the mouth.
+    for(int side:{-1,1}){
+        const float upper=side*raw.at(130+side*45,82).dx*w;
+        const float lower=side*raw.at(130+side*34,106).dx*w;
+        check(lower>3.85f && upper>1 && upper<.58f*lower,"ear lobe pinched above lower jaw");
+        check(std::abs(raw.at(130+side*45,63).dx)*w<.12f,"slimming pulled glasses");
+    }
+    check(!raw.at(130,90).dx && !raw.at(211,82).dx,"slim moved the mouth or distant background");
+    auto shortJaw=f;
+    for(auto& v:shortJaw.oval)if(v.y>84)v.y=84+(v.y-84)*.63f;
+    auto shortField=RegionBuilder{}.build({scene,1},masks,{shortJaw});
+    check(std::abs(shortField.at(164,116).dx)*w<.02f &&
+          raw.at(164,116).dx*w>1.f,"slim ignored the measured chin and pinched the neck");
+    std::vector<unsigned char> rgb(3*w*h,128);
+    for (int sign:{-1,1}) {
+        auto m=raw;
+        for (auto& a:m.pixels) {
+            float gain=a.kind<0?0.f:float(sign);
+            a.dx*=gain; a.dy*=gain; a.kind=0;
+        }
+        applyShape(m,{.smallFace=100*sign},{f},{},rgb.data());
+        float peak=0;
+        for (int side:{-1,1}) for (unsigned y=70;y<=97;++y) for(int u=35;u<=52;++u) {
+            unsigned x=130+u*side;
+            auto p=m.at(x,y);
+            float change=w*std::abs(m.at(x,y-1).dx-2*p.dx+m.at(x,y+1).dx);
+            peak=std::max(peak,change);
+        }
+        check(peak<.21f,"skin notch created a spike in combined cheek displacement");
+    }
+    f.gain.jaw=0;
+    auto hidden=RegionBuilder{}.build({scene,1},masks,{f});
+    check(!hidden.at(175,82).dx,"unconfirmed cheek must remain still");
+}
+
 void checkMotion() {
     // A translated texture with a noisy fit, followed by a real expression
     // change. The moving image is the reference, not the previous screen x.
@@ -391,7 +446,7 @@ void checkRegionalMotion() {
     RegionBuilder builder;
     uint64_t frame=0;
     std::vector<unsigned char> rgb(w*h*3);
-    auto sample=[&](MotionSample time,int pan=0,int jaw=0,bool covered=false,bool gray=false) {
+    auto sample=[&](MotionSample time,int pan=0,int jaw=0,bool covered=false,bool gray=false,float eyeDrift=0) {
         for (int y=0;y<int(h);++y) for (int x=0;x<int(w);++x) {
             int value=114+int(15*std::sin(.44*(x-pan)+.2*y)+13*std::sin(.51*y-.17*(x-pan)));
             auto c=&rgb[3*(y*w+x)];
@@ -403,6 +458,8 @@ void checkRegionalMotion() {
         }
         auto original=face(float(pan));
         original.leftJaw.x+=jaw;
+        original.leftEye.x+=eyeDrift;
+        original.rightEye.x-=eyeDrift;
         original.landmarks.assign(meshPoints,original.leftJaw);
         std::vector<Face> faces{original};
         FrameKey key{scene,++frame};
@@ -412,6 +469,74 @@ void checkRegionalMotion() {
         tracker.keep(map.tracks);
         return map;
     };
+    // The face can pan rapidly while a silhouette ray alternates between
+    // two edges. Filter only local distances, never the absolute position.
+    {
+        SlimFit old{{40,0},{-43,26},{43,26}};
+        SlimFit noisy{{42,0},{-48,26},{43,26}};
+        noisy.follow(old,17);
+        check(noisy.across.x<40.6f && noisy.left.x>-44.5f && noisy.right.x==43,
+              "one unstable cheek resized the entire slimming band");
+        SlimFit turned{{40,0},{-58,26},{43,26}};
+        turned.follow(old,17);
+        check(turned.left.x==-58,"a large change in visible contour inherited the old cheek");
+        SlimFit zoom{{53,0},{-49,26},{52,28}};
+        zoom.follow(old,17);
+        check(zoom.across.x==53 && zoom.left.x==-49,"a zoom inherited the previous face scale");
+    }
+    // In ordinary playback a new, fully measured face supplies its own
+    // first-frame deformation. The old shot must contribute no landmarks.
+    {
+        auto first=sample({100});
+        auto before=tracker;
+        MotionSample cut{117};
+        cut.automaticPortrait=true;
+        auto other=rgb;
+        for(auto& c:other)c+=48;
+        auto analyze=[&](bool direct, bool cover, bool skip=false){
+            auto next=before;
+            auto image=other;
+            if(cover)for(int y=30;y<65;++y)for(int x=20;x<60;++x)
+                std::fill_n(&image[3*(y*w+x)],3,static_cast<unsigned char>(0));
+            auto fresh=face(2);
+            fresh.landmarks.assign(meshPoints,fresh.leftJaw);
+            std::vector<Face> detected{fresh};
+            auto time=cut;
+            time.skipped=skip;
+            next.analyze({scene,frame+1},w,h,image,detected,time,direct);
+            return detected[0];
+        };
+        const auto clean=analyze(true,false);
+        check(clean.track!=first.pausedFaces[0].track && clean.gain.jaw>.95f &&
+              clean.gain.skin>.95f && clean.leftJaw.x==30,"clean cut blinked or inherited the previous face");
+        check(!analyze(false,false).gain.jaw && !analyze(true,true).gain.jaw &&
+              !analyze(true,false,true).gain.jaw,"unmeasured, covered or skipped frame bypassed confirmation");
+        auto cutTo=[&](Face fresh,bool direct=true){
+            auto next=before;
+            fresh.landmarks.assign(meshPoints,fresh.nose);
+            std::vector<Face> detected{fresh};
+            next.analyze({scene,frame+1},w,h,other,detected,cut,direct);
+            return detected.front();
+        };
+        // A smaller face can be fully visible, even though its allowed
+        // displacement is reduced by the interocular scale.
+        auto distant=cutTo(transform(.4f,0));
+        check(distant.gain.jaw>.45f && distant.gain.jaw<.7f && distant.gain.jaw<=distant.limits.jaw,
+              "clear smaller face lost its scale-limited jaw on a cut");
+        check(!cutTo(transform(.4f,0),false).gain.jaw && !cutTo(transform(.32f,0)).gain.jaw,
+              "estimated or tiny face bypassed reacquisition");
+        auto turned=face();
+        turned.nose={85,88};
+        turned.oval.clear();
+        for(int i=0;i<36;++i) {
+            float a=i*3.14159265f/18;
+            turned.oval.push_back({57+55*std::sin(a),65-58*std::cos(a)});
+        }
+        auto side=cutTo(turned);
+        check(side.gain.profile>.7f && !side.gain.jaw && !side.gain.eyes &&
+              !cutTo(turned,false).gain.profile,"a measured profile lost its visible cheek on a cut");
+        tracker.reset();builder.reset();frame=0;
+    }
     auto cold=sample({0});
     check(!cold.at(28,87).dx && !cold.at(48,52).dx && cold.at(55,70).skin>0,
           "initial geometry was not confirmed, or skin unnecessarily disabled");
@@ -422,6 +547,27 @@ void checkRegionalMotion() {
     for (unsigned i:{110,140,170}) sample({i});
     auto steady=sample({200});
     check(-steady.at(28,87).dx*w>3.7f && steady.at(55,70).skin>.95f,"steady face remained attenuated");
+    {
+        auto original=tracker;
+        auto sequence=frame;
+        // Two grid texels of jaw noise with an unchanged texture and
+        // orbital landmarks must not pulse the complete face adjustment.
+        for (unsigned i=1;i<=6;++i) {
+            auto fit=sample({200+16*i},0,i%2?2:0);
+            check(fit.pausedFaces.front().gain.jaw>.975f,"two-pixel jaw noise pulsed the entire face");
+        }
+        tracker=original;frame=sequence;
+        // Opposite subpixel changes add up in the eye span even when
+        // the two eye positions still agree with the image.
+        for (unsigned i=1;i<=6;++i) {
+            auto fit=sample({200+16*i},0,0,false,false,i%2?.95f:0.f);
+            auto gain=fit.pausedFaces.front().gain;
+            check(gain.jaw>.975f && gain.eyes>.975f,"subpixel eye jitter pulsed both eyes and jaw");
+        }
+        auto turn=sample({315},0,0,false,false,3.f);
+        check(turn.pausedFaces.front().gain.eyes<.3f,"unreliable eye fit retained full strength");
+        tracker=original;frame=sequence;
+    }
     for (int x:{12,0}) {
         auto moved=sample({x?225u:250u},x);
         check(std::abs(moved.at(28+x,87).dx-steady.at(28,87).dx)<.00001f,
@@ -553,6 +699,7 @@ int main() {
         checkSceneEdge();
         checkClosingFaces();
         checkMotion();
+        checkCheekContour();
         checkRegionalMotion();
         for (float angle:{0.f,.45f,1.57f,-1.57f})
             for (float sign:{-1.f,1.f}) checkProfile(angle,sign);
@@ -570,6 +717,42 @@ int main() {
             };
             check(std::abs(jawAt(.6499f)-jawAt(.6501f))<.01f,"jaw strength jumped at a mask threshold");
             check(jawAt(.9f)>.99f && jawAt(.4f)<.3f,"jaw confidence bounds lost");
+            auto shaded=skin();
+            shaded.skin.assign(w*h,.9f);
+            auto jawLine=[&](float confidence) {
+                for (float inward:{0.f,.1f,.2f,.3f}) {
+                    auto x=unsigned(std::lerp(102.f,65.f,inward)),y=unsigned(std::lerp(87.f,74.f,inward));
+                    shaded.skin[y*w+x]=confidence;
+                }
+                return currentLimits(face(),shaded).jaw;
+            };
+            check(jawLine(.60f)>.85f,"narrow jaw shadow cancelled both sides of the face");
+            check(!jawLine(0),"upper cheek overrode a covered jaw");
+            // The inner two samples and both independent rows still agree.
+            shaded.skin[84*w+94]=shaded.skin[83*w+90]=.95f;
+            check(currentLimits(face(),shaded).jaw>.97f,"a narrow edge interrupted a supported cheek");
+            // A moving smile crease can leave just two softer samples
+            // across the jaw. Check its inner edge and the upper cheek.
+            jawLine(0);
+            shaded.skin[87*w+102]=.57f;
+            shaded.skin[85*w+98]=.66f;
+            check(currentLimits(face(),shaded).jaw>.95f,"moving cheek shadow pulsed an aligned jaw");
+            shaded.skin[81*w+87]=0;
+            check(currentLimits(face(),shaded).jaw<.8f,"missing inner cheek raised uncertain jaw gain");
+            // The outer half of three adjacent rows lies in soft shadow.
+            // The three inner samples on each row still see the cheek.
+            auto sideLight=skin();
+            sideLight.skin.assign(w*h,.9f);
+            for(int y=78;y<=89;++y) for(int x=97;x<=104;++x)
+                sideLight.skin[y*w+x]=.65f;
+            check(currentLimits(face(),sideLight).jaw>.97f,
+                  "soft outer shadow weakened a fully supported inner cheek");
+            for(int y=78;y<=89;++y) for(int x=84;x<=96;++x)
+                sideLight.skin[y*w+x]=.4f;
+            check(currentLimits(face(),sideLight).jaw<.2f,
+                  "soft outer shadow overrode a covered inner cheek");
+            std::fill(shaded.skin.begin(),shaded.skin.end(),.6f);
+            check(!jawLine(.6f),"weak cheek supported its own jaw");
         }
         RegionBuilder builder;
         auto r = builder.build({scene,1},m,{face()});
@@ -710,7 +893,332 @@ int main() {
         for (unsigned i=0;i<w*h;++i) {
             rgb[i*3]=177; rgb[i*3+1]=125; rgb[i*3+2]=104;
         }
+        {
+            FaceTracker tracker(true);
+            auto one=withMesh(0),two=withMesh(124);
+            for (auto f:{&one,&two}) {
+                const auto center=f->nose.x;
+                f->oval.clear();
+                for (int i=0;i<36;++i) {
+                    const float a=i*3.14159265f/18;
+                    f->oval.push_back({center+53*std::sin(a),65-58*std::cos(a)});
+                }
+            }
+            MotionSample first{1000};
+            first.automaticPortrait=first.measuredOpening=true;
+            std::vector<Face> hits{one,two};
+            tracker.analyze({scene,1},w,h,rgb,hits,first,true);
+            check(hits[0].gain.jaw>.85f && hits[1].gain.jaw>.85f,
+                "clean measured pair started at reduced strength");
+            {
+                FaceTracker delayed(true);
+                auto late=first;
+                late.measuredOpening=false;
+                late.opening=true;
+                std::vector<Face> lateHits{one,two};
+                delayed.analyze({scene,3},w,h,rgb,lateHits,late,true);
+                check(lateHits[0].gain.jaw>.85f && lateHits[1].gain.jaw>.85f,
+                      "a measured lateHits arriving after the opening frame restarted from zero");
+            }
+            // A smaller or more distant neighbour on the right must not
+            // cancel the left jaw, even if the lower edge lies farther
+            // from the eye midpoint than the inter-person boundary.
+            auto sideBySide=RegionBuilder{}.build({scene,1},localSkin(w,h,rgb,hits),hits);
+            auto alone=RegionBuilder{}.build({scene,1},localSkin(w,h,rgb,{one}),{hits[0]});
+            check(std::abs(alone.at(25,102).dx)>.01f &&
+                  std::abs(sideBySide.at(25,102).dx)>=.94f*std::abs(alone.at(25,102).dx),
+                  "a neighbour suppressed the opposite mandibular arc");
+            auto a=hits[0].track,b=hits[1].track;
+            {
+                FaceTracker arriving(true);
+                std::vector<Face> group{one};
+                arriving.analyze({scene,1},w,h,rgb,group,first,true);
+                group={one,two};
+                MotionSample arrival{1017};arrival.automaticPortrait=true;
+                arriving.analyze({scene,2},w,h,rgb,group,arrival,true);
+                check(group[1].gain.cheeks[0]>0 && group[1].gain.cheeks[0]<.6f,
+                      "a new separated face had to wait or jumped to full strength");
+            }
+            hits={two,one};
+            MotionSample again{1017};again.automaticPortrait=true;
+            tracker.analyze({scene,2},w,h,rgb,hits,again,true);
+            check(hits[0].track==b && hits[1].track==a && hits[0].slim && hits[1].slim,
+                 "independent contours lost after detector reordering");
+            // An object covering one jaw cannot cancel the other jaw.
+            auto hidden=rgb;
+            for(unsigned y=73;y<101;++y) for(unsigned x=16;x<46;++x)
+                std::fill_n(hidden.data()+3*(w*y+x),3,uint8_t(0));
+            hits={one,two};
+            again.ms+=17;
+            auto masks=tracker.analyze({scene,3},w,h,hidden,hits,again,true);
+            auto result=RegionBuilder{}.build({scene,3},masks,hits);
+            check(!result.at(26,81).dx && result.at(104,81).dx>.003f && result.at(228,81).dx>.003f,
+                "one obscured cheek cancelled a visible cheek or moved the obstruction");
+        }
         auto local=localSkin(w,h,rgb,{face()});
+        {
+            // A cheek in a warm half-shadow loses blue much faster than
+            // red. A continuous shadow can be skin, a dark fringe cannot.
+            auto warm=rgb;
+            for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x) {
+                auto p=warm.data()+3*(y*w+x);
+                const bool dim=x<35 && y>=59;
+                p[0]=dim?125:214; p[1]=dim?62:146; p[2]=dim?26:85;
+                if (y<26) {p[0]=74; p[1]=34; p[2]=12;}
+            }
+            auto field=RegionBuilder{}.build({scene,1},localSkin(w,h,warm,{face()}),{face()});
+            check(field.at(28,78).skin>.55f && !field.at(64,21).skin,"warm cheek shadow or fringe");
+        }
+        {
+            // Only the visible side of an oblique mesh may be narrowed.
+            auto oblique=face();
+            oblique.nose={85,88};
+            oblique.oval.clear();
+            for (int i=0;i<36;++i) {
+                float a=i*3.14159265f/18;
+                oblique.oval.push_back({57+55*std::sin(a),65-58*std::cos(a)});
+            }
+            {
+                // A dim near cheek and a highly foreshortened far orbit.
+                // A narrow shadow must never authorize eye or jaw scaling.
+                auto profileMesh=oblique;
+                profileMesh.timed=true;
+                profileMesh.nose={95,87};
+                profileMesh.landmarks.assign(meshPoints,profileMesh.nose);
+                for(auto& p:profileMesh.oval)p.x=49+1.12f*(p.x-57);
+                check(profileMesh.usable(w,h),"invalid profile test mesh");
+                auto dim=rgb;
+                for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
+                    auto p=dim.data()+3*(y*w+x);
+                    int v=36+int((x+y*5)%11);
+                    if(y<63 && y>40 && x>30 && x<56)v-=19;
+                    if(y<56 && y>46 && x>38 && x<50)v+=26;
+                    p[0]=uint8_t(v+17);p[1]=uint8_t(v);p[2]=uint8_t(v-9);
+                    if(x>80 && y<=64)std::fill_n(p,3,uint8_t(9));
+                }
+                auto nearSide=currentLimits(profileMesh,localSkin(w,h,dim,{profileMesh}));
+                check(nearSide.profile>.1f && !nearSide.jaw && !nearSide.eyes,
+                      "dark profile with direct cheek evidence lost its local contour");
+                auto lowerHidden=dim;
+                for(unsigned y=77;y<112;++y)for(unsigned x=0;x<75;++x)
+                    std::fill_n(lowerHidden.data()+3*(y*w+x),3,uint8_t(9));
+                const auto upperMask=localSkin(w,h,lowerHidden,{profileMesh});
+                auto upperMesh=profileMesh;
+                upperMesh.limits=upperMesh.gain=currentLimits(upperMesh,upperMask);
+                auto nearOnly=RegionBuilder{}.build({scene,1},upperMask,{upperMesh});
+                check(nearOnly.at(9,70).dx<-.0001f && !nearOnly.at(14,95).dx &&
+                      !nearOnly.at(42,51).dx && !nearOnly.at(101,88).dx,
+                      "upper profile lost its own contour or pulled an occluded jaw");
+                for(unsigned y=59;y<112;++y)for(unsigned x=0;x<67;++x)
+                    std::fill_n(dim.data()+3*(y*w+x),3,uint8_t(9));
+                check(!currentLimits(profileMesh,localSkin(w,h,dim,{profileMesh})).profile,
+                      "profile continued through a covered cheek");
+            }
+            auto map=localSkin(w,h,rgb,{oblique});
+            auto shape=RegionBuilder{}.build({scene,1},map,{oblique});
+            check(shape.at(12,94).dx<-.003f && !shape.at(102,90).dx && !shape.at(46,52).dx,
+                  "visible profile cheek lost or far side pulled");
+            // A gradual turn has both bilateral and one-sided evidence.
+            // Do not drop the visible side between the two pose ranges.
+            auto turning=oblique;
+            turning.nose.x=78.5f;
+            auto turnMask=localSkin(w,h,rgb,{turning});
+            auto transition=currentLimits(turning,turnMask);
+            check(transition.profile>.63f && transition.jaw<.45f,
+                  "supported near cheek collapsed midway through a turn");
+            std::fill(turnMask.skin.begin(),turnMask.skin.end(),0.f);
+            check(!currentLimits(turning,turnMask).profile,"turn enabled a hidden cheek");
+            // A hair-thin shadow crossing two samples on an otherwise
+            // visible cheek must not change the gain of the entire band.
+            auto stipple=map;
+            stipple.skin[69*w+16]=.59f;
+            stipple.skin[71*w+26]=.59f;
+            const auto clean=currentLimits(oblique,map).profile;
+            check(clean>.8f && std::abs(currentLimits(oblique,stipple).profile-clean)<.03f,
+                  "two unstable samples pulsed the whole visible cheek");
+            for (int y=61;y<=81;++y) for (int x=0;x<55;++x)
+                stipple.skin[y*w+x]=0;
+            check(!currentLimits(oblique,stipple).profile,"missing upper cheek allowed profile slimming");
+
+            // A contracted far outline clips the eye centre by less than
+            // one texel. Its visible orbit must still support the opposite
+            // cheek, without filling the mask or enabling an eye warp.
+            auto clipped=oblique;
+            for (auto& p:clipped.oval) p.x=std::min(p.x,86.3f);
+            auto clippedMask=localSkin(w,h,rgb,{clipped});
+            auto limits=currentLimits(clipped,clippedMask);
+            check(!clippedMask.face[52*w+86] && !limits.eyes && !limits.jaw && limits.profile>.9f,
+                  "a subpixel profile outline clipped a visible orbit");
+            auto group=localSkin(w,h,rgb,{clipped,face(124)});
+            check(currentLimits(clipped,group).profile>.9f,"peer erased verified orbit at the silhouette");
+            {
+                // The second person is still visible as the far eye of the
+                // first leaves view. Only a textured near cheek may continue.
+                auto image=rgb;
+                for(int y=16;y<120;++y) for(int x=0;x<106;++x) {
+                    int tone=((x*11+y*7+x*y*3)%33)-16;
+                    for (int k=0;k<3;++k) image[3*(y*w+x)+k]=static_cast<unsigned char>(rgb[3*(y*w+x)+k]+tone);
+                }
+                auto turnedFace=oblique;
+                turnedFace.landmarks.assign(meshPoints,turnedFace.nose);
+                auto partner=withMesh(124);
+                FaceTracker turnTracker(true);
+                MotionSample moment{1000};
+                moment.automaticPortrait=moment.measuredOpening=true;
+                std::vector<Face> seedFaces{turnedFace,partner};
+                turnTracker.analyze({scene,1},w,h,image,seedFaces,moment,true);
+                auto verify=[&](std::vector<unsigned char> picture,bool skip,bool change) {
+                    auto candidateTracker=turnTracker;
+                    auto stamp=moment;
+                    stamp.ms+=17;stamp.measuredOpening=false;stamp.skipped=skip;
+                    FrameKey nextKey{change?Target{1,2}:scene,2};
+                    std::vector<Face> remaining{partner};
+                    auto seg=candidateTracker.analyze(nextKey,w,h,picture,remaining,stamp,true);
+                    return RegionBuilder{}.build(nextKey,seg,remaining);
+                };
+                auto continued=verify(image,false,false);
+                {
+                    constexpr unsigned wide=384;
+                    std::vector<unsigned char> groupImage(wide*h*3);
+                    for(unsigned y=0;y<h;++y) {
+                        std::copy_n(image.data()+3*y*w,3*w,groupImage.data()+3*y*wide);
+                        std::copy_n(image.data()+3*(y*w+136),3*124,groupImage.data()+3*(y*wide+w));
+                    }
+                    FaceTracker groupTracker(true);
+                    auto third=withMesh(248);
+                    std::vector<Face> trio{turnedFace,partner,third};
+                    groupTracker.analyze({scene,1},wide,h,groupImage,trio,moment,true);
+                    auto stamp=moment;
+                    stamp.ms+=17;stamp.measuredOpening=false;
+                    std::vector<Face> peers{third,partner};
+                    auto seg=groupTracker.analyze({scene,2},wide,h,groupImage,peers,stamp,true);
+                    auto partial=RegionBuilder{}.build({scene,2},seg,peers);
+                    check(seg.partialPair && partial.at(18,88).dx<-.0005f && !partial.at(44,52).dx &&
+                          partial.tracks.size()==2,"a third face erased a verified turning cheek");
+                    constexpr unsigned extended=452;
+                    std::vector<unsigned char> turnImage(extended*h*3);
+                    // Both outer faces turn away at once. Their shared
+                    // neighbour is still independently measured.
+                    for(unsigned y=0;y<h;++y) {
+                        std::copy_n(image.data()+3*y*w,3*w,turnImage.data()+3*y*extended);
+                        std::copy_n(image.data()+3*y*w,3*124,turnImage.data()+3*(y*extended+316));
+                    }
+                    auto right=turnedFace;
+                    for(auto p:{&right.leftEye,&right.rightEye,&right.nose,&right.leftJaw,&right.rightJaw})p->x+=316;
+                    for(auto& p:right.oval)p.x+=316;
+                    for(auto& p:right.landmarks)p.x+=316;
+                    for(auto& poly:right.protect)for(auto& p:poly)p.x+=316;
+                    FaceTracker pairTracker(true);
+                    trio={turnedFace,partner,right};
+                    pairTracker.analyze({scene,1},extended,h,turnImage,trio,moment,true);
+                    peers={partner};
+                    auto visiblePair=pairTracker.analyze({scene,2},extended,h,turnImage,peers,stamp,true);
+                    auto both=RegionBuilder{}.build({scene,2},visiblePair,peers);
+                    check(visiblePair.cheeks.size()==2 && both.at(18,88).dx<-.0005f && both.at(334,88).dx<-.0005f &&
+                          both.tracks.size()==1 && !both.at(360,52).dx,
+                          "simultaneous turns lost one independent visible cheek");
+                }
+                check(continued.at(18,88).dx<-.001f && !continued.at(44,52).dx &&
+                      !continued.at(94,88).dx && !continued.at(14,88).skin &&
+                      continued.tracks.size()==1,"visible cheek lost or invented a second mesh");
+                auto moved=image;
+                for(int y=16;y<120;++y) for(int x=0;x<103;++x)
+                    std::copy_n(&image[3*(y*w+x)],3,&moved[3*(y*w+x+3)]);
+                const auto movedMap=verify(moved,false,false);
+                check(movedMap.at(21,88).dx<continued.at(21,88).dx &&
+                      !verify(rgb,false,false).at(14,88).dx,"unverified profile position or texture");
+                // A transient loss of the far eye must not require a
+                // second person to keep the visible side of this mesh.
+                FaceTracker soloTracker(true);
+                std::vector<Face> solo{turnedFace};
+                soloTracker.analyze({scene,1},w,h,image,solo,moment,true);
+                auto shadow=image;
+                for(int y=37;y<65;++y)for(int x=72;x<101;++x)
+                    std::fill_n(&shadow[3*(y*w+x)],3,uint8_t(0));
+                solo={turnedFace};
+                auto soloStamp=moment;
+                soloStamp.ms+=17;soloStamp.measuredOpening=false;
+                auto soloMask=soloTracker.analyze({scene,2},w,h,shadow,solo,soloStamp,true);
+                check(!solo[0].limits.profile && !soloMask.cheeks.empty() &&
+                      RegionBuilder{}.build({scene,2},soloMask,solo).at(18,88).dx<-.001f,
+                      "one hidden eye removed a registered near cheek");
+                auto occludedPatch=image;
+                for(int y=60;y<109;++y)for(int x=0;x<42;++x)
+                    std::fill_n(&occludedPatch[3*(y*w+x)],3,uint8_t(0));
+                check(!verify(occludedPatch,false,false).at(14,88).dx &&
+                      !verify(image,true,false).at(14,88).dx &&
+                      !verify(image,false,true).at(14,88).dx,
+                      "profile survived an obstruction, gap or seek");
+            }
+            auto shadowed=rgb;
+            for (int y=46;y<=58;++y) for (int x=70;x<=101;++x)
+                std::fill_n(shadowed.data()+3*(w*y+x),3,uint8_t(0));
+            auto partial=currentLimits(clipped,localSkin(w,h,shadowed,{clipped,face(124)}));
+            check(partial.profile>.9f && !partial.eyes && !partial.jaw,
+                  "background outside the foreshortened orbit suppressed the near cheek");
+            auto tip=clipped;
+            tip.nose.x=89;
+            auto projected=currentLimits(tip,localSkin(w,h,rgb,{tip,face(124)}));
+            check(projected.profile>.3f && !projected.eyes && !projected.jaw,
+                  "continuous skin between tip and profile lost the visible cheek");
+            auto obstruction=rgb;
+            std::fill_n(obstruction.data()+3*(w*88+88),3,uint8_t(0));
+            check(!currentLimits(tip,localSkin(w,h,obstruction,{tip,face(124)})).profile,
+                  "profile tip bridged an obstruction outside the mesh");
+            auto cover=rgb;
+            for (int y=35;y<=68;++y) for (int x=68;x<=103;++x)
+                std::fill_n(cover.data()+3*(y*w+x),3,static_cast<unsigned char>(0));
+            check(!currentLimits(clipped,localSkin(w,h,cover,{clipped})).profile,
+                  "a covered far orbit enabled the opposite cheek");
+
+            // A profile-only frame must also stabilize the cheek band.
+            FaceTracker sideView;
+            for (unsigned i=0;i<=10;++i) {
+                std::vector<Face> detected{oblique};
+                MotionSample time{1000+17*i};
+                time.automaticPortrait=true;
+                sideView.analyze({scene,i+1},w,h,rgb,detected,time,true);
+                if (i==10) check(detected[0].gain.profile>.8f && !detected[0].gain.jaw && detected[0].slim,
+                                 "profile-only fit lost contour stabilization");
+            }
+            map.face[88*w+85]=0;
+            auto blocked=RegionBuilder{}.build({scene,1},map,{oblique});
+            check(!blocked.at(12,94).dx,"covered nose still allowed profile narrowing");
+        }
+        {
+            // Daylight reflected by a green canopy can put blue just
+            // above red. A small change of white balance must not reset
+            // the whole face when all five reference patches still agree.
+            auto cool=rgb;
+            for (int blue:{161,166,174,179}) {
+                for (unsigned i=0;i<w*h;++i) {
+                    cool[i*3]=168;cool[i*3+1]=138;cool[i*3+2]=static_cast<unsigned char>(blue);
+                }
+                auto limits=currentLimits(face(),localSkin(w,h,cool,{face()}));
+                check(limits.skin>.9f && limits.eyes>.9f && limits.jaw>.9f,"cool daylight dropped a tracked face");
+            }
+        }
+        {
+            auto shadow=rgb;
+            for (int y=73;y<=75;++y) for (int x=64;x<=66;++x) {
+                auto p=shadow.data()+3*(y*w+x);
+                p[0]=173;p[1]=86;p[2]=51;
+            }
+            auto limits=currentLimits(face(),localSkin(w,h,shadow,{face()}));
+            check(limits.eyes>.9f && limits.jaw>.9f,"nose shadow disabled the eyes and jaw");
+            // Directional light leaves the bridge clear but can darken
+            // both nostrils and the sides of the tip together.
+            for (int y=73;y<=79;++y) for (int x=59;x<=71;++x) {
+                auto p=shadow.data()+3*(y*w+x);
+                p[0]=173;p[1]=86;p[2]=51;
+            }
+            limits=currentLimits(face(),localSkin(w,h,shadow,{face()}));
+            check(limits.eyes>.9f && limits.jaw>.9f,"visible bridge lost to lower nose shadow");
+            for (int y=65;y<=83;++y) for(int x=56;x<=74;++x)
+                std::fill_n(shadow.data()+3*(y*w+x),3,static_cast<unsigned char>(8));
+            auto blocked=currentLimits(face(),localSkin(w,h,shadow,{face()}));
+            check(!blocked.eyes && !blocked.jaw,"nose cover credited as a shadow");
+        }
         auto occlusion=rgb;
         for (unsigned y=12;y<37;++y) for (unsigned x=35;x<94;++x) {
             auto i=(y*w+x)*3;

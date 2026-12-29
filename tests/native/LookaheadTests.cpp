@@ -4,8 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <chrono>
-#include <fcntl.h>
-#include <io.h>
+#include <cwchar>
 #include <stdexcept>
 #include <vector>
 
@@ -325,95 +324,15 @@ void compareHorizons() {
     }
 }
 #endif
-
-struct File {
-    HANDLE handle;
-    explicit File(const wchar_t* path):handle(CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,
-        OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr)) {}
-    ~File() {if (handle!=INVALID_HANDLE_VALUE) CloseHandle(handle);}
-};
-void broker(const wchar_t* exe) {
-    File input(exe);
-    expect(input.handle!=INVALID_HANDLE_VALUE,"cannot open test binary");
-    la::Broker stream;
-    const la::Clock clock{3,1200000,1};
-    expect(!stream.start(INVALID_HANDLE_VALUE,exe,clock),"invalid file accepted");
-    expect(!stream.start(input.handle,exe,{}),"invalid grant accepted");
-    expect(stream.start(input.handle,exe,clock),"private decoder launch failed");
-    la::Broker other;
-    expect(!other.start(input.handle,exe,clock),"two sessions acquired the decoder budget");
-    expect(!stream.pump(clock,[]{return false;}),"revoked grant retained");
-    expect(!stream.stats().bytes,"read before authorization");
-    stream.stop();
-    expect(other.start(input.handle,exe,clock),"decoder budget not released");
-    expect(!other.pump({4,1200000,1},[]{return true;}),"changed grant accepted");
-    expect(!other.stats().bytes,"stale epoch allowed a read");
-    other.stop();
-    expect(stream.start(input.handle,exe,clock),"failed to start drift test");
-    expect(stream.pump({3,1180000,1},[]{return true;}),"minor clock correction tore down the stream");
-    expect(!stream.pump({3,1100000,1},[]{return true;}),"backward discontinuity preserved a stream");
-    expect(la::decodeWorker(L"bad")==2,"malformed handle accepted");
-}
-
-// Optional, explicit local fixture. No player process is involved.
-void fixture(const wchar_t* exe,const wchar_t* path,unsigned fps=0) {
-    File input(path);
-    la::Broker stream;
-    la::Clock clock{5,0,1};
-    unsigned matched=0,shown=0,wrong=0;
-    std::vector<unsigned char> rgb(384*216*3);
-    if (fps) _setmode(_fileno(stdin),_O_BINARY);
-    expect(stream.start(input.handle,exe,clock),"fixture launch failed");
-    using namespace std::chrono;
-    auto start=steady_clock::now();
-    auto playback=start;
-    while (steady_clock::now()-start<seconds(12) && clock.mediaUs<6500000) {
-        if (!stream.stats().frames) playback=steady_clock::now();
-        clock.mediaUs=duration_cast<microseconds>(steady_clock::now()-playback).count();
-        if (!stream.pump(clock,[]{return true;})) break;
-        if (fps && stream.stats().frames && clock.mediaUs>=int64_t(shown)*1000000/fps) {
-            expect(std::fread(rgb.data(),1,rgb.size(),stdin)==rgb.size(),"missing independent RGB fixture frame");
-            auto result=stream.check({5,int64_t(shown)*1000000/fps,1},384,216,rgb.data(),{});
-            if (result.matched) {
-                ++matched;
-                // FFmpeg -bf 3 creates two reorder intervals at the head
-                // of these fixtures. Allow only sub-millisecond rounding.
-                const auto expected=int64_t(shown+2)*1000000/fps;
-                if (std::abs(expected-result.sampleUs)>1000) ++wrong;
-            }
-            ++shown;
-        }
-        Sleep(2);
-    }
-    auto stats=stream.stats();
-    if (fps) while (std::fread(rgb.data(),1,rgb.size(),stdin)==rgb.size()) {}
-    std::printf("Read %llu bytes, received %u frames, worker status %lu, peak private %zu KiB, CPU %u per mille\n",
-        stats.bytes,stats.frames,stats.status,stats.peakPrivate/1024,stats.cpuPermille);
-    if (fps) {
-        std::printf("Matched %u of %u shown frames, %u incorrect\n",matched,shown,wrong);
-        expect(matched>5,"independently rendered video never aligned");
-        expect(!wrong,"adopted a different frame");
-    }
-    expect(stats.bytes && stats.frames>=24 && (stats.frames>=154 ||
-        (stats.reduced && stats.pressureStopped)),"decoder stopped outside the resource guard");
-    expect(!stream.pump(clock,[]{return false;}),"in-flight stream survived revocation");
-    stream.stop();
-}
 }
 int wmain(int argc,wchar_t** argv) {
-    if (argc==3 && wcscmp(argv[1],L"--decode")==0) return la::decodeWorker(argv[2]);
     try {
 #ifdef POTTRACE_LOOKAHEAD_TEST
         if (argc==2 && wcscmp(argv[1],L"--horizon")==0) {compareHorizons();return 0;}
 #endif
-        expect(!GetModuleHandleW(L"mfplat.dll") && !GetModuleHandleW(L"mfreadwrite.dll"),
-            "Media Foundation eagerly loaded before decoding was requested");
+        expect(argc==1,"usage: LookaheadTests [--horizon]");
         alignment();
         trends();
-        wchar_t exe[MAX_PATH]{};
-        expect(GetModuleFileNameW(nullptr,exe,MAX_PATH)>0,"unknown test executable");
-        broker(exe);
-        if (argc==2 || argc==3) fixture(exe,argv[1],argc==3?unsigned(wcstoul(argv[2],nullptr,10)):0);
         std::puts("Lookahead tests passed");
         return 0;
     } catch (const std::exception& e) {

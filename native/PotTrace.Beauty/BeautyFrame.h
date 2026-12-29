@@ -12,9 +12,9 @@ struct Settings {
     int slim = 0, eyes = 0;
     bool operator==(const Settings&) const = default;
     bool valid() const {
-        return smooth >= 0 && smooth <= 100 && brighten >= 0 && brighten <= 100 &&
-               warmth >= -50 && warmth <= 50 && slim >= 0 && slim <= 100 &&
-               eyes >= 0 && eyes <= 100 && (precise || (!body && !slim && !eyes));
+        return smooth >= -100 && smooth <= 100 && brighten >= -100 && brighten <= 100 &&
+               warmth >= -100 && warmth <= 100 && slim >= -100 && slim <= 100 &&
+               eyes >= -100 && eyes <= 100 && (precise || (!body && !slim && !eyes));
     }
 };
 struct Target {

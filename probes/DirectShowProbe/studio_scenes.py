@@ -293,7 +293,6 @@ def measure(s, face_only, installed=False):
     gui.SetWindowPos(s.panel_hwnd, 0, 990, 30, 0, 0, 0x11)
     s.owns(s.video)
     gui.SetWindowPos(s.video, -1, 20, 30, 960, 600, 0x51 if installed and not s.mpv else 0x50)
-    s.panel_control("BodyGroup").expand()
     option = s.panel_control("Prerender")
     prior = option.get_toggle_state()
     try:

@@ -51,9 +51,12 @@ public:
         worker.join();
         SecureZeroMemory(input.data(),input.size());
     }
-    bool submit(unsigned w,unsigned h,const unsigned char* rgb,uint64_t stamp=0) {
-        std::lock_guard lock(gate);
-        if (running) return false;
+    bool submit(unsigned w,unsigned h,const unsigned char* rgb,uint64_t stamp=0,
+                std::chrono::milliseconds retire={}) {
+        std::unique_lock lock(gate);
+        // A renderer switch can leave one old inference in flight.
+        // Retire it before starting the new frame, without using its pose.
+        if (running && (!retire.count() || !changed.wait_for(lock,retire,[&]{return !running;}))) return false;
         input.assign(rgb,rgb+3*w*h);
         width=w; height=h; anchorMs=stamp;
         proposals.reset();

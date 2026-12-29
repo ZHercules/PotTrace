@@ -19,7 +19,7 @@ python -m unittest discover -s tests/probes -p test_beauty_probe.py
 ## 检查单帧处理
 
 - [渲染测试](../tests/native/BeautyTests.cpp)使用单平面 SDR RGBA8 输入。强度归零时应逐字节还原，平滑应保护强边缘与非肤色区域，冷暖变化方向应正确。
-- [参数测试](../tests/native/BeautyControlTests.cpp)检查预设与命令。初始预设为 Natural (20, 8, 0)、Clear (12, 18, 3) 和 Soft (35, 10, 5)。
+- [面板测试](../tests/PotTrace.BeautyPreview.Tests/PreviewTests.cs)检查预设、连续调节和原画对比。初始预设为 Natural (20, 8, 0)、Clear (12, 18, 3) 和 Soft (35, 10, 5)。
 - [单帧处理器](../native/PotTrace.Beauty/BeautyFrame.cpp)在同一帧连续调节 100 次时应始终从原始像素重新计算。该测试最多保留一帧原画。切换影片、跳转、格式不支持和停用时应丢弃过期命令并释放资源。
 
 ## 检查探针能否识别误判

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using System.Windows.Input;
+using PotTrace.BeautyPreview;
 using PotTrace.Storage;
 using Shortcut=PotTrace.Storage.Shortcut;
 using KeyEventArgs=System.Windows.Input.KeyEventArgs;
@@ -52,25 +53,8 @@ public sealed class HotkeyManager:IDisposable
 
     public static Shortcut ParseChord(string text)
     {
-        var parts=text.ToUpperInvariant().Split('+',StringSplitOptions.TrimEntries);
-        int modifiers=0;
-        foreach(var part in parts.SkipLast(1))
-        {
-            int bit=part switch { "CTRL"=>2, "ALT"=>1, "SHIFT"=>4, "WIN"=>8, _=>0 };
-            if(bit==0 || (modifiers&bit)!=0)throw new ArgumentException();
-            modifiers|=bit;
-        }
-        string main=parts[^1];
-        int key=main switch
-        {
-            [char c] when char.IsAsciiLetterOrDigit(c) => c,
-            _ when main.StartsWith('F') && int.TryParse(main.AsSpan(1),out int n) &&
-                n is >=1 and <=11 && main=="F"+n => 0x6f+n,
-            _ => 0
-        };
-        var result=new Shortcut(modifiers,key);
-        if(!result.Valid())throw new ArgumentException();
-        return result;
+        var chord=StudioChord.ParseCommon(text);
+        return new(chord.Modifiers,chord.Key);
     }
 
     public static int VirtualKey(KeyEventArgs e) => KeyInterop.VirtualKeyFromKey(e.Key==Key.System?e.SystemKey:e.Key);
@@ -91,10 +75,7 @@ public sealed class HotkeyManager:IDisposable
         RegisterHotKey(0,0x5043,(uint)key.Modifiers|0x4000,(uint)key.Key) && UnregisterHotKey(0,0x5043);
 
     public static string Format(Shortcut chord) => Format(chord.Modifiers,chord.Key);
-    public static string Format(int modifiers,int key)=>string.Join('+',new[]{
-        (modifiers&2)!=0?"Ctrl":null,(modifiers&1)!=0?"Alt":null,(modifiers&4)!=0?"Shift":null,
-        (modifiers&8)!=0?"Win":null,key is >=0x30 and <=0x39 ? ((char)key).ToString() : ((System.Windows.Forms.Keys)key).ToString()
-    }.Where(x=>x is not null));
+    public static string Format(int modifiers,int key)=>new StudioChord(modifiers,key).ToString();
 
     [DllImport("user32.dll",SetLastError=true)] private static extern bool RegisterHotKey(IntPtr hwnd,int id,uint modifiers,uint key);
     [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr hwnd,int id);

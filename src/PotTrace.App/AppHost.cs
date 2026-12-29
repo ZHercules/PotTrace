@@ -43,7 +43,6 @@ public partial class App
     }
     private volatile Services.ConcealShortcut? shortcut;
     internal Services.ConcealShortcut ForegroundShortcut => shortcut ??= new(Dispatcher);
-    public bool HotkeyRegistered=>hotkey?.Registered??false;
     public Database Database {get;private set;}=null!;
     public IngestionWriter Writer {get;private set;}=null!;
     public CaptureSettings Settings {get;private set;}=new();

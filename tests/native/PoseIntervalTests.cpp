@@ -36,9 +36,74 @@ Image frame(const Pose& p,int dx=0,int dy=0) {
     return img;
 }
 void tests() {
+    {
+        Face face{};
+        face.leftEye={48,36};
+        face.rightEye={82,36};
+        face.gain.jaw=.7f;
+        check(headFromMesh(true,{face}) && !headFromMesh(false,{face}) &&
+              !headFromMesh(true,{}) && !headFromMesh(true,{face,face}),
+              "small-head wait bypass escaped a single face");
+        face.rightEye={65,36};
+        check(!headFromMesh(true,{face}),"a distant face still needs a pose contribution");
+        face.rightEye={82,36};
+        face.gain.jaw=0;
+        face.gain.profile=.5f;
+        check(!headFromMesh(true,{face}),"profile lost its head pose");
+    }
+    check(poseRecoveryMs(true,60,true,true,false,2)==16 && poseRecoveryMs(true,60,true,true,false,3)==13 &&
+          poseRecoveryMs(true,60,true,true,false,4)==12 && poseRecoveryMs(true,60,true,true,true,2)==16 &&
+          poseRecoveryMs(true,60,true,true,true,3)==13 && poseRecoveryMs(true,60,true,true,true,4)==12 &&
+          poseRecoveryMs(true,60,true,true,true,8)==12 && poseRecoveryMs(true,60,true,true,true,9)==9 &&
+          !poseRecoveryMs(false,60,true,true,false,2),"pose opening wait escaped the initial fit window");
+    check(poseRecoveryMs(true,60,true)==20 && poseRecoveryMs(true,50,true)==20,
+          "give a moving subject a direct detection on a failed interval");
+    check(!poseRecoveryMs(false,60,true) && !poseRecoveryMs(true,120,true) &&
+          !poseRecoveryMs(true,60,false),"no extra pose wait on live, high-rate or face-only jobs");
+    check(livePoseMs(true,60,true)==11 && livePoseMs(true,60,true,true)==14 &&
+          !livePoseMs(false,60,true) && !livePoseMs(true,120,true) &&
+          !livePoseMs(true,60,false),"unbounded live pose acquisition");
+    check(poseRecoveryMs(true,60,true,true)==11 && poseRecoveryMs(true,60,true,true,true)==9 &&
+          poseRecoveryMs(true,50,true,false)==20,"keep time for rendering even when a pose arrives late");
+    // With a verified pose and a recent negative face scan, the next
+    // scan may finish in parallel. Always poll for a new group veto.
+    check(canOverlapFaceScan(60,100,117,true,true) && !canOverlapFaceScan(60,100,126,true,true) &&
+          !canOverlapFaceScan(60,100,117,false,true) && !canOverlapFaceScan(60,100,117,true,false) &&
+          !canOverlapFaceScan(60,0,17,true,true) && !canOverlapFaceScan(120,100,109,true,true),
+          "skipped a required observation or stalled a measured torso");
+    const auto normal=faceWait(true,false,true),shortWait=faceWait(true,true,true);
+    check(facePollMs(true,60,400,416,false,normal)==6 &&
+          facePollMs(true,60,400,417,false,shortWait)==3 && facePollMs(true,55,400,418,false,normal)==6,
+          "pending prior face result must get a turn before 60 Hz requests give up");
+    check(!facePollMs(true,60,400,400,false,normal) && !facePollMs(true,60,400,399,false,normal) &&
+          !facePollMs(false,60,400,416,false,normal) && !facePollMs(true,60,400,416,true,normal) &&
+          !facePollMs(true,120,400,417,false,normal) && facePollMs(true,30,400,433,false,normal)==4,
+          "face poll blocked a current job, a new clock, live, or an unrelated rate");
+    // A face that needs a second, closer crop can take more than
+    // one 60 Hz interval. Both waits count from the same start time.
+    const auto buffered=faceWait(true,false,false);
+    check(buffered.poll>=13 && buffered.fit>=20 && buffered.fit<=25,
+          "a healthy reserve discarded a measured small face");
+    const auto late=faceWait(true,true,false);
+    check(normal.poll==6 && normal.fit==10 && late.poll==3 && late.fit==8 &&
+          faceWait(false,false,false).poll==6 && faceWait(false,false,false).fit==12,
+          "a slow fit borrowed time during refill or without prefetch");
+    FitDeadline budget;
+    check(!budget.extend(100,true) && budget.extend(117,false) && !budget.extend(134,false) &&
+          !budget.extend(217,false) && budget.extend(251,false),"a slow fit cannot drain every picture");
+    check(!budget.extendPose(400,false,false,false) && !budget.extendPose(400,true,true,false) &&
+          !budget.extendPose(400,true,false,true) && budget.extendPose(400,true,false,false) &&
+          !budget.extendPose(417,true,false,false) && !budget.extend(425,false) && budget.extend(532,false),
+          "pose retry spent live or refill time, or doubled the face recovery allowance");
     check(!decodedRefreshDue(false,100,150,16),"never hold the live renderer");
     check(!decodedRefreshDue(true,100,108,16),"allow the high-rate pose job to overlap");
     check(decodedRefreshDue(true,100,116,16),"refresh before the second 60 fps displacement");
+    check(canRefreshPose(true,false,true,100,116) && canRefreshPose(true,false,true,100,150),
+          "a late but still verifiable pose was abandoned while the queue was full");
+    check(!canRefreshPose(true,false,false,100,116) && !canRefreshPose(true,false,true,100,100) &&
+          !canRefreshPose(true,false,true,100,161) && !canRefreshPose(true,false,true,0,116) &&
+          canRefreshPose(true,true,false,100,116) && canRefreshPose(false,false,false,100,116),
+          "pose retry ignored the media clock, the refill budget or existing verification");
     check(!poseWaitDue(true,100,116,120,true),"verify the current image before blocking for a pending anchor");
     check(poseWaitDue(true,100,124,120,true),"high-rate anchors must still refresh");
     check(poseWaitDue(true,100,116,120,false) && poseWaitDue(true,100,116,60,true),
@@ -50,13 +115,76 @@ void tests() {
     auto p=fixture();
     auto still=frame(p),pan=frame(p,4,-2);
     {
+        PoseRecovery recovery;
+        check(recovery.canWait(),"first frame cannot acquire a pose");
+        PoseInterval observation;
+        observation.remember(w,h,still.data(),{},100);
+        recovery.observe(&observation);
+        check(recovery.canWait(),"one missed shoulder pair disabled a moving subject");
+        auto partial=p;
+        partial.joints[12].confidence=.2f;
+        observation.remember(w,h,still.data(),partial,117);
+        recovery.observe(&observation);
+        check(!recovery.canWait(),"two absent shoulder pairs still stalled the face pass");
+        auto legs=recovery;
+        legs.observe(&observation,true);
+        check(legs.canWait() && !observation.verifyFast(w,h,still.data(),126),
+              "visible leg failed to rearm detection or authorized an unverified torso");
+        check(!recovery.request(true,60,117,134) && recovery.request(true,60,117,150),
+              "negative decoded 60 Hz probes should refresh every second picture");
+        check(recovery.request(false,60,117,134) && recovery.request(true,30,117,134) &&
+              recovery.request(true,60,117,101),"no throttle on live presentation or a new timeline");
+        check(!recovery.request(true,60,117,167,true) && recovery.request(true,60,117,183,true),
+              "refilling may defer only three probes after confirmed absences");
+        check(recovery.request(true,30,117,150,true) && recovery.request(false,60,117,134,true),
+              "refill scheduling must not affect live or lower rate detectors");
+        partial.joints[12].confidence=.4f;
+        observation.remember(w,h,still.data(),partial,126);
+        recovery.observe(&observation);
+        check(recovery.canWait() && !observation.verifyFast(w,h,still.data(),142),
+              "an uncertain shoulder should request a new fit without enabling a warp");
+        check(recovery.request(true,60,126,143,true),"shoulder reacquisition must restore full cadence");
+        partial=p;
+        partial.joints[23]=partial.joints[24]={};
+        observation.remember(w,h,still.data(),partial,134);
+        recovery.observe(&observation);
+        check(recovery.canWait(),"a cropped upper body did not resume its own detection");
+        observation.clear();
+        check(!observation.mayHaveShoulders(),"cleared observation retained support");
+    }
+    {
         PoseInterval arm;
         auto fit=p;
         fit.joints[13]={{174,60},1};
+        fit.joints[7]={{185,39},1};
+        fit.joints[8]={{199,40},1};
+        fit.joints[19]={{165,78},1};
+        fit.joints[31]={{174,188},1};
         arm.remember(w,h,still.data(),fit,100);
+        check(arm.canVerifyAt(133) && !arm.canVerifyAt(165) && !arm.canVerifyAt(100),
+              "only defer a refresh while an independent check is available");
+        check(arm.canDeferFit(true,116) && arm.canDeferFit(true,119) &&
+              !arm.canDeferFit(false,116) && !arm.canDeferFit(true,100) && !arm.canDeferFit(true,120),
+              "only a fresh body measurement with sufficient lead can defer a redundant fit");
         auto follow=arm.verifyFast(w,h,pan.data(),116);
-        check(follow && follow->joints[13].confidence>.6f && follow->joints[13].p.x==178 &&
+        check(!arm.canDeferFit(true,118) && arm.canVerifyAt(133),
+              "a verified interval deferred a second measurement");
+        check(!arm.canVerifyAt(116),"an observation must not verify its last input twice");
+        check(follow && follow->verified && follow->joints[13].confidence>.6f && follow->joints[13].p.x==178 &&
               follow->joints[13].p.y==58,"verified elbow missing from translated mesh");
+        for (int id:{7,8,19,31}) check(follow->joints[id].confidence>.6f &&
+            follow->joints[id].p.x==fit.joints[id].p.x+4 && follow->joints[id].p.y==fit.joints[id].p.y-2,
+            "verified head or extremity missing during playback");
+    }
+    {
+        PoseCadence cadence;
+        for(unsigned i=0;i<4;++i) {
+            check(!cadence.stable(),"an unconfirmed body reduced the detector cadence");
+            cadence.observe(true);
+        }
+        check(cadence.stable(),"a stable verified sequence could not defer one inference");
+        cadence.observe(false);
+        check(!cadence.stable(),"a failed verification did not immediately restore full cadence");
     }
     PoseRepeat repeat;
     repeat.remember(still,100);
@@ -129,6 +257,7 @@ void tests() {
     check(!interval.verify(w,h,still.data(),117),"clear invalidates");
     reset();
     check(!interval.verifyFast(w-1,h,still.data(),117),"resized frame");
+    check(!interval.canVerifyAt(118),"a rejected pose must not defer a refresh");
     check(!interval.verifyFast(w,h,still.data(),124),"resuming after rejected observation");
     auto detached=p;
     std::fill(detached.mask.begin(),detached.mask.end(),0.f);

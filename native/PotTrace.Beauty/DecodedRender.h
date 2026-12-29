@@ -91,10 +91,11 @@ struct DecodedRender {
         canRepeat=false;
         return true;
     }
-    bool finish(preview::Channel& c,Settings settings,std::vector<uint8_t>& result, std::chrono::milliseconds budget=std::chrono::milliseconds(10)) {
+    bool finish(preview::Channel& c,Settings settings,std::vector<uint8_t>& result, std::chrono::milliseconds budget=std::chrono::milliseconds(10),
+                const preview::MakeupFrame* paint=nullptr) {
         if (!prepared) return false;
         prepared=false;
-        if (!effect.draw(device.Get(),back.Get(),rect,c,settings)) return false;
+        if (!effect.draw(device.Get(),back.Get(),rect,c,settings,paint)) return false;
         pass(true);
         context->CopyResource(read.Get(),packed.Get());
         context->Flush();

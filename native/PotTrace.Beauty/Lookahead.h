@@ -1,9 +1,6 @@
 #pragma once
-#include <windows.h>
 #include <array>
 #include <cstdint>
-#include <functional>
-#include <memory>
 #include <span>
 
 namespace pottrace::beauty::lookahead {
@@ -47,32 +44,4 @@ public:
     Result check(Clock clock,unsigned width,unsigned height,const unsigned char* rgb,
                  const Regions& regions,std::span<const Frame> frames,int horizonMs=100);
 };
-
-class Broker {
-    struct State;
-    std::unique_ptr<State> state_;
-public:
-    Broker();
-    ~Broker();
-    // Dedicated source thread. The caller keeps the verified synchronous,
-    // independent read-only handle alive through stop(). No filename crosses
-    // the decoder boundary. Call pump regularly while the grant is live.
-    bool start(HANDLE file,const wchar_t* exe,Clock clock);
-    bool pump(Clock clock,const std::function<bool()>& authorized);
-    void stop();
-    struct Stats {
-        uint64_t bytes{};
-        unsigned frames{};
-        DWORD status{};
-        size_t peakPrivate{};
-        unsigned cpuPermille{};
-        bool reduced{},pressureStopped{};
-    };
-    Stats stats() const; // Diagnostics for isolated tests, source thread only.
-    // One render thread. Never waits for the source thread or decoder.
-    Result check(Clock clock,unsigned width,unsigned height,const unsigned char* rgb,const Regions& regions);
-};
-
-// Offline test worker only. The Studio host has no file decoder.
-int decodeWorker(const wchar_t* mapping);
 }

@@ -2,6 +2,7 @@
 .tools/
 .superpowers/
 /docs/superpowers/
+img/
 out/
 artifacts/
 **/bin/
@@ -25,6 +26,9 @@ pottrace-install.json
 pottrace-bridge.ini
 pottrace-collector.ini
 capture-policy.json
+studio-makeup-v1.json
+studio-shortcuts.json
+studio-prerender-v1.txt
 privacy.enabled
 privacy.capture
 *.ptbackup

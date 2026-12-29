@@ -1,6 +1,7 @@
 #pragma once
 
 #include <streams.h>
+#include "../../PotTrace.Beauty/PotReserve.h"
 #include <dvdmedia.h>
 #include <algorithm>
 #include <array>
@@ -167,7 +168,7 @@ inline Layout layout(const AM_MEDIA_TYPE& type) noexcept {
 // delivers immediately, never waits for a target depth, clock or effect.
 class Delivery {
     using Sample = Microsoft::WRL::ComPtr<IMediaSample>;
-    static constexpr unsigned capacity = 40;
+    static constexpr unsigned capacity = pottrace::beauty::potqueue::graphDepth;
     std::array<Sample, capacity> pending{};
     std::mutex lock;
     std::condition_variable changed;

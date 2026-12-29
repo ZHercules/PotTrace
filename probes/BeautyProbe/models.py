@@ -138,6 +138,10 @@ def main():
                            input=frame.tobytes(), check=True, timeout=40)
         with Image.open(DIRECTORY / 'astronaut.png') as image:
             rgb = image.convert('RGB').tobytes()
+        subprocess.run([ROOT / 'out/beauty/Release/MakeupMaskTests.exe', DIRECTORY],
+                       input=rgb, check=True, timeout=30)
+        if (ROOT / 'out/beauty/Release/PotTrace.FaceHost.exe').is_file():
+            subprocess.run([sys.executable, ROOT / 'probes/BeautyProbe/makeup_live.py'], check=True, timeout=45)
         for mode in ('semantic', 'local'):
             subprocess.run([ROOT / 'out/beauty/Release/BeautyModelTests.exe', DIRECTORY,
                             ROOT / 'native/PotTrace.Beauty/Beauty.hlsl', 'hardware' if args.hardware else 'warp', mode],

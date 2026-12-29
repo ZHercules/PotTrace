@@ -1,0 +1,111 @@
+<UserControl x:Class="PotTrace.BeautyPreview.MakeupPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:PotTrace.BeautyPreview"
+             xmlns:loc="clr-namespace:PotTrace.Localization"
+             Foreground="#E3EAF2" FontSize="13" Focusable="False">
+ <UserControl.Resources>
+  <ResourceDictionary>
+   <ResourceDictionary.MergedDictionaries>
+    <ResourceDictionary Source="PanelStyles.xaml"/>
+   </ResourceDictionary.MergedDictionaries>
+   <Style x:Key="Choice" TargetType="RadioButton">
+    <Setter Property="Foreground" Value="#DFE7F1"/>
+    <Setter Property="Margin" Value="2"/>
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="MinHeight" Value="32"/>
+    <Setter Property="Template">
+     <Setter.Value>
+      <ControlTemplate TargetType="RadioButton">
+       <Border x:Name="Tile" Background="#303844" BorderBrush="#444E5B" CornerRadius="6"
+               Padding="2,4" BorderThickness="1">
+        <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+       </Border>
+       <ControlTemplate.Triggers>
+        <Trigger Property="IsChecked" Value="True">
+         <Setter TargetName="Tile" Property="Background" Value="#234447"/>
+         <Setter TargetName="Tile" Property="BorderBrush" Value="{StaticResource Accent}"/>
+         <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+         <Setter Property="FontWeight" Value="SemiBold"/>
+        </Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="#BAF7F1"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Tile" Property="BorderBrush" Value="White"/></Trigger>
+       </ControlTemplate.Triggers>
+      </ControlTemplate>
+     </Setter.Value>
+    </Setter>
+   </Style>
+  </ResourceDictionary>
+ </UserControl.Resources>
+ <StackPanel>
+  <StackPanel x:Name="Layers">
+   <UniformGrid Columns="3" KeyboardNavigation.DirectionalNavigation="Cycle" Margin="0,-5,0,4">
+    <RadioButton x:Name="LipTab" Style="{StaticResource Category}" Content="{loc:Tr '口红'}" IsChecked="True" Height="33"/>
+    <RadioButton x:Name="FoundationTab" Style="{StaticResource Category}" Content="{loc:Tr '底妆'}" Height="33"/>
+    <RadioButton x:Name="LocalTab" Style="{StaticResource Category}" Content="{loc:Tr '局部'}" Height="33"/>
+   </UniformGrid>
+   <UniformGrid Columns="4" KeyboardNavigation.DirectionalNavigation="Cycle" Margin="0,0,0,4"
+                Visibility="{Binding IsChecked,ElementName=LocalTab,Converter={StaticResource ShowWhenChecked}}">
+    <RadioButton x:Name="BlushTab" Style="{StaticResource Category}" Content="{loc:Tr '腮红'}" IsChecked="True" Height="32"/>
+    <RadioButton x:Name="EyeTab" Style="{StaticResource Category}" Content="{loc:Tr '眼影'}" Height="32"/>
+    <RadioButton x:Name="HighlightTab" Style="{StaticResource Category}" Content="{loc:Tr '高光'}" Height="32"/>
+    <RadioButton x:Name="ContourTab" Style="{StaticResource Category}" Content="{loc:Tr '修容'}" Height="32"/>
+   </UniformGrid>
+   <local:MakeupColor x:Name="PrimaryColor"/>
+   <Slider x:Name="Amount" Style="{StaticResource Effect}" Margin="0,5,0,0"/>
+   <DockPanel Margin="0,0,0,2">
+    <TextBlock x:Name="StyleLabel"/>
+    <TextBlock x:Name="StyleValue" HorizontalAlignment="Right" Foreground="{StaticResource Accent}"/>
+   </DockPanel>
+   <UniformGrid x:Name="Styles" Margin="-2,0,-2,0" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+   <Border x:Name="Gradient" Background="#1B222C" Padding="8" Margin="0,5,0,0" CornerRadius="7">
+    <StackPanel>
+     <UniformGrid Columns="3" KeyboardNavigation.DirectionalNavigation="Cycle">
+      <CheckBox x:Name="TwoColors" Content="{loc:Tr '双色'}"/>
+      <RadioButton x:Name="Horizontal" Height="30" Style="{StaticResource Category}" Content="{loc:Tr '左右渐变'}"/>
+      <RadioButton x:Name="Vertical" Height="30" Style="{StaticResource Category}" Content="{loc:Tr '上下渐变'}"/>
+     </UniformGrid>
+     <local:MakeupColor x:Name="SecondColor" Margin="0,5,0,0"
+                       Visibility="{Binding IsChecked,ElementName=TwoColors,Converter={StaticResource ShowWhenChecked}}"/>
+    </StackPanel>
+   </Border>
+   <DockPanel Margin="0,6,0,2">
+    <TextBlock Text="{loc:Tr '质感'}"/>
+    <TextBlock x:Name="FinishValue" HorizontalAlignment="Right" Foreground="{StaticResource Accent}"/>
+   </DockPanel>
+   <UniformGrid x:Name="Finishes" Margin="-2,0,-2,0" Columns="4" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+   <Slider x:Name="Strength" Style="{StaticResource Effect}" Margin="0,6,0,1" Minimum="0"
+           AutomationProperties.Name="{loc:Tr '质感强度'}"/>
+   <UniformGrid Columns="3" Margin="-3,0,-3,8"
+                Visibility="{Binding IsChecked,ElementName=LipTab,Converter={StaticResource ShowWhenChecked}}">
+    <Button x:Name="VelvetLip" Content="{loc:Tr '豆沙丝绒'}"/>
+    <Button x:Name="MirrorLip" Content="{loc:Tr '正红镜面'}"/>
+    <Button x:Name="PearlLip" Content="{loc:Tr '玫瑰珠光'}"/>
+   </UniformGrid>
+   <UniformGrid Columns="3" Margin="-3,0,-3,6">
+    <Button x:Name="ResetPart" Content="{loc:Tr '恢复本项'}"/>
+    <Button x:Name="Undo" Content="{loc:Tr '撤销'}"/>
+    <Button x:Name="Redo" Content="{loc:Tr '重做'}"/>
+   </UniformGrid>
+  </StackPanel>
+  <UniformGrid Rows="1" Margin="-3,0,-3,6">
+   <Button x:Name="SaveLook" Content="{loc:Tr '保存组合'}" Visibility="{Binding Visibility,ElementName=Layers}"/>
+   <Button x:Name="LoadLook" Content="{loc:Tr '读取组合'}"/>
+  </UniformGrid>
+  <TextBlock x:Name="RecipeStatus" Style="{StaticResource Hint}" AutomationProperties.LiveSetting="Polite"/>
+  <TextBlock x:Name="FallbackHint" Style="{StaticResource Hint}" Foreground="#E4BE86" Visibility="Collapsed"/>
+  <CheckBox x:Name="ClassicOnly" Content="{loc:Tr '仅使用经典美妆'}" Margin="0,5,0,2"/>
+  <Expander x:Name="Classic" Header="{loc:Tr '经典美妆'}" Foreground="{StaticResource Accent}"
+            HorizontalContentAlignment="Stretch" Margin="0,4,0,0">
+   <StackPanel>
+    <TextBlock x:Name="ClassicHint" Style="{StaticResource Hint}" Margin="0,4,0,2"
+               Text="{loc:Tr '调节经典滑块会关闭同一部位的分层妆容。'}"/>
+    <UniformGrid Columns="1" Margin="-10,0,-10,0">
+     <Slider x:Name="Lipstick" Style="{StaticResource Effect}" AutomationProperties.Name="{loc:Tr '唇色'}"/>
+     <Slider x:Name="Blush" Style="{StaticResource Effect}" AutomationProperties.Name="{loc:Tr '腮红'}"/>
+     <Slider x:Name="Shadow" Style="{StaticResource Effect}" AutomationProperties.Name="{loc:Tr '眼影'}"/>
+    </UniformGrid>
+   </StackPanel>
+  </Expander>
+ </StackPanel>
+</UserControl>

@@ -11,6 +11,12 @@ inline bool measureFirstFit(bool decoded,bool fast,bool changed,int view,int fps
     // expired jobs. Run the same direct detector on this actual picture.
     return decoded && fast && changed && view>0 && (view==1 || (fps>=100 && view<=fps/4));
 }
+// A long sample splits the decoded timeline without restarting its
+// serial numbers. Retire any pending job and measure the new frame.
+inline bool decodedSplice(bool decoded,bool fast,bool changed,int view,int fps,int previousDecodedView) {
+    return decoded && fast && changed && fps>=55 && fps<=60 &&
+        previousDecodedView>0 && view>1 && view-1==previousDecodedView;
+}
 struct MotionSample {
     uint64_t ms{};
     bool paused{},adjusted{};
@@ -19,6 +25,8 @@ struct MotionSample {
     bool skipped{};
     bool opening{};
     bool measuredOpening{};
+    bool handoff{};
+    bool automaticPortrait{};
     bool follows(uint64_t previous) const {return ms>=previous && ms-previous<=100;}
 };
 inline float trendLimit(float risk) {
@@ -38,6 +46,23 @@ class MotionStrength {
     bool observed{};
     unsigned confident{};
 public:
+    bool active() const { return observed; }
+    bool confirming() const { return observed && stable<50 && !value; }
+    // Only smooth measurement uncertainty. Visibility and ownership are
+    // applied separately as hard caps on this same observation.
+    float limitChange(float cap,unsigned elapsed) const {
+        if (!observed || !elapsed || elapsed>45 || cap<=0 || cap>=value) return cap;
+        return cap+(value-cap)*(54.f/(54.f+elapsed));
+    }
+    // At a verified cut the new face can have a valid gain below one
+    // because of scale or angle. The normal update still caps it.
+    void startMeasured(uint64_t ms,float gain) {
+        last=ms;
+        value=gain;
+        stable=50;
+        observed=true;
+        confident=0;
+    }
     float update(MotionSample sample,float limit,bool canStart=true,bool skin=false) {
         if (!sample.follows(last)) *this={};
         if (!(limit>0) || (!canStart && stable<50)) {
@@ -45,7 +70,12 @@ public:
             return 0;
         }
         unsigned elapsed=observed && !sample.skipped?unsigned(std::min<uint64_t>(40,sample.ms-last)):0;
-        if (sample.paused) {
+        // A renderer switch changes clocks and invalidates the tracker.
+        // Use a fresh, confident fit without fading from zero a second time.
+        if (sample.handoff && !observed && !sample.skipped && canStart && limit>=.9f) {
+            value=limit;
+            stable=50;
+        } else if (sample.paused) {
             if (!observed || sample.adjusted) {value=limit;stable=50;}
         } else if (skin) {
             if (!observed) value=.25f;
