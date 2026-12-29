@@ -57,12 +57,17 @@ public partial class PreviewWindow
                 else EditMode.IsChecked = false;
                 e.Handled = true;
             }
-            if (!HasEdits) return;
+            if (!HasEdits && !Makeup.IsVisible) return;
             int key = KeyInterop.VirtualKeyFromKey(e.Key == Key.System ? e.SystemKey : e.Key);
             int modifiers = (int)Keyboard.Modifiers;
             var action = shortcuts.EditAction(modifiers, key);
             if (action == PreviewAction.None || new StudioChord(modifiers, key) == statisticsShortcut) return;
-            if (action == PreviewAction.Undo ? history.Undo() : history.Redo()) RefreshHistory();
+            if (Makeup.IsVisible)
+            {
+                if (e.OriginalSource is System.Windows.Controls.TextBox) return;
+                Makeup.Move(action == PreviewAction.Undo);
+            }
+            else if (action == PreviewAction.Undo ? history.Undo() : history.Redo()) RefreshHistory();
             e.Handled = true;
         };
     }

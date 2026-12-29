@@ -1,8 +1,8 @@
 # PotTrace for mpv
 
-[English](#english) · PotTrace v0.4.1 · mpv x64
+[English](#english) · PotTrace v0.4.2 · mpv x64
 
-**从 v0.3.3、v0.3.4 或 v0.4.0 更新**　先备份历史，退出播放器与统计窗口，再使用相同规格的 Update 或完整安装包。早于 v0.3.3 的版本请先更新到 v0.3.4。
+**从 v0.3.3、v0.3.4、v0.4.0 或 v0.4.1 更新**　先备份历史，退出播放器与统计窗口，再使用相同规格的 Update 或完整安装包。早于 v0.3.3 的版本请先更新到 v0.3.4。
 
 升级保留现有普通历史和设置，隐私保护由本人选择启用。v0.3.4 无法读取受保护的历史。
 
@@ -38,10 +38,10 @@ d3d11-output-csp=srgb
 
 ## 组件管理与版本维护
 
-v0.4.1 支持管理已有的 v0.3.3、v0.3.4 或 v0.4.0 受管副本。没有归属标记的副本请先备份，再安装到新目录。
+v0.4.2 支持管理已有的 v0.3.3、v0.3.4、v0.4.0 或 v0.4.1 受管副本。没有归属标记的副本请先备份，再安装到新目录。
 
 1. 双击 **Install.cmd** 或 **组件管理.cmd**，选择原版 `mpv.exe` 创建独立副本。选择已安装的副本可调整组件。Studio 包可仅安装统计，也可选基础美颜、精准面部、美体和人物同步。后两项各自依赖精准面部。仅选择基础美颜时无需 AI 模型。
-2. 手动选择 **检查更新** 才会联网。确认后下载并校验匹配的维护包，或从统计窗口导入离线包。已有受管副本可用 Update 保留原规格，v0.4.1 Standard 可用 Upgrade 增加 Studio。切换 Lite / Full 时请使用完整安装器。
+2. 手动选择 **检查更新** 才会联网。确认后下载并校验匹配的维护包，或从统计窗口导入离线包。已有受管副本可用 Update 保留原规格，v0.4.2 Standard 可用 Upgrade 增加 Studio。切换 Lite / Full 时请使用完整安装器。
 3. 退出副本、面板和托盘，在目标包中选择已安装副本，核对版本和组件。安装器先在临时目录自检，再替换程序，保留独立标识和 Data。切换失败时尝试恢复原安装。成功后无法切回上一个版本。**撤销修复** 只处理当前版本的文件修复。
 4. 可选的开始菜单快捷方式默认不创建。移动便携目录前先取消快捷方式，再在新位置启用，以免旧路径失效。
 5. **快速卸载.cmd** 可移除本副本的 PotTrace，保留便携播放器、个人配置和原版 mpv。默认保留 Data。高级清理仅在核实数据归属并允许删除时可用，需另行确认。
@@ -60,14 +60,14 @@ v0.3.2 的更新包包含 `Manage.ps1`，版本号不变。如果原安装包没
 
 ## 快捷键
 
-统计设置可修改打开窗口的组合键。在 Studio 面板下方的「Studio 快捷键」中可分别设置显示面板、开关美颜、按住对比、撤销和重做。输入新组合或恢复默认后保存。组件管理中的「开始菜单快捷方式」只添加普通入口。
+统计设置可修改打开窗口的组合键。在 Studio 面板的「设置 → Studio 快捷键」中可分别设置显示面板、开关美颜、按住对比、撤销和重做。输入新组合或恢复默认后保存。组件管理中的「开始菜单快捷方式」只添加普通入口。
 
 ## 使用
 
 1. 解压所选版本，运行 `Install.cmd`，选择原版 `mpv.exe` 并确认组件。安装器读取原版程序，在其中新建 `PotTrace-mpv-Standard` 或 `PotTrace-mpv-Studio` 子目录。已有同名目录会保留，另选目录可用 `Install.ps1 -MpvDirectory "..." -Destination "..."`。
 2. 用**新目录**里的 `mpv.exe` 打开本地视频，或把视频拖到它的图标上。原播放器、文件关联、PotPlayer 设置均保留。此副本使用独立的 `portable_config`，不会继承原版脚本。请勿使用 `--no-config` 或关闭脚本自动加载。
 3. 按 `Ctrl+Alt+P` 打开统计。也可直接运行 `app\PotTrace.exe`，或双击托盘里的 mpv 统计图标。可在设置里修改快捷键。默认详细模式，切换采集模式从下次打开影片开始生效。
-4. Studio 播放器位于前台时，按 `Ctrl+Alt+M` 打开面板，`Ctrl+Alt+B` 开关效果，按住 `Ctrl+Alt+O` 对比原画。也可从统计窗口进入「美颜与美体」。打开精准面部后可展开美体，或打开网格和同一人物精修同步。
+4. Studio 播放器位于前台时，按 `Ctrl+Alt+M` 打开面板，`Ctrl+Alt+B` 开关效果，按住 `Ctrl+Alt+O` 对比原画。也可从统计窗口进入「美颜与美体」。打开「精准人像」后可切换到「美体」，或在「美颜 → 脸部精修」中开启同一人物精修同步。
 
 Studio 的美颜开关与统计设置独立。关闭效果请使用面板或效果快捷键，临时对比原画请按住对比键。普通安装和受保护安装操作一致。Studio 不按路径、标准输入或播放历史另开影片。「提前渲染，稳定画面」只保存性能偏好，常规版本使用当前帧。关闭时面板会等同一播放窗口确认原画刷新。若暂时无法确认，效果仍然关闭。隔离滤镜的适用范围和性能数据见[成片储备与稳定性复测](studio-reserve-validation.md)。
 
@@ -79,7 +79,7 @@ Studio 仅在当前影片内保留用于人物同步的特征，只同步手动�
 
 ## English
 
-**Updating from v0.3.3, v0.3.4 or v0.4.0**　Back up history and close the player and statistics window. Use Update or a full installer with the same edition and components. Releases older than v0.3.3 need to reach v0.3.4 first.
+**Updating from v0.3.3, v0.3.4, v0.4.0 or v0.4.1**　Back up history and close the player and statistics window. Use Update or a full installer with the same edition and components. Releases older than v0.3.3 need to reach v0.3.4 first.
 
 History protection is optional. Upgrading keeps ordinary history and settings. The public v0.3.4 build cannot read protected history.
 
@@ -110,7 +110,7 @@ Use statistics settings to change the shortcut for opening history. Under Studio
 
 ### Components and maintenance
 
-PotTrace v0.4.1 updates managed v0.3.3, v0.3.4 and v0.4.0 copies. Back up unmarked installations and use a new folder.
+PotTrace v0.4.2 updates managed v0.3.3, v0.3.4, v0.4.0 and v0.4.1 copies. Back up unmarked installations and use a new folder.
 
 - Run **Install.cmd** or **Manage.cmd**. Select the original executable to create a portable copy, or select a managed copy to change components. Studio can install tracking alone, basic beauty without AI, or precision face with optional body and person matching.
 - **Check updates** runs on demand. Confirm before downloading the matching package, or import a verified offline ZIP from the history window. Use Update to keep your edition or Upgrade to add Studio at the same version.
@@ -146,13 +146,13 @@ The refreshed v0.3.2 packages include `Manage.ps1` and keep the same version num
 
 ```powershell
 # Build all four packages and check their contents.
-./scripts/publish-mpv.ps1 -Version 0.4.1 -Product All -Edition Both -ReShadeInclude $include -OfflineSetup $setup
-python tests/packaging/verify_mpv_editions.py 0.4.1
+./scripts/publish-mpv.ps1 -Version 0.4.2 -Product All -Edition Both -ReShadeInclude $include -OfflineSetup $setup
+python tests/packaging/verify_mpv_editions.py 0.4.2
 ./tests/packaging/Verify-MpvDiagnostics.ps1 -Package $package -MpvDirectory $original -AssetDirectory $assets
 ./tests/packaging/Verify-MpvManager.ps1 -Package $package -MpvDirectory $original
 # Alternatively, build just the two Lite packages without offline assets.
-./scripts/publish-mpv.ps1 -Version 0.4.1 -Product All -Edition Lite -ReShadeInclude $include
-python tests/packaging/verify_mpv_editions.py 0.4.1 --edition Lite
+./scripts/publish-mpv.ps1 -Version 0.4.2 -Product All -Edition Lite -ReShadeInclude $include
+python tests/packaging/verify_mpv_editions.py 0.4.2 --edition Lite
 python probes/Mpv/verify_history.py out/mpv-test <clip-a> <clip-b> --policy
 ./tests/packaging/Verify-MpvLifecycle.ps1 -MpvDirectory $original -Standard $standard -Studio $studio -AssetDirectory $assets
 ./tests/packaging/Verify-MpvUpdates.ps1 -Package $studio

@@ -102,7 +102,7 @@ bool overlayGeometry(Sink sink,const RECT& r,Channel& c,Settings s,unsigned tw,u
             disc(radius*4.1f,0xff142126);
             disc(radius*2.8f,color);
         };
-        for (unsigned id:{11u,12u,13u,14u,15u,16u,23u,24u,25u,26u,27u,28u}) {
+        for (unsigned id:{11u,12u,13u,14u,15u,16u,19u,20u,23u,24u,25u,26u,27u,28u,29u,30u,31u,32u}) {
             if (!c.bodyGrid.has(id)) continue;
             mark(c.bodyGrid.joints[id],0xff73ffb5);
             if (n+72>meshPoints) {
@@ -120,6 +120,25 @@ bool overlayGeometry(Sink sink,const RECT& r,Channel& c,Settings s,unsigned tw,u
             auto neck=middle(11),pelvis=middle(23);
             for (float f:{0.f,.32f,.70f,1.f})
                 mark({neck.x+(pelvis.x-neck.x)*f,neck.y+(pelvis.y-neck.y)*f},0xffffca63);
+            if (c.job.flags&brushGuideFlag) {
+                if (n && !sink(vertices,n,false)) return false;
+                n=0;
+                const auto a=c.bodyGrid.joints[11],b=c.bodyGrid.joints[12];
+                auto [center,size]=BodyBrush::place(c.jobShape,neck,pelvis,std::hypot(a.x-b.x,a.y-b.y));
+                DWORD color=c.bodyGrid.inside(center,center,tw,th)?0xffffeeff:0xffff6565;
+                auto at=[&](float u,float v) {
+                    auto point=vertex({center.x+size*u,center.y+size*v});
+                    point.color=color;
+                    return point;
+                };
+                for (int k=0;k<64;++k) for (int end:{k,k+1}) {
+                    float angle=end*.09817477f;
+                    vertices[n++]=at(std::cos(angle),std::sin(angle));
+                }
+                for (auto v:{at(-.12f,0),at(.12f,0),at(0,-.12f),at(0,.12f)}) vertices[n++]=v;
+                if (!sink(vertices,n,true,false)) return false;
+                n=0;
+            }
         }
         if (n && !sink(vertices,n,false)) return false;
     }

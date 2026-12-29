@@ -64,6 +64,7 @@ public:
         graphic={};
         wipe(patches);wipe(scene);
         wipe(fit.oval);wipe(fit.landmarks);
+        if(fit.observedMouth)fit.observedMouth->fill({});
         for (auto& poly:fit.protect) wipe(poly);
         fit={};
     }
@@ -180,10 +181,35 @@ public:
         for (auto p:{&result.leftEye,&result.rightEye,&result.nose,&result.leftJaw,&result.rightJaw}) shift(*p);
         for (auto& p:result.oval) shift(p);
         for (auto& p:result.landmarks) shift(p);
+        if(result.observedMouth)for(auto& p:*result.observedMouth)shift(p);
         for (auto& poly:result.protect) for (auto& p:poly) shift(p);
         if (!result.usable(w,h)) return {};
         last=ms;
         return result;
+    }
+};
+
+// Share the detector timestamp, never the displacement. Partial results
+// can affect a verified cheek, but cannot establish a single-person pose.
+class FaceIntervals {
+    std::array<FaceInterval,maxFaces> members;
+    size_t count{};
+public:
+    void clear() {
+        for(size_t i=0;i<count;++i) members[i].clear();
+        count=0;
+    }
+    size_t size() const {return count;}
+    void remember(unsigned w,unsigned h,const unsigned char* rgb,const std::vector<Face>& faces,uint64_t ms) {
+        clear();
+        if(faces.size()>members.size())return;
+        for(const auto& f:faces) members[count++].remember(w,h,rgb,f,ms);
+    }
+    std::vector<Face> verify(unsigned w,unsigned h,const unsigned char* rgb,uint64_t ms) const {
+        std::vector<Face> hits;
+        for(size_t i=0;i<count;++i)
+            if(auto hit=members[i].verify(w,h,rgb,ms)) hits.push_back(std::move(*hit));
+        return hits;
     }
 };
 }

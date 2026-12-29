@@ -178,7 +178,7 @@ class Installed(Lifetime):
                    if cpu is not None and initial is not None else None,
             peakPrivateMiB=round(peak/1048576,1) if peak else None,
             conflicts=conflicts, unmatched=added[4 if self.mpv else 5], p10Ready=p10)), flush=True)
-        print("installed", json.dumps(dict(counts=result, samples=len(samples), mode=self.number(15800),
+        print("installed", json.dumps(dict(counts=result, samples=len(samples), mode=self.number(15904),
             rate=round(result[0]/elapsed,2), elapsedMs=round(elapsed*1000), mediaMs=media_ms,
             mediaRate=round(media_ms/(elapsed*1000), 3),
             applied=added[2], matched=added[2]+added[6] if self.mpv else added[16],
@@ -219,11 +219,10 @@ class Installed(Lifetime):
         try:
             if not prior:
                 option.toggle()
-            self.precise.toggle()
+            self.panel_control("Precise").toggle()
             time.sleep(.25)
             wait(self.effect.is_enabled, "Prepare", 12)
             if self.kind == "body":
-                self.panel_control("BodyGroup").expand()
                 self.panel_control("Waist").iface_range_value.SetValue(85)
             else:
                 self.panel_control("Slim").iface_range_value.SetValue(80)

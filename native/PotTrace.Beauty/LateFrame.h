@@ -210,8 +210,8 @@ class AdaptiveReserve {
     unsigned hz,base,ceiling,goal,quiet{},samples{};
     int64_t period;
 public:
-    AdaptiveReserve(double fps,unsigned slots):hz(unsigned(std::ceil(fps))),
-        base(std::min(slots,unsigned(std::ceil(fps*.25)))),ceiling(slots),goal(base),
+    AdaptiveReserve(double fps,unsigned slots,unsigned initial=0):hz(unsigned(std::ceil(fps))),
+        base(std::min(slots,initial?initial:unsigned(std::ceil(fps*.25)))),ceiling(slots),goal(base),
         period(int64_t(1000000/fps)) {}
     unsigned target() const {return goal;}
     void observe(unsigned ready,int64_t costUs) {
@@ -249,7 +249,7 @@ struct RetiredDraw {
     }
     bool blocks(Version v) const {
         return stopped.segment && stopped.grant==v.grant &&
-            (v.command>>36)<=(stopped.command>>36);
+            (v.command>>41)<=(stopped.command>>41);
     }
 };
 
@@ -266,7 +266,7 @@ inline Plan filterCapacity(int w,int h,double fps,uint64_t available=filterLimit
     // draw slots and detection maps, even before they are populated.
     struct Tier {unsigned reserveMs,analysisMs;};
     constexpr Tier tiers[]={{500,150},{400,150},{350,150},{300,150},{300,100},
-                             {275,125},{250,150},{200,150},{150,100},{100,50},{50,50}};
+                             {275,125},{250,150},{250,134},{200,150},{150,100},{100,50},{50,50}};
     for(auto tier:tiers) {
         const auto target=unsigned(std::ceil(fps*tier.reserveMs/1000));
         const auto horizon=unsigned(std::floor(fps*tier.analysisMs/1000));
@@ -276,7 +276,8 @@ inline Plan filterCapacity(int w,int h,double fps,uint64_t available=filterLimit
             2*map;
         // One immutable repaint source and one private reconstruction.
         const uint64_t bytes=(originals+2+stagedCount+2)*size+(renders+stagedCount+1)*FramePatch::limit+
-            stableCount*map+alignment+MiB;
+            // CPU masks for host, shared reply and render job (<= 3 x 2.5 MiB).
+            stableCount*map+alignment+MiB+8*MiB;
         if(bytes<=limit)
             return {originals,renders,target,int64_t(target*1000000/fps),int64_t(tier.analysisMs)*1000,bytes,limit};
     }

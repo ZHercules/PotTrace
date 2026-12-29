@@ -1,5 +1,6 @@
 #include "FaceInterval.h"
 #include "ModelWorker.h"
+#include "ContinuousTracking.h"
 #include <chrono>
 #include <fcntl.h>
 #include <io.h>
@@ -79,6 +80,32 @@ void tests() {
         check(!interval.verify(w,h,occluded.data(),116),"covered feature or entering subject");
         check(!interval.verify(w,h,first.data(),124),"failed check did not invalidate anchor");
     }
+    // Each person needs their own current-pixel verification. A gap,
+    // a clear, or one obscured face must never leak a peer into its place.
+    {
+        Image pair(w*h*3,40);
+        Face other=anchor;
+        auto shift=[](Face& f,float dx) {
+            for (auto ptr:{&f.leftEye,&f.rightEye,&f.nose,&f.leftJaw,&f.rightJaw})ptr->x+=dx;
+            for(auto& p:f.oval)p.x+=dx;
+            for(auto& p:f.landmarks)p.x+=dx;
+            for(auto& poly:f.protect)for(auto& p:poly)p.x+=dx;
+        };
+        Face left=anchor;
+        shift(left,-92);shift(other,92);
+        for (unsigned y=0;y<h;++y)for (int x:{118-92,118+92})
+            std::copy_n(first.data()+3*(w*y+118),152*3,pair.data()+3*(w*y+x));
+        FaceIntervals group;
+        group.remember(w,h,pair.data(),{left,other},100);
+        check(group.verify(w,h,pair.data(),117).size()==2,"two simultaneous anchors lost");
+        for(int y=84;y<=92;++y)std::fill_n(pair.data()+3*(y*w+74),27,uint8_t(240));
+        auto remaining=group.verify(w,h,pair.data(),133);
+        check(remaining.size()==1 && remaining.front().nose.x>200,"occlusion erased or replaced a peer");
+        check(group.verify(w,h,pair.data(),151).empty(),"group tracking extended the detector clock");
+        group.remember(w,h,pair.data(),{other},180);
+        group.clear();
+        check(group.verify(w,h,pair.data(),196).empty(),"group survived a seek");
+    }
     reset();
     auto changed=first;
     for (unsigned i=0;i<w*h;++i) {changed[3*i]+=30;changed[3*i+2]-=30;}
@@ -89,6 +116,51 @@ void tests() {
     for (unsigned i=0;i<w*h;++i) std::fill_n(first.data()+3*i,3,uint8_t((i%4)*60));
     reset();
     check(!interval.verify(w,h,first.data(),117),"repeated pattern");
+}
+// Optional 60 Hz stress run. Feed consecutive 384 x 216 RGB24 frames of
+// one visible face or one per half of the image, without a fiducial.
+void movingFace(const char* folder,bool pair=false) {
+    _setmode(_fileno(stdin),_O_BINARY);
+    ModelWorker worker(folder,SkinMode::FaceOnly);
+    ContinuousTracking tracker;
+    tracker.configure(true,false,w,h,true);
+    unsigned frames=0,detected=0,active=0;
+    AnalysisInput frame{{{1,1},0},w,h,Image(w*h*3)};
+    while (std::cin.read(reinterpret_cast<char*>(frame.rgb.data()),frame.rgb.size())) {
+        MotionSample sample{1+1000ULL*frames/60};
+        sample.automaticPortrait=true;
+        sample.measuredOpening=frames==0;
+        frame.motion=sample;
+        frame.key.frame=++frames;
+        Pose pose;
+        bool missing=false;
+        auto map=tracker.update(frame,worker,nullptr,pose,missing,false,true,60);
+        tracker.settle(true);
+        if (pair) {
+            if (map.pausedFaces.size()!=2) continue;
+            check(!tracker.allowsPose(sample.ms),"multiple faces authorized single-person pose");
+            if (map.tracks.size()!=2 || map.tracks[0]==map.tracks[1]) continue;
+            ++detected;
+            bool left=false,right=false;
+            for (unsigned i=0;i<map.pixels.size();++i) {
+                auto p=map.pixels[i];
+                if (p.kind>0 && std::abs(p.dx)*w>.1f) (i%w<w/2?left:right)=true;
+            }
+            active+=left && right;
+            continue;
+        }
+        detected+=map.pausedFaces.size()==1;
+        active+=std::any_of(map.pixels.begin(),map.pixels.end(),[](auto p){
+            return std::abs(p.dx)*w>.1f || std::abs(p.dy)*h>.1f;
+        });
+    }
+    std::cout<<"frames="<<frames<<" detected="<<detected<<" active="<<active<<'\n';
+    if (pair) {
+        check(frames>=60 && detected*2>=frames && active*2>=frames,"lost independent cheek displacements");
+        return;
+    }
+    check(frames>=60 && detected*10>=frames*9,"lost a visible face during motion");
+    check(active*4>=frames*3,"a moving face repeatedly lost displacement");
 }
 // Feed the public 120 fps fixture on stdin as 384 x 216 or 256 x 144 RGB24.
 // With the optional "source" argument, feed the original 1920 x 1080 RGB24.
@@ -175,6 +247,8 @@ void clip(const char* folder,unsigned width,bool original) {
 }
 }
 int main(int argc,char** argv) {
-    if (argc>1) clip(argv[1],argc>2?unsigned(std::atoi(argv[2])):w,argc>3 && std::string_view(argv[3])=="source");
+    if (argc==3 && std::string_view(argv[2])=="motion") movingFace(argv[1]);
+    else if (argc==3 && std::string_view(argv[2])=="pair") movingFace(argv[1],true);
+    else if (argc>1) clip(argv[1],argc>2?unsigned(std::atoi(argv[2])):w,argc>3 && std::string_view(argv[3])=="source");
     else tests();
 }

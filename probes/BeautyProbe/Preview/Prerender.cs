@@ -39,28 +39,69 @@ internal sealed class PrerenderPreference(string root)
 internal readonly record struct RenderStatus(int Mode, int ReserveMs, int RenderedFrames, int AnalysisMs)
 {
     internal const int Size = 32;
-    internal static RenderStatus? Read(MemoryMappedViewAccessor view, long command, long now)
+    internal static RenderStatus? Read(MemoryMappedViewAccessor view, long command, long now, long resumed = 0)
     {
         var tick = view.ReadInt64(8);
-        // Expire measurements after 150 ms so a stalled producer cannot
-        // leave a previous reserve on screen.
-        if (command <= 0 || tick <= 0 || tick > now || now - tick >= 150) return null;
+        if (command <= 0 || tick <= resumed || tick > now) return null;
         Thread.MemoryBarrier();
         if (view.ReadInt64(0) != command) return null;
         var status = new RenderStatus(view.ReadInt32(16), view.ReadInt32(20), view.ReadInt32(24), view.ReadInt32(28));
         Thread.MemoryBarrier();
-        if (tick != view.ReadInt64(8) || status.Mode is < 1 or > 3 ||
+        if (tick != view.ReadInt64(8)) return null;
+        // Mode 4 is a presentation-format rejection, not a measurement.
+        // It is valid only during PotReserve.h's 1.5 s retry delay.
+        if (status.Mode == 4)
+            return now - tick < 1500 && status is { ReserveMs: 0, RenderedFrames: 0, AnalysisMs: 0 } ? status : null;
+        if (now - tick >= 150 || status.Mode is < 1 or > 3 ||
             status.ReserveMs < 0 || status.RenderedFrames < 0 || status.AnalysisMs < 0 ||
             (status.ReserveMs == 0 && status.RenderedFrames != 0) ||
             (status.Mode == 1 && (status.AnalysisMs == 0 || status.ReserveMs != 0))) return null;
         return status;
     }
+}
 
-    public string Description()
+internal readonly record struct PrerenderSample(RenderStatus? Status, int Views, int Missed);
+internal enum PrerenderPhase { Inactive, Paused, Buffering, Ready, Analysis, Realtime, Slow, Unsupported }
+
+internal sealed class PrerenderMonitor
+{
+    private PreviewCommand? active;
+    private long started, window;
+    private int views, missed, slowWindows;
+
+    public void Reset() => active = null;
+
+    public PrerenderPhase Observe(PreviewCommand command, bool paused, PrerenderSample sample, long now)
     {
-        if (Mode == 1) return L.F($"仅提前分析 · 分析范围 {AnalysisMs} ms");
-        string mode = RenderedFrames == 0 ? L.T("暂无可用成片") :
-            Mode == 2 ? L.T("提前渲染中 · 使用播放器已有缓冲") : L.T("提前渲染中 · 同步起播");
-        return mode + "\n" + L.F($"连续储备 {ReserveMs} ms · 已渲染 {RenderedFrames} 帧 · 分析范围 {AnalysisMs} ms");
+        // Never carry a queue or deadline history across a pause, edit or recovery.
+        if (paused) { Reset(); return PrerenderPhase.Paused; }
+        if (sample.Status is { } status)
+        {
+            if (status.Mode == 4) { Reset(); return PrerenderPhase.Unsupported; }
+            if (status.Mode == 1) { Reset(); return PrerenderPhase.Analysis; }
+            if (status.RenderedFrames > 0) { Reset(); return PrerenderPhase.Ready; }
+        }
+
+        if (active != command || sample.Views < views || sample.Missed < missed)
+        {
+            active = command;
+            started = window = now;
+            views = sample.Views;
+            missed = sample.Missed;
+            slowWindows = 0;
+        }
+        // No reserve alone can mean a seek, a scene with no subject, or an
+        // unavailable decoder feed. Only sustained missed deadlines imply load.
+        if (now - window >= 500)
+        {
+            long frames = sample.Views - views, late = sample.Missed - missed;
+            slowWindows = now - window <= 1000 && frames >= 4 && late >= 3 && late * 4 >= frames
+                ? Math.Min(2, slowWindows + 1) : 0;
+            window = now;
+            views = sample.Views;
+            missed = sample.Missed;
+        }
+        if (slowWindows == 2) return PrerenderPhase.Slow;
+        return now - started < 2000 ? PrerenderPhase.Buffering : PrerenderPhase.Realtime;
     }
 }

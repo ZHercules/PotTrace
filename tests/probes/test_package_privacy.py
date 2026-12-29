@@ -36,6 +36,8 @@ class PackagePrivacyTests(unittest.TestCase):
 
     def test_private_files_and_embedded_paths(self):
         files = {"settings.json": b"{}", "pottrace.db.before-v2-example": b"",
+                 "studio-makeup-v1.json": b"{}", "studio-shortcuts.json": b"{}",
+                 "studio-prerender-v1.txt": b"1",
                  "privacy.enabled": b"", "privacy.capture": b"", "private.db-wal": b"",
                  "copy.ptbackup": b"", "password.wrap": b"", "example.binding": b"", "00001.sealed": b"",
                  "pottrace.db-wal": b"", "history.bin": b"SQLite format 3\x00",

@@ -53,6 +53,9 @@ void thumbnail(uint3 id : SV_DispatchThreadID) {
 }
 #endif
 static const float3 Luma = float3(0.2126, 0.7152, 0.0722);
+#ifdef POTTRACE_MAKEUP
+#include "Makeup.hlsli"
+#endif
 
 float skinWeight(float3 rgb, float y) {
     float2 chroma = float2((rgb.b-y)/1.8556, (rgb.r-y)/1.5748);
@@ -144,11 +147,20 @@ float4 main(float2 tex : TEXCOORD0) : TARGET {
     tex = clamp(tex + displacement*(region.g < 0.5 ? shape.y : shape.x), halfp, 1.0-halfp);
     float2 maskPair = READ_AT(area, tex).rg;
     float bodyWeight = saturate((maskPair.g*255.0-128.0)/127.0);
-    bool bodyPixel = bodyWeight>0 && max(shape.z,shape.w)>0 && maskPair.r==0;
+    float makeup = 0;
+    if (controls.w > 0) {
+        float2 signedMasks = (maskPair*255.0-128.0)/127.0;
+        maskPair.r = saturate(signedMasks.x);
+        bodyWeight = saturate(-signedMasks.x);
+        makeup = signedMasks.y;
+    }
+    // In the unbaked map G also denotes the jaw. Only a requested body
+    // pass with zero facial coverage may treat it as exposed body skin.
+    bool bodyPixel = bodyWeight>0 && maskPair.r==0;
     float localWeight = bodyPixel ? bodyWeight : maskPair.r;
-    float smoothing = bodyPixel ? shape.z : controls.x;
-    float lift = bodyPixel ? shape.w : controls.y;
-    float warmth = bodyPixel ? 0 : controls.z;
+    float smoothing = clamp(controls.x + (bodyPixel ? shape.z : 0),-1,1);
+    float lift = clamp(controls.y + (bodyPixel ? shape.w : 0),-1,1);
+    float warmth = controls.z;
 #endif
     float4 center = READ_AT(image, tex);
     float2 uv = tex;
@@ -178,7 +190,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
 #endif
 #ifdef POTTRACE_FACE_ADDON
-    if (localWeight<=0) return center;
+    float3 pigment = makeup*float3(.165,-.078,-.026);
+#ifdef POTTRACE_MAKEUP
+    // Source, skin mask and all paint planes share the final warped UV.
+    Coverage paint=coverageAt(uv);
+    if (smoothing==0 && lift==0 && warmth==0) localWeight=0;
+    if (localWeight<=0 && !covered(paint)) return float4(saturate(center.rgb+pigment),center.a);
+    if (localWeight<=0) smoothing=0;
+#else
+    if (localWeight<=0) return float4(saturate(center.rgb+pigment),center.a);
+#endif
 #elif !defined(POTTRACE_EVR_PREVIEW)
     if (preciseMode>0 && localWeight<=0) { Output[p]=center; return; }
 #endif
@@ -233,7 +254,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Integer steps keep bilinear filtering from erasing diagonal strands.
     float strandStep = clamp(floor(.45*radius+.5),3,4);
     float centerY = dot(center.rgb,Luma);
-    float hair = strandProtection(uv,stepXY*strandStep,halfp,centerY);
+    float hair = 0;
+#ifdef POTTRACE_MAKEUP
+    [branch] if (localWeight>0 || paint.lip.r>0 || any(paint.face) || paint.detail.r>0) {
+#endif
+    hair = strandProtection(uv,stepXY*strandStep,halfp,centerY);
 #if defined(POTTRACE_FACE_ADDON) || !defined(POTTRACE_EVR_PREVIEW)
     // A lock wider than the first ring can still cover a mesh texel.
     // Keep the two-sided and along-strand tests at the larger scale so
@@ -246,25 +271,34 @@ void main(uint3 id : SV_DispatchThreadID) {
         hair = max(hair,strandProtection(uv,stepXY*broadStep,halfp,centerY));
     }
 #endif
+#ifdef POTTRACE_MAKEUP
+    }
+    // Lips and eyelids are outside the ordinary skin mask. Protect fine
+    // strands without erasing valid pigment along the mouth or lash line.
+    paint.lip.r *= 1 - hair;
+    paint.face.b *= 1 - hair;
+#endif
     contour *= 1 - hair;
     mask *= contour;
     float3 base = (nearSum+wideSum)/(nearCount+wideCount);
-    float blend = smoothing*(1.9-.9*smoothing);
+    float blend = smoothing*(1.9-.9*abs(smoothing));
     // Suppress fine luma and color noise even with the smoothing slider at
     // zero. Only the smoothing control introduces the broader skin filter.
-    float denoise = lift*(.55+.23*(1-smoothstep(.25,.72,y)));
+    float denoise = abs(lift)*(.55+.23*(1-smoothstep(.25,.72,y)));
     float3 clean = lerp(center.rgb,guide,denoise);
     float3 detail = lerp(clean,base,.98*blend) - center.rgb;
-    float light = lift * .36 * y * (1-y);
-    float3 tone = warmth * float3(0.041, -0.007, -0.052);
+    // Reverse smoothing restores local detail without a wide halo.
+    if (smoothing<0) detail = (center.rgb-guide)*(-1.4*smoothing);
+    float light = lift * .42 * y * (1-y);
+    float3 tone = warmth * float3(0.065, -0.011, -0.081);
 #ifdef POTTRACE_FACE_ADDON
-    // Gently reduce yellow/red saturation as skin brightens. Body tone
-    // and smoothing remain independent of the face controls.
-    if (bodyPixel) tone += lift * .14 * (y-guide);
+    tone += lift * .16 * (y-guide);
 #endif
     float3 correction = mask*(detail+light+tone);
-#ifndef POTTRACE_FACE_ADDON
-    bool basicTone = lift>0 || warmth!=0;
+#ifdef POTTRACE_FACE_ADDON
+    correction += pigment;
+#else
+    bool basicTone = lift!=0 || warmth!=0;
 #ifndef POTTRACE_EVR_PREVIEW
     basicTone = basicTone && preciseMode<=0;
 #endif
@@ -274,6 +308,14 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
 #endif
     float4 result = float4(saturate(center.rgb + correction), center.a);
+#ifdef POTTRACE_MAKEUP
+    [branch] if (covered(paint)) {
+        // Both the lift denoiser and smoothing blend remove fine detail.
+        // Negative smoothing bypasses the denoiser and restores it instead.
+        float removed=smoothing<0?1.4*smoothing:lerp(denoise,1,.98*blend);
+        result.rgb=applyMakeup(paint,result.rgb,center.rgb,guide,contour,1-mask*removed);
+    }
+#endif
 #ifdef POTTRACE_EVR_PREVIEW
     return result;
 #else

@@ -181,10 +181,10 @@ public class PreviewTests
     {
         using var player = System.Diagnostics.Process.GetCurrentProcess();
         var created = player.StartTime.ToFileTimeUtc();
-        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{created}");
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face8.{player.Id}.{created}");
         using var preview = new FacePreview(player, 1, "", basic: true);
         using var memory = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
-        const long size = 16456 + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 32;
+        const long size = 16664 + 384 * 384 * 7 + 4 * 468 * 8 + 16 + 616 + 8 + 136;
         using var view = memory.CreateViewAccessor(0, size);
         view.Write(size - 4, api);
         int Observe() => PotTrace.Compatibility.GraphicsProbe.Observe(player.Id, created);
@@ -210,10 +210,10 @@ public class PreviewTests
     public void MissedPresentationSuspendsHitTestingWithoutReportingTargetLoss()
     {
         using var player = System.Diagnostics.Process.GetCurrentProcess();
-        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face8.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
         using var preview = new FacePreview(player, 1, "", basic: true);
         using var memory = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
-        using var view = memory.CreateViewAccessor(0, 16456);
+        using var view = memory.CreateViewAccessor(0, 16664);
         preview.Set(new Look(20, 40, 0));
         view.Write(84, 1); // acknowledged revision
         view.Write(40, 1); // Rendered
@@ -257,7 +257,7 @@ public class PreviewTests
     public void BusyFaceChannelIsNeverReusedOrReportedAsAFileOnDisk()
     {
         using var player = System.Diagnostics.Process.GetCurrentProcess();
-        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face8.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
         using var old = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(name, 256);
         using var state = old.CreateViewAccessor();
         state.Write(0, 12345);
@@ -270,7 +270,7 @@ public class PreviewTests
     public void QuickRestartWaitsForOldMappingAndNeverReusesItsContents()
     {
         using var player = System.Diagnostics.Process.GetCurrentProcess();
-        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face8.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
         using var old = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(name, 256);
         var release = new Thread(() => { Thread.Sleep(70); old.Dispose(); });
         release.Start();
@@ -289,20 +289,20 @@ public class PreviewTests
     {
         using var player = System.Diagnostics.Process.GetCurrentProcess();
         using var preview = new FacePreview(player, 1, "", basic: true);
-        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face8.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
         using var memory = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
-        using var view = memory.CreateViewAccessor(0, 16456);
+        using var view = memory.CreateViewAccessor(0, 16664);
         using var request = EventWaitHandle.OpenExisting(name + ".in");
         preview.Set(Natural);
         view.Write(16448, 80); // Last previous shape setting
-        view.Write(16452, 1);  // Native presenter owns the write lock
+        view.Write(16660, 1);  // Native presenter owns the write lock
         var worker = new Thread(() => { if (request.WaitOne(1000)) view.Write(104, 0); });
         worker.Start();
         try { preview.Clear(); }
         finally { worker.Join(); }
         Assert.Equal(0, view.ReadInt64(32));
         Assert.Equal(0, view.ReadInt32(16448));
-        Assert.Equal(1, view.ReadInt32(16452));
+        Assert.Equal(1, view.ReadInt32(16660));
     }
 
     [Fact]
@@ -310,16 +310,16 @@ public class PreviewTests
     {
         using var player = System.Diagnostics.Process.GetCurrentProcess();
         using var preview = new FacePreview(player, 1, "", basic: true);
-        var name = FormattableString.Invariant($@"Local\PotTrace.Face7.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face8.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
         using var memory = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
-        using var view = memory.CreateViewAccessor(0, 16456);
+        using var view = memory.CreateViewAccessor(0, 16664);
         var queue = new PreviewQueue();
         queue.Set(Natural);
         Assert.True(queue.Take(0, out _));
         var command = queue.Command!;
         Assert.True(command.Publish(preview));
         Assert.NotEqual(0, view.ReadInt64(32));
-        Assert.Equal(0, view.ReadInt64(15800));
+        Assert.Equal(0, view.ReadInt64(15904));
         view.Write(84, 1);
         view.Write(40, 1);
         view.Write(748, 1);
@@ -335,8 +335,8 @@ public class PreviewTests
     [Fact]
     public void BasicStudioPathAcceptsOnlySkinControlsAndOriginal()
     {
-        Assert.Equal(2L << 36, FacePreview.Pack(default, 2, basic: true));
-        Assert.Equal((2L << 36) | (45L << 14) | (10L << 7) | 20L,
+        Assert.Equal(2L << 41, FacePreview.Pack(default, 2, basic: true));
+        Assert.Equal((2L << 41) | 0x6565606f79L,
             FacePreview.Pack(new Look(20, 10, -5), 2, basic: true));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             FacePreview.Pack(new Look(0, 0, 0, Mesh: true), 2, basic: true));
@@ -345,13 +345,76 @@ public class PreviewTests
     }
 
     [Fact]
+    public void SignedSettingsRoundTripWithoutOverlappingTheMeshOrRevision()
+    {
+        for (int value = -100; value <= 100; ++value)
+        {
+            var look = new Look(value, -value, value, true, -value, value, Mesh: true);
+            long command = FacePreview.Pack(look, 314);
+            Assert.Equal(314, command >> 41);
+            Assert.NotEqual(0, command & (1L << 40));
+            for (int i = 0; i < 5; i++)
+                Assert.Equal(i % 2 == 0 ? value : -value, (int)(command >> (8 * i) & 255) - 101);
+        }
+        var shape = new ShapeLook(-1,2,-3,4,-5,6,-7,8,-9,10,-11,12,-13,14,-15,16,-17,18,-19,20,
+            -21,22,-23,24,-25,26,-27,28,-29,30,-31,32);
+        Assert.Equal(Enumerable.Range(1, 32).Select(i => i % 2 == 0 ? i : -i), shape.Values);
+        var brush = new Look(0, 0, 0, true, Shape: shape).WithPrerender(true);
+        Assert.False(brush.Prerender);
+        Assert.False(brush.Original);
+        Assert.Equal(48, FacePreview.OverlayFlags(brush with { BodyMesh = true, BrushGuide = true }));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            FacePreview.Pack(brush with { Shape = shape with { Hips = -101 } }, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(brush with { Tone = 101 }, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Look(-101, 0, 0).Shader("neutral"));
+        Assert.Contains("smoothing = -1.00", new Look(-100, -100, -100).Shader("neutral"));
+    }
+
+    [Fact]
+    public void NegativeBrushStrengthReversesStrokeAndRemainsReplayable()
+    {
+        var pick = new Pick(7, 23, new(0, 0), new(10, 0));
+        var move = pick.Drag(Tool.Move, new(2, -3), .5f, -.8f);
+        Assert.True(move.Valid);
+        Assert.Equal(-.2f, move.X);
+        Assert.Equal(.3f, move.Y);
+        Assert.Equal(.8f, move.Strength);
+        Assert.Equal(Tool.Contract, pick.Drag(Tool.Expand, default, .4f, -1).Tool);
+        Assert.Equal(Tool.Restore, pick.Drag(Tool.Protect, default, .4f, -1).Tool);
+    }
+
+    [Fact]
+    public void PortraitLightIsIndependentSignedAndClearsOnCompare()
+    {
+        var look = new Look(0, 0, 0, true, Light: new(100, -100, -10));
+        Assert.False(look.Original);
+        Assert.NotEqual(3L << 41, FacePreview.Pack(look, 3));
+        Assert.Equal(unchecked((int)0xF69C6400), FacePreview.SkinPacket(look));
+        Assert.Equal(1, FacePreview.SkinPacket(new Look(20, 8, 0, true)));
+        Assert.Equal(0, FacePreview.SkinPacket(new Look(20, 8, 0)));
+        Assert.False(look.WithPrerender(true).Prerender);
+        Assert.True((look with { Smooth = 5 }).WithPrerender(true).Prerender);
+        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(look with { Precise = false }, 3, true));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(look with { Light = new(0, 101, 0) }, 3));
+        Assert.Throws<InvalidOperationException>(() => (look with { Precise = false }).Shader("neutral"));
+        Assert.True((look with { Light = default }).Original);
+        foreach (var preset in new[] { Look.CoolPortrait, Look.WarmPortrait, Look.StudioPortrait })
+        {
+            Assert.True(preset.Precise);
+            Assert.NotEqual(default, preset.Light);
+            Assert.NotEqual(0, FacePreview.SkinPacket(preset));
+            Assert.NotEqual(3L << 41, FacePreview.Pack(preset, 3));
+        }
+    }
+
+    [Fact]
     public void ShapeSlidersAreIndependentAndRespectOriginalComparison()
     {
         var original = new Look(0, 0, 0, true);
-        Assert.Equal(3L << 36, FacePreview.Pack(original, 3));
+        Assert.Equal(3L << 41, FacePreview.Pack(original, 3));
         var shape = new ShapeLook(10,20,30,40,50,60,70);
-        Assert.Equal(new[] {10,20,30,40,50,60,70}, shape.Values);
-        Assert.NotEqual(3L << 36, FacePreview.Pack(original with { Shape = shape }, 3));
+        Assert.Equal(new[] {10,20,30,40,50,60,70}, shape.Values[..7]);
+        Assert.NotEqual(3L << 41, FacePreview.Pack(original with { Shape = shape }, 3));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             FacePreview.Pack(original with { Shape = shape with { LegLength = 101 } }, 2));
         Assert.Throws<InvalidOperationException>(() => new Look(0,0,0,Shape:shape).Shader("neutral"));
@@ -367,7 +430,7 @@ public class PreviewTests
     public void MovieLettersAreIndependentOfTrackAndOfTheVisibleMesh()
     {
         var look = new Look(0, 0, 0, true, Edit: new(0, [], false, 0, 0, false, Sync: true));
-        Assert.NotEqual(0, FacePreview.Pack(look, 2) & (1L << 35));
+        Assert.NotEqual(0, FacePreview.Pack(look, 2) & (1L << 40));
         var frame = new HitFrame(1, [70, 101, 24], 0, 0, 640, 360, [])
             { Letters = [66, 67, 65], SelectedLetter = 65 };
         Assert.Equal("当前画面  B · C · A     精修目标  A", frame.Legend());
@@ -426,10 +489,10 @@ public class PreviewTests
         var face = new Look(55, 6, -12, true, 44, 80);
         Assert.Throws<InvalidOperationException>(() => face.Shader("original"));
         var command = FacePreview.Pack(face, 17);
-        Assert.Equal(55L | (6L << 7) | (38L << 14) | (44L << 21) | (80L << 28) | (17L << 36), command);
-        Assert.Equal(18L << 36, FacePreview.Pack(new Look(0, 0, 0, true), 18));
+        Assert.Equal(156L | (107L << 8) | (89L << 16) | (145L << 24) | (181L << 32) | (17L << 41), command);
+        Assert.Equal(18L << 41, FacePreview.Pack(new Look(0, 0, 0, true), 18));
         Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(face with { Eyes = 101 }, 1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(face with { Slim = -1 }, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(face with { Slim = -101 }, 1));
         Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(Natural, 1));
         var q = new PreviewQueue();
         q.Set(face);
@@ -473,7 +536,7 @@ public class PreviewTests
         Assert.False(history.Lost([2, 1]));
         var edit = new Retouch(1, history.Current, false, 0, 0, false);
         var look = new Look(0, 0, 0, true, Edit: edit);
-        Assert.NotEqual(0, FacePreview.Pack(look, 1) & (1L << 35));
+        Assert.NotEqual(0, FacePreview.Pack(look, 1) & (1L << 40));
         history.Clear();
         Assert.False(history.CanRedo);
         Assert.Equal(0, history.Target);
@@ -487,7 +550,7 @@ public class PreviewTests
         Assert.False(body.Original);
         Assert.False(body.Prerender);
         Assert.False(body.Mesh);
-        Assert.Equal((3L << 36) | (1L << 35) | (50L << 14), FacePreview.Pack(body, 3));
+        Assert.Equal((3L << 41) | (1L << 40) | 0x6565656565L, FacePreview.Pack(body, 3));
         Assert.Equal(16, FacePreview.OverlayFlags(body));
         Assert.Equal(17, FacePreview.OverlayFlags(body with { Mesh = true }));
         Assert.True((body with { Shape = new(Waist: 50, SmallFace: 0, SmallHead: 0, ThinLeg: 0,
@@ -500,15 +563,47 @@ public class PreviewTests
     {
         var original = new Look(0, 0, 0, true);
         var mesh = original with { Mesh = true };
-        Assert.Equal((9L << 36) | (1L << 35) | (50L << 14), FacePreview.Pack(mesh, 9));
-        Assert.Equal(9L << 36, FacePreview.Pack(original, 9));
-        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(mesh, 1 << 27));
+        Assert.Equal((9L << 41) | (1L << 40) | 0x6565656565L, FacePreview.Pack(mesh, 9));
+        Assert.Equal(9L << 41, FacePreview.Pack(original, 9));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FacePreview.Pack(mesh, 1 << 22));
         Assert.Throws<InvalidOperationException>(() => (Natural with { Mesh = true }).Shader("neutral"));
         var q = new PreviewQueue();
         q.Set(mesh);
         Assert.True(q.Take(1, out var on, true) && on == mesh);
         q.Set(original);
         Assert.True(q.Take(2, out var off, true) && off == original);
+    }
+
+    [Fact]
+    public void SliderReplacementKeepsThePublishedPacketUntilTheNextOneIsReady()
+    {
+        using var player = System.Diagnostics.Process.GetCurrentProcess();
+        using var preview = new FacePreview(player, 1, "", basic: true);
+        var name = FormattableString.Invariant($@"Local\PotTrace.Face8.{player.Id}.{player.StartTime.ToFileTimeUtc()}");
+        using var memory = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(name);
+        using var view = memory.CreateViewAccessor(0, 16664);
+        var queue = new PreviewQueue();
+        queue.Set(new(20, 8, 0));
+        Assert.True(queue.Take(0, out _));
+        var first = queue.Command!;
+        Assert.True(first.Publish(preview));
+        var shown = view.ReadInt64(32);
+        Assert.NotEqual(0, shown);
+
+        queue.Set(new(20, 40, 0));
+        Assert.True(queue.Take(201, out _));
+        Assert.False(first.Publish(preview));
+        Assert.Equal(shown, view.ReadInt64(32)); // Player.Check and worker dispatch can span a Present.
+        Assert.True(queue.Command!.Publish(preview));
+        Assert.Equal(141, view.ReadInt64(32) >> 8 & 255);
+
+        queue.Set(new(20, -30, 0));
+        Assert.True(queue.Take(402, out _));
+        var pending = queue.Command!;
+        Assert.NotEqual(0, view.ReadInt64(32));
+        queue.Set(null);
+        Assert.Equal(0, view.ReadInt64(32));
+        Assert.False(pending.Publish(preview));
     }
 
     [Fact]
@@ -575,7 +670,7 @@ public class PreviewTests
             var shader = new Look(12, 18, -25).Shader("pass");
             Assert.StartsWith("// PotTraceBeauty=ps_3_0", shader);
             Assert.Contains("smoothing = 0.12", shader);
-            Assert.Contains("warmth = -0.50", shader);
+            Assert.Contains("warmth = -0.25", shader);
             Assert.Contains("lift = 0.18", shader);
             Assert.Contains("tex2Dlod", shader);
             Assert.Throws<ArgumentOutOfRangeException>(() => new Look(0, 101, 0).Shader("pass"));

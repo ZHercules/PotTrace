@@ -29,7 +29,8 @@ internal sealed class TestPlayer
     public bool SupportsBody { get; }
     private readonly string models;
     private FacePreview? face;
-    public RenderStatus? Status => bound.HasValue && !suspended ? face?.Status : null;
+    public PrerenderSample Prerender => bound.HasValue && !suspended && face != null ? face.Prerender : default;
+    public bool Paused => bound.HasValue && !suspended && paused;
     private bool paused;
     public bool SupportsFace { get; }
     public bool SupportsPerson => SupportsFace && File.Exists(Path.Combine(models, "face_recognition_sface_2021dec.onnx"));
@@ -52,6 +53,11 @@ internal sealed class TestPlayer
     public nint Main => main;
     public string SettingsPath { get; }
     public bool D3D11 { get; }
+    // Unknown between sessions and before the first Present. A previously
+    // incompatible renderer may be replaced on a new worker or surface.
+    public bool? SupportsMakeup => !D3D11 ? false :
+        face is not { Basic: false } current ? null :
+        !current.MakeupWorker ? false : current.Acknowledged ? current.MakeupRenderer : null;
     public string Statistics { get; }
 
     private static string Verified(string path, string hash)
@@ -360,6 +366,7 @@ internal sealed class TestPlayer
         if (command == null) { Reset(true); return; }
         if (command.Cancelled) return;
         var look = command.Look;
+        if (!D3D11 && look.Makeup.Mask != 0) throw new MakeupUnavailableException();
         if (bound == null && !RendererReady) throw new InvalidOperationException(Guidance);
         if (!Installed) CheckPair();
         // Switching renderers must preserve the original edit target.
@@ -392,6 +399,9 @@ internal sealed class TestPlayer
             var deadline = Math.Min(recoverBy, Environment.TickCount64 + (IsMpv ? 650 : 180));
             while (!command.Cancelled && !face.Acknowledged && Environment.TickCount64 < deadline) Thread.Sleep(3);
             if (command.Cancelled) return;
+            // The add-on may first see the new mapping on this very Present.
+            if (face.Acknowledged && !look.Original && look.Makeup.Mask != 0 && !face.MakeupRenderer)
+                throw new MakeupUnavailableException();
             if (!face.Acknowledged || Environment.TickCount64 >= recoverBy)
                 throw new FrameUnavailableException(L.T("未收到目标视频窗口的渲染回执") + "\n" + Guidance);
             suspended = false;

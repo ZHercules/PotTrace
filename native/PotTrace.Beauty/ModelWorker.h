@@ -20,6 +20,7 @@ struct AnalysisInput {
     bool observe=false;
     std::optional<MotionSample> motion{};
     bool locateOnly=false;
+    bool widePortrait=false;
 };
 FaceRegions composePaused(FrameKey key,unsigned w,unsigned h,const std::vector<unsigned char>& rgb,
                           std::vector<Face> faces,const Edits& edits,bool adjusted=false);
@@ -32,7 +33,7 @@ public:
     bool submit(AnalysisInput image);
     std::optional<FaceRegions> take(FrameKey current);
     // For the isolated inference process only. Rendering never waits here.
-    std::optional<FaceRegions> waitForResult(FrameKey current, std::chrono::milliseconds budget);
+    std::optional<FaceRegions> waitForResult(FrameKey current, std::chrono::steady_clock::duration budget);
     bool failed() const;
     // A timed-out analysis carries no evidence, even if inference finished.
     // Call before submitting another key, including for an in-flight job.

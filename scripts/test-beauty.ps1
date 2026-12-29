@@ -25,6 +25,10 @@ try {
     if ($Hardware) {
         & .\out\beauty\Release\BeautyTests.exe .\native\PotTrace.Beauty\Beauty.hlsl hardware
         if ($LASTEXITCODE) { throw 'D3D11 hardware test failed' }
+        if ($ReShadeInclude) {
+            & .\out\beauty\Release\Preview11Tests.exe hardware
+            if ($LASTEXITCODE) { throw 'D3D11 precision preview hardware test failed' }
+        }
     }
     if ($Models) {
         $modelArgs = @('test')
